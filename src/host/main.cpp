@@ -38,8 +38,6 @@ constexpr char options_help[] =
     "  --log-level=off|error|warning|info|trace  Set diagnostic level (default: off).\n"
     "  --log-file=FILE               Append UTF-8 diagnostics to FILE instead of stderr.\n";
 
-constexpr const wchar_t *log_names[] = {L"off", L"error", L"warning", L"info", L"trace"};
-
 bool parse_terminal_size(std::wstring_view value, COORD &size) {
     const auto read_dimension = [&](SHORT &dimension) {
         unsigned number = 0;
@@ -59,9 +57,8 @@ bool parse_terminal_size(std::wstring_view value, COORD &size) {
 }
 
 LogLevel parse_log_level(std::wstring_view value) {
-    for (size_t i = 0; i < std::size(log_names); ++i)
-        if (value == log_names[i])
-            return static_cast<LogLevel>(i);
+    if (const auto level = find_log_level(value))
+        return *level;
     throw UsageError("invalid --log-level value");
 }
 

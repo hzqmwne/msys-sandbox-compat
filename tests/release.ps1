@@ -77,7 +77,8 @@ if ($Psec) {
         readwritePaths=@($state)
         deniedPaths=@($canary)
     }}
-    $info = New-TestProcessInfo $launcher (@("--policy=$policy",'--psec-version=1.0','--',$shim) + $target + 'psec') $state
+    $options = @("--policy=$policy",'--psec-version=1.0','--log-level=info')
+    $info = New-TestProcessInfo $launcher ($options + '--' + $shim + $target + 'psec') $state
 } else {
     $info = New-TestProcessInfo $shim ($target + 'ordinary') $state
 }

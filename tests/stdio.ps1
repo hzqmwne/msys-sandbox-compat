@@ -51,8 +51,7 @@ try {
     $outputHash = (Get-FileHash -InputStream $output).Hash
     [IO.File]::WriteAllText((Join-Path $report 'binary.stderr.txt'), $errorText)
     [IO.File]::WriteAllText((Join-Path $report 'binary-hashes.txt'), "stdin=$inputHash`nstdout=$outputHash`n")
-    if ($process.ExitCode -ne 37 -or $outputHash -ne $inputHash -or
-        $errorText -notmatch '(?m)^STDIO-EOF\r?$' -or $errorText -match '\[(launcher|summary|agent)\]') {
+    if ($process.ExitCode -ne 37 -or $outputHash -ne $inputHash -or $errorText.Trim() -cne 'STDIO-EOF') {
         throw "Binary stdio or EOF mismatch, root exit $($process.ExitCode), stdout length $($output.Length)"
     }
 } finally {

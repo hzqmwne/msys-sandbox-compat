@@ -37,7 +37,7 @@ Windows PowerShell 5.1 和 PowerShell 7.0–7.2 下，演示程序直接继承�
 ## 低层入口
 
 ```text
-psec-run.exe --policy=FILE [--psec-version=auto|1.0|1.1] -- COMMAND [ARGUMENTS...]
+psec-run.exe --policy=FILE [OPTIONS] -- COMMAND [ARGUMENTS...]
 psec-run.exe -h | --help
 psec-run.exe -V | --version
 msys-sandbox-compat-shim.exe [OPTIONS] -- COMMAND [ARGUMENTS...]
@@ -47,9 +47,13 @@ msys-sandbox-compat-shim.exe -V | --version
 
 `psec-run.exe` 根据包含 MXC 风格的文件、枚举和直接网络规则的策略，创建原生 PSEC 1.0 或 1.1 环境。用 `--policy=FILE` 指定策略，把目标命令放在 `--` 后。相对可执行文件路径按工作目录解析，裸命令名使用 Windows 可执行文件搜索。
 
+用 `--psec-version=auto|1.0|1.1` 选择策略契约。指定 `--psec-trace=FILE` 后，Windows 在目标运行期间记录 Learning Mode 拒绝事件，在目标退出后交付原始 ETL。主机报告支持网络采集时，启动器请求访问和网络事件。其余支持采集的主机记录访问事件。相对路径按工作目录解析，父目录必须存在，已有目标文件会保留。采集成功时返回目标的原始退出码。请求采集但失败时返回 `1`，并将错误写到配置的日志文件或 stderr。
+
+可用 `Get-WinEvent -Path .\denials.etl -Oldest` 或 Windows Performance Analyzer 查看 ETL。事件覆盖取决于 Windows 版本和具体策略。结构化拒绝报告及更完整的策略诊断见 [MXC Learning Mode](https://github.com/microsoft/mxc/blob/main/docs/learning-mode.md)。
+
 shim 可用普通令牌或在既有受限上下文中调用。`--` 后的原生命令行交给目标，相对路径按工作目录解析，裸命令名使用 Windows 可执行文件搜索。
 
-shim 的 `--log-level=off|error|warning|info|trace` 默认是 `off`。启用后默认写 stderr，`--log-file=FILE` 将诊断追加到独立文件。`info` 提供启动和退出摘要，`trace` 还包括模块、子进程和映射诊断。见[DLL 映射范围](design.md#dll-映射范围)。
+两个启动器的日志级别默认都是 `off`。用 `--log-level=error|warning|info|trace` 启用后默认写 stderr，`--log-file=FILE` 将诊断追加到独立文件。`info` 提供启动和退出摘要。shim 的 `trace` 还包括模块、子进程和映射诊断。见 [DLL 映射范围](design.md#dll-映射范围)。
 
 ### 兼容模块对照
 

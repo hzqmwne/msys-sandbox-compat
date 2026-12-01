@@ -8,25 +8,17 @@
 namespace msys_sandbox_compat {
 namespace {
 std::unique_ptr<FILE, decltype(&fclose)> redirected_error(nullptr, fclose);
-std::unique_ptr<void, decltype(&CloseHandle)> log_file(nullptr, CloseHandle);
-LogLevel log_level = LogLevel::off;
+DiagnosticLog diagnostics;
 
 FILE *host_stderr() { return redirected_error ? redirected_error.get() : stderr; }
 }
 
-bool log_enabled(LogLevel level) { return log_level >= level; }
+bool log_enabled(LogLevel level) { return diagnostics.enabled(level); }
 
-HANDLE host_log_file() { return log_file.get(); }
+HANDLE host_log_file() { return diagnostics.file(); }
 
 void configure_host_log(LogLevel level, const std::filesystem::path &path) {
-    log_level = level;
-    if (level == LogLevel::off || path.empty())
-        return;
-    const auto handle = CreateFileW(path.c_str(), FILE_APPEND_DATA | SYNCHRONIZE,
-                                    FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_ALWAYS,
-                                    FILE_ATTRIBUTE_NORMAL, nullptr);
-    check(handle != INVALID_HANDLE_VALUE, "open log file");
-    log_file.reset(handle);
+    check(diagnostics.configure(level, path), "open log file");
 }
 
 void host_log(LogLevel level, const char *format, ...) {
@@ -34,17 +26,7 @@ void host_log(LogLevel level, const char *format, ...) {
         return;
     va_list args;
     va_start(args, format);
-    if (log_file) {
-        char line[4096];
-        const int count = vsnprintf(line, sizeof(line), format, args);
-        DWORD written = 0;
-        if (count > 0)
-            ::WriteFile(log_file.get(), line,
-                        static_cast<DWORD>(static_cast<size_t>(count) < sizeof(line)
-                                               ? count : sizeof(line) - 1),
-                        &written, nullptr);
-    } else
-        vfprintf(host_stderr(), format, args);
+    diagnostics.write(host_stderr(), format, args);
     va_end(args);
 }
 

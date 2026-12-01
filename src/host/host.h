@@ -1,6 +1,7 @@
 #pragma once
 #include "msys_sandbox_compat/agent.h"
 #include "msys_sandbox_compat/command_line.h"
+#include "msys_sandbox_compat/diagnostics.h"
 #include <cstdio>
 #include <filesystem>
 #include <memory>
@@ -8,7 +9,6 @@
 #include <vector>
 
 namespace msys_sandbox_compat {
-enum class LogLevel { off, error, warning, info, trace };
 bool log_enabled(LogLevel level);
 void configure_host_log(LogLevel level, const std::filesystem::path &path);
 void host_log(LogLevel level, const char *format, ...);

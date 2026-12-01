@@ -39,7 +39,7 @@ The demo gives interactive `powershell.exe` or `pwsh.exe` a writable PSReadLine 
 ## Command-line reference
 
 ```text
-psec-run.exe --policy=FILE [--psec-version=auto|1.0|1.1] -- COMMAND [ARGUMENTS...]
+psec-run.exe --policy=FILE [OPTIONS] -- COMMAND [ARGUMENTS...]
 psec-run.exe -h | --help
 psec-run.exe -V | --version
 msys-sandbox-compat-shim.exe [OPTIONS] -- COMMAND [ARGUMENTS...]
@@ -49,9 +49,13 @@ msys-sandbox-compat-shim.exe -V | --version
 
 `psec-run.exe` creates a native PSEC 1.0 or 1.1 environment from a policy with MXC-style filesystem, enumeration, and direct network rules. Pass the policy with `--policy=FILE` and put the target command after `--`. Relative executable paths resolve from the working directory, and bare command names use Windows executable search.
 
+Use `--psec-version=auto|1.0|1.1` to select the policy contract. With `--psec-trace=FILE`, Windows records Learning Mode denial events during the run and delivers a raw ETL after the target exits. The launcher requests access and network events when the host reports network capture support. Other supported hosts collect access events. Relative paths resolve from the working directory. The parent directory must exist, and an existing destination is preserved. A successful capture preserves the target's exit code. A requested capture failure returns `1` and reports the error through the configured log file or stderr.
+
+Inspect the ETL with `Get-WinEvent -Path .\denials.etl -Oldest` or Windows Performance Analyzer. Coverage depends on the Windows build and policy. For structured denial reports and broader policy diagnostics, see [MXC Learning Mode](https://github.com/microsoft/mxc/blob/main/docs/learning-mode.md).
+
 Run the shim with a normal token or inside an existing restricted environment. An existing launcher can prepend `msys-sandbox-compat-shim.exe --` to the target command. The shim passes the native command line after `--` through to the target. Relative paths resolve from the working directory, and bare command names use normal Windows search. Put both the shim and the target where the existing policy already permits read and execute access.
 
-Diagnostics default to `off`. Set `--log-level=error|warning|info|trace` to write diagnostics to stderr, or use `--log-file=FILE` to append to a separate file. `info` reports startup and exit. `trace` also reports modules, descendants, and [image mapping](design.md#dll-mapping).
+Launcher diagnostics default to `off` for both executables. Set `--log-level=error|warning|info|trace` to write diagnostics to stderr. With logging enabled, `--log-file=FILE` appends diagnostics to a separate file. `info` reports startup and exit. The shim's `trace` also reports modules, descendants, and [image mapping](design.md#dll-mapping).
 
 ### Compatibility modules
 

@@ -146,7 +146,7 @@ struct Policy {
     bool needs_ingress() const { return inbound == wire::FilterAction_allow || loopback == wire::FilterAction_allow; }
     bool needs_minor_one() const { return !enumerate.empty() || needs_ingress(); }
 
-    void serialize(flatbuffers::FlatBufferBuilder &buffer, uint16_t minor) const {
+    void serialize(flatbuffers::FlatBufferBuilder &buffer, uint16_t minor, bool trace) const {
         const auto allow = rules(buffer, egress, "allow");
         const auto block = rules(buffer, egress, "deny");
         // Native host-loopback authorization can bypass endpoint filters.
@@ -164,6 +164,8 @@ struct Policy {
             grant("privateNetworkClientServer");
         if (loopback == wire::FilterAction_allow)
             grant("networkLoopback");
+        if (trace)
+            grant("learningModeLogging");
         const auto out = wire::CreateEndpointPolicy(buffer, outbound, allow, block);
         const auto in = needs_ingress() ? wire::CreateIngressPolicy(buffer, inbound, loopback)
                                         : flatbuffers::Offset<wire::IngressPolicy>{};
