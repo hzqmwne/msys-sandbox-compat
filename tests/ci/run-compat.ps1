@@ -5,6 +5,7 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$Msys2Root,
       [Parameter(Mandatory)][string]$WorkDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory,
+      [string]$Wxc,
       [ValidateSet('Token','Psec')][string]$Mode = 'Token')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
@@ -61,11 +62,24 @@ foreach ($name in $runtimes.Keys) {
                     -Environment $token -NativeRelay
             }
         }
+        $fixtures = Get-TestFixtureDirectory $binaries
+        Invoke-Case "$name / appcontainer-run / AppContainer" {
+            & (Join-Path $tests 'release.ps1') @releaseArgs `
+                -AppContainerRunner (Join-Path $fixtures 'appcontainer-run.exe') `
+                -NativeProbe (Join-Path $fixtures 'native-probe.exe') `
+                -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-appcontainer")
+        }
     } else {
         foreach ($contract in '1.0','1.1') {
             Invoke-Case "$name / psec-run / PSEC $contract" {
                 & (Join-Path $tests 'release.ps1') @releaseArgs -Psec -PsecVersion $contract `
                     -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-psec-$contract")
+            }
+        }
+        if ($Wxc) {
+            Invoke-Case "$name / wxc-exec ARM64 / PSEC" {
+                & (Join-Path $tests 'release.ps1') @releaseArgs -Wxc $Wxc `
+                    -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-wxc")
             }
         }
     }

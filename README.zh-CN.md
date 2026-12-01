@@ -2,7 +2,7 @@
 
 [English](README.md) | 简体中文
 
-在已有的 Windows 沙箱中运行 MSYS2 和 Git for Windows 工具。这个 x64 shim 帮助未修改的 Bash、Perl 和 GNU 工具运行依赖 `fork`、管道、信号和交互终端的工作负载。
+在已有的 Windows 沙箱中运行 MSYS2、Git for Windows 和 Cygwin 工具。这个 x64 shim 帮助未修改的 Bash、Perl 和 GNU 工具运行依赖 `fork`、管道、信号和交互终端的工作负载。
 
 ## 使用
 
@@ -39,7 +39,7 @@ hook 位于 `ntdll` 入口，使用 MinHook 的 HDE64 与适配后的指令重�
 ## 兼容性与限制
 
 - 主要验收组合为 Windows x64、原生 PSEC 1.0 和 Git for Windows MSYS 3.6.10。回归也覆盖两种固定的非 AppContainer 受限令牌配置。
-- 完整兼容处理针对直接导入 `msys-2.0.dll` 的 AMD64 EXE。Cygwin 不在当前支持范围内。采用不同 ASLR 设置的 MSYS2 版本需要单独验收 fork 和会话并存。
+- 提前识别覆盖直接导入 `msys-2.0.dll` 或 `cygwin1.dll` 的 AMD64 EXE。采用不同 ASLR 设置的运行时版本需要单独验收 fork 和会话并存。
 - 在受测 PSEC 配置中，Bash 继承磁盘文件 stdout 或 stderr 时可能在启动阶段崩溃。无包身份的父进程启动 Microsoft Store 版 PowerShell 也受到限制。
 
 参阅[已验收配置和已知限制](docs/zh-CN/compatibility.md)、[使用说明](docs/zh-CN/getting-started.md)、[文档索引](docs/zh-CN/README.md)和[变更记录](CHANGELOG.zh-CN.md)。

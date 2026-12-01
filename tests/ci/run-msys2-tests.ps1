@@ -1,0 +1,51 @@
+#requires -Version 5.1
+param([Parameter(Mandatory)][string]$PackageDirectory,
+      [Parameter(Mandatory)][string]$BinaryDirectory,
+      [Parameter(Mandatory)][string]$SuiteDirectory,
+      [Parameter(Mandatory)][string]$RuntimeRoot,
+      [Parameter(Mandatory)][string]$WorkDirectory,
+      [Parameter(Mandatory)][string]$EvidenceDirectory,
+      [ValidateSet('Token','Psec')][string]$Mode)
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot '../common.ps1')
+$package = (Resolve-Path -LiteralPath $PackageDirectory).Path
+$binaries = (Resolve-Path -LiteralPath $BinaryDirectory).Path
+$suite = (Resolve-Path -LiteralPath $SuiteDirectory).Path
+$runtime = Get-TestRuntime $RuntimeRoot
+$state = New-TestWorkDirectory 'msys2-tests' $WorkDirectory
+$testSuite = Join-Path $state 'suite'
+New-Item -ItemType Directory -Force $testSuite,$EvidenceDirectory | Out-Null
+Get-ChildItem -LiteralPath $suite -Force | Where-Object Name -notin '.git','.github' |
+    Copy-Item -Destination $testSuite -Recurse -Force
+$shim = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
+$bashArgs = @($runtime.Bash,'-lc','exec bash ./suite/run-tests.sh')
+if ($Mode -eq 'Psec') {
+    $launcher = Join-Path $package 'bin/psec-run.exe'
+    $policy = Join-Path $state 'policy.json'
+    Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
+        readwritePaths=@($state)}}
+    $prefix = @("--policy=$policy",'--psec-version=1.0','--log-level=info','--')
+} else {
+    $launcher = Join-Path (Get-TestFixtureDirectory $binaries) 'restricted-run.exe'
+    $staged = Initialize-RestrictedTestFiles $binaries $state
+    Copy-Item -LiteralPath $shim -Destination $staged
+    $shim = Join-Path $staged 'msys-sandbox-compat-shim.exe'
+    $prefix = @('write',$state)
+}
+$info = New-TestProcessInfo $launcher ($prefix + @($shim,'--terminal=inherit','--') + $bashArgs) $state
+$info.EnvironmentVariables['MSYSTEM'] = 'MSYS'
+$info.EnvironmentVariables['MSYS2_PATH_TYPE'] = 'strict'
+$info.EnvironmentVariables['CHERE_INVOKING'] = '1'
+$info.EnvironmentVariables['TMPDIR'] = (Join-Path $state 'tmp').Replace('\','/')
+$result = Invoke-TestProcess $info 900000
+Save-TestOutput $result $EvidenceDirectory "msys2-tests-$Mode"
+Write-Output $result.Output
+Write-Output $result.Error
+$groups = [regex]::Matches($result.Output, '(?m)^::group::test: (\w+)\r?$')
+$expected = 'toolchain rust python cmake autotools golang fortran ruby perl nodejs runtime ada tools makepkg libtool gettext keyring'
+if ($result.ExitCode -or (($groups | ForEach-Object { $_.Groups[1].Value }) -join ' ') -cne $expected -or
+    ($Mode -eq 'Psec' -and !$result.Error.Contains('[PSEC] native contract=1.0')) -or
+    ($Mode -eq 'Token' -and $result.Error -notmatch '\[restricted\] mode=write .*appcontainer=0')) {
+    throw "Official MSYS2 suite in $Mode failed, exit=$($result.ExitCode), groups started=$($groups.Count)"
+}
+Write-Output "Official MSYS2 MSYS-gcc completed all $($groups.Count) groups through the shim in $Mode"

@@ -65,6 +65,7 @@ jobs:
             build/tests/bin/native-probe.exe
             build/tests/bin/native-bridge.exe
             build/tests/bin/restricted-run.exe
+            build/tests/bin/appcontainer-run.exe
           if-no-files-found: error
 
   compatibility:

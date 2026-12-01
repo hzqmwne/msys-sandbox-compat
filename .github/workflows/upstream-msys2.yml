@@ -15,6 +15,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       include: ${{ steps.matrix.outputs.matrix }}
+      msys: ${{ steps.msys.outputs.entry }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -23,6 +24,17 @@ jobs:
           persist-credentials: false
       - id: matrix
         uses: ./gha-matrix-gen
+      - name: Select official MSYS-gcc entry
+        id: msys
+        shell: python
+        env:
+          MATRIX: ${{ steps.matrix.outputs.matrix }}
+        run: |
+          import json, os
+          entries = json.loads(os.environ['MATRIX'])
+          entry, = (item for item in entries if item['name'] == 'MSYS-gcc')
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'entry={json.dumps(entry)}\n')
 
   upstream:
     needs: matrix
@@ -51,3 +63,82 @@ jobs:
           update: true
           install: ${{ matrix.packages }}
       - uses: ./
+
+  shim:
+    needs: matrix
+    name: Shim / MSYS-gcc / ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows-2025
+            mode: Token
+          - host: windows-11-arm
+            mode: Psec
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 35
+    env:
+      CC: ${{ fromJSON(needs.matrix.outputs.msys).cc }}
+      CXX: ${{ fromJSON(needs.matrix.outputs.msys).cxx }}
+      FC: ${{ fromJSON(needs.matrix.outputs.msys).fc }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: msys2/msys2-tests
+          ref: ${{ env.UPSTREAM_REF }}
+          path: build/upstream-msys2-tests
+          persist-credentials: false
+      - name: Allocate NTFS workspace
+        id: dirs
+        shell: pwsh
+        run: |
+          if ([IO.DriveInfo]::new($env:SystemDrive).DriveFormat -ne 'NTFS') { throw 'Expected NTFS' }
+          $root = Join-Path "$env:SystemDrive\" "shim-upstream-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-build
+          path: ${{ steps.dirs.outputs.root }}/build
+      - name: Prepare official MSYS-gcc toolchain
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        env:
+          __SETUP_MSYS2_USE_STAGING: 'true'
+        with:
+          msystem: MSYS
+          location: ${{ steps.dirs.outputs.root }}/msys
+          platform-check-severity: warn
+          update: true
+          install: ${{ fromJSON(needs.matrix.outputs.msys).packages }}
+      - name: Run the unmodified official suite through the shim
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CI_MODE: ${{ matrix.mode }}
+        run: |
+          Expand-Archive -LiteralPath "$env:CI_ROOT/build/ci-package.zip" -DestinationPath "$env:CI_ROOT/package"
+          .\tests\ci\run-msys2-tests.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
+            -SuiteDirectory build/upstream-msys2-tests -RuntimeRoot $env:MSYS_ROOT -Mode $env:CI_MODE `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence
+      - name: Run upstream high-entropy fork and spawn regression
+        if: ${{ !cancelled() }}
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CI_MODE: ${{ matrix.mode }}
+        run: |
+          $mode = if ($env:CI_MODE -eq 'Psec') { 'Psec' } else { 'Ordinary' }
+          .\tests\ci\run-msys2-aslr.ps1 -PackageDirectory "$env:CI_ROOT/package" -RuntimeRoot $env:MSYS_ROOT `
+            -Mode $mode -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: official-msys2-${{ matrix.mode }}-evidence
+          path: build/upstream-evidence/
+          if-no-files-found: ignore

@@ -7,7 +7,15 @@
 #include <filesystem>
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc == 4 && std::wstring(argv[1]) == L"--file-access") {
+    if (argc == 4 && (std::wstring_view(argv[1]) == L"--file-access" ||
+                      std::wstring_view(argv[1]) == L"--appcontainer-access")) {
+        if (std::wstring_view(argv[1]) == L"--appcontainer-access") {
+            DWORD enabled = 0, bytes = 0;
+            if (!GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer,
+                                     &enabled, sizeof(enabled), &bytes) || enabled != 1)
+                return 2;
+            puts("appcontainer=1");
+        }
         auto read = [](PCWSTR path) {
             HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                       FILE_ATTRIBUTE_NORMAL, nullptr);

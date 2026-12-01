@@ -17,7 +17,7 @@ These results use the default [compatibility modules](getting-started.md#compati
 
 ## MSYS and Windows versions
 
-Full compatibility requires a direct, ordinary import of `msys-2.0.dll` in an AMD64 EXE. An EXE that loads MSYS later with `LoadLibrary`, uses only a delay import, or reaches MSYS through an intermediate DLL is outside early recognition. Cygwin is outside the current support scope.
+Early runtime recognition requires a direct, ordinary import of `msys-2.0.dll` or `cygwin1.dll` in an AMD64 EXE. Loading the runtime later with `LoadLibrary`, using a delay import, or importing the runtime through an intermediate DLL places it outside early recognition. A standard Cygwin installation uses `bin\bash.exe`; Git for Windows and MSYS2 use `usr\bin\bash.exe`.
 
 Once a process is recognized as MSYS, eligible DLL mapping applies regardless of path. If the preferred base is unavailable, Windows chooses a base using the original request. Different parent and child addresses can still break fork. The current hook covers `NtMapViewOfSection`. [DLL mapping](design.md#dll-mapping)
 

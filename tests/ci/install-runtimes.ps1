@@ -17,8 +17,10 @@ if ($Runtimes -contains 'GitBash') {
         throw 'PortableGit SHA256 mismatch'
     }
     $destination = Join-Path $Root 'git'
-    $result = Invoke-TestProcess (New-TestProcessInfo $archive @('-y','-gm2',"-o$destination") $state) 240000
-    if ($result.ExitCode -ne 0) { throw "PortableGit setup failed: $($result | Out-String)" }
+    $sevenZip = (Get-Command 7z.exe -ErrorAction SilentlyContinue).Source
+    if (!$sevenZip) { $sevenZip = Join-Path $env:ProgramFiles '7-Zip/7z.exe' }
+    $result = Invoke-TestProcess (New-TestProcessInfo $sevenZip @('x','-y',"-o$destination",$archive) $state) 240000
+    if ($result.ExitCode -ne 0) { throw "PortableGit extraction failed: $($result | Out-String)" }
     Get-TestRuntime $destination | Out-Null
 }
 

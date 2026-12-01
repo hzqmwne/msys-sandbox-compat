@@ -64,6 +64,12 @@ jobs:
         run: |
           .\tests\ci\test-psec.ps1 -PackageDirectory "$env:CI_ROOT/package" -FixtureDirectory "$env:CI_ROOT/build/tests/bin" `
             -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence
+      - name: Prepare native ARM64 wxc-exec
+        if: matrix.mode == 'Psec'
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+        run: .\tests\ci\install-wxc.ps1 -Root "$env:CI_ROOT/mxc"
       - name: Prepare Git Bash and Cygwin x64
         shell: pwsh
         env:
@@ -85,9 +91,11 @@ jobs:
           MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
           CI_MODE: ${{ matrix.mode }}
         run: |
+          $launcher = @{}
+          if ($env:CI_MODE -eq 'Psec') { $launcher.Wxc = "$env:CI_ROOT/mxc/package/bin/arm64/wxc-exec.exe" }
           .\tests\ci\run-compat.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
             -RuntimeDirectory "$env:CI_ROOT/runtimes" -Msys2Root $env:MSYS_ROOT -Mode $env:CI_MODE `
-            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence @launcher
       - uses: actions/upload-artifact@v7
         if: always()
         with:

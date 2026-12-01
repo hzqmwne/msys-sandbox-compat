@@ -22,7 +22,6 @@ concurrency:
 
 jobs:
   build:
-    if: inputs.suite != 'upstream-msys2'
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -48,9 +47,11 @@ jobs:
             build/tests/bin/native-probe.exe
             build/tests/bin/native-bridge.exe
             build/tests/bin/restricted-run.exe
+            build/tests/bin/appcontainer-run.exe
           if-no-files-found: error
 
   compatibility:
+    if: inputs.suite != 'upstream-msys2'
     needs: build
     uses: ./.github/workflows/compatibility-hosts.yml
     with:
@@ -59,4 +60,5 @@ jobs:
 
   upstream-msys2:
     if: inputs.suite == 'all' || inputs.suite == 'upstream-msys2' || github.ref_name == 'codex/ci-compat-matrix'
+    needs: build
     uses: ./.github/workflows/upstream-msys2.yml
