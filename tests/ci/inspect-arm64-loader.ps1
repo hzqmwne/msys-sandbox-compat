@@ -38,8 +38,8 @@ if (Test-Path -LiteralPath $debugger -PathType Leaf) {
     $commands = Join-Path $state 'startup.cdb'
     [IO.File]::WriteAllLines($commands,@('.echo ARM64EC_INITIAL_BREAK','kv 12','.effmach arm64',
         '.echo ARM64_INITIAL_BREAK','kv 12','.reload /f ntdll.dll','lm m ntdll',
-        'x ntdll!*LdrInitializeThunk*','x ntdll!*LdrpInitializeProcess*',
-        'x ntdll!*arm64x_dispatch*','x ntdll!*arm64x_check_icall*','q'))
+        'x ntdll!*LdrInitializeThunk*','x ntdll!*LdrpInitialize*',
+        'x ntdll!*arm64x*dispatch*','x ntdll!*arm64x*check*','q'))
     $arguments = @('-G','-y',"srv*$symbols*https://msdl.microsoft.com/download/symbols",'-cf',$commands,
         $probe,'--startup-entries')
     $result = Invoke-TestProcess (New-TestProcessInfo $debugger $arguments $state) 90000
@@ -68,6 +68,7 @@ $moduleBase = [Convert]::ToUInt64($module.Groups[1].Value.Replace('`',''),16)
 $nativeEntry = Get-LoaderRva '#LdrInitializeThunk'
 $classicEntry = Get-LoaderRva 'LdrInitializeThunk'
 $exportEntry = Get-LoaderRva 'EXP+#LdrInitializeThunk'
+$afterConversion = Get-LoaderRva '#LdrpInitialize'
 $initializeProcess = Get-LoaderRva '#LdrpInitializeProcess'
 if (($nativeEntry -eq $classicEntry) -or ($nativeEntry -eq $exportEntry) -or ($classicEntry -eq $exportEntry)) {
     throw 'CDB did not resolve distinct loader entry points'
@@ -75,7 +76,9 @@ if (($nativeEntry -eq $classicEntry) -or ($nativeEntry -eq $exportEntry) -or ($c
 Write-Output ('ntdll RVAs ARM64EC={0:x} classic={1:x} export={2:x} initialize={3:x}' -f
     $nativeEntry,$classicEntry,$exportEntry,$initializeProcess)
 $dispatchReads = @(
-    foreach ($name in '__os_arm64x_dispatch_call_no_redirect','__os_arm64x_dispatch_ret','__os_arm64x_check_icall') {
+    'lm m xtajit64*'
+    foreach ($name in 'LdrpGuardArm64xDispatchIcallNoESFptr','__os_arm64x_dispatch_call_no_redirect',
+        '__os_arm64x_dispatch_ret','__os_arm64x_check_icall') {
         $address = [regex]::Match($result.Output, ('(?m)^([0-9a-f`]+)[ \t]+ntdll!' +
             [regex]::Escape($name) + '(?=[ \t\r\n]|$)'))
         if ($address.Success) {
@@ -95,10 +98,12 @@ $startCommands = Join-Path $state 'trace-start.cdb'
 $childCommands = Join-Path $state 'trace-child.cdb'
 $moduleCommands = Join-Path $state 'trace-ntdll.cdb'
 $entryCommands = Join-Path $state 'trace-entry.cdb'
+$convertedCommands = Join-Path $state 'trace-after-context-conversion.cdb'
 $initializeCommands = Join-Path $state 'trace-initialize.cdb'
 $initialBreakCommands = Join-Path $state 'trace-initial-break.cdb'
 $pebFields = 'dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap'
 $startupRegisters = @('r x0','r x1','r x2','r x3','r lr')
+$ecContextReads = @('dd @x0+0x30 L1','dq @x0+0x80 L1','dq @x0+0xf8 L1')
 [IO.File]::WriteAllLines($entryCommands,([string[]](@(
     '.echo LOADER_TRACE_NATIVE_ENTRY'
     'r pc'
@@ -118,18 +123,20 @@ $startupRegisters = @('r x0','r x1','r x2','r x3','r lr')
     'dq @$t0+0x80 L1'
     'dq @$t0+0xf8 L1'
 ) + $dispatchReads + 'g')))
+[IO.File]::WriteAllLines($convertedCommands,([string[]](@(
+    '.echo LOADER_TRACE_AFTER_CONTEXT_CONVERSION'
+    'kv 8'
+    $pebFields
+) + $startupRegisters + '.echo CONTEXT_AFTER_CONVERSION_AMD64_FLAGS_RCX_RIP' +
+    $ecContextReads + $dispatchReads + 'g')))
 [IO.File]::WriteAllLines($initializeCommands,([string[]](@(
     '.echo LOADER_TRACE_INITIALIZE_PROCESS'
     'kv 8'
     $pebFields
     'u @pc L24'
     'ub @lr L12'
-) + $startupRegisters + @(
-    '.echo CONTEXT_AT_INITIALIZE_AMD64_FLAGS_RCX_RIP'
-    'dd @x0+0x30 L1'
-    'dq @x0+0x80 L1'
-    'dq @x0+0xf8 L1'
-) + $dispatchReads + 'g')))
+) + $startupRegisters + '.echo CONTEXT_AT_INITIALIZE_AMD64_FLAGS_RCX_RIP' +
+    $ecContextReads + $dispatchReads + 'g')))
 [IO.File]::WriteAllLines($initialBreakCommands,([string[]](@(
     '.echo LOADER_TRACE_STATIC_IMPORTS_MAPPED'
     'kv 8'
@@ -160,6 +167,7 @@ $startupRegisters = @('r x0','r x1','r x2','r x3','r lr')
     ('bp0 /1 ntdll+0x{0:x} "$$<{1}"' -f $nativeEntry,$entryCommands.Replace('\','/'))
     ('bp1 /1 ntdll+0x{0:x} "$$<{1}"' -f $initializeProcess,$initializeCommands.Replace('\','/'))
     ('bp2 /1 ntdll+0x{0:x} ".echo LOADER_TRACE_CLASSIC_ENTRY; kv 8; g"' -f $classicEntry)
+    ('bp3 /1 ntdll+0x{0:x} "$$<{1}"' -f $afterConversion,$convertedCommands.Replace('\','/'))
     ('sxe -c "$$<{0}" ibp' -f $initialBreakCommands.Replace('\','/'))
     'bl'
     'g'
@@ -179,6 +187,7 @@ foreach ($scenario in $scenarios) {
     Write-Output $result.Error
     if ($result.ExitCode -ne 0 -or
         $result.Output -notmatch '(?m)^LOADER_TRACE_NATIVE_ENTRY\s*$' -or
+        $result.Output -notmatch '(?m)^LOADER_TRACE_AFTER_CONTEXT_CONVERSION\s*$' -or
         $result.Output -notmatch '(?m)^LOADER_TRACE_INITIALIZE_PROCESS\s*$' -or
         $result.Output -notmatch '(?m)^NtCreateUserProcess=[a-f0-9]+\s*$') {
         $missing += $scenario.Name
