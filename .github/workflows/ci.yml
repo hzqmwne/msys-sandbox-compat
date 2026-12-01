@@ -10,7 +10,7 @@ on:
       suite:
         type: choice
         description: Test suites
-        options: [all, compatibility, upstream-msys2, launchers]
+        options: [all, compatibility, upstream-msys2, launchers, versions]
         default: all
 
 permissions:
@@ -51,7 +51,9 @@ jobs:
           if-no-files-found: error
 
   compatibility:
-    if: inputs.suite != 'upstream-msys2'
+    if: >-
+      inputs.suite != 'upstream-msys2' && inputs.suite != 'versions' &&
+      !(github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[versions]'))
     needs: build
     uses: ./.github/workflows/compatibility-hosts.yml
     with:
@@ -64,7 +66,12 @@ jobs:
 
   upstream-msys2:
     if: >-
-      inputs.suite == 'all' || inputs.suite == 'upstream-msys2' ||
-      (github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[upstream-msys2]'))
+      inputs.suite == 'all' || inputs.suite == 'upstream-msys2' || inputs.suite == 'versions' ||
+      (github.ref_name == 'codex/ci-compat-matrix' &&
+        (contains(github.event.head_commit.message, '[upstream-msys2]') || contains(github.event.head_commit.message, '[versions]')))
     needs: build
     uses: ./.github/workflows/upstream-msys2.yml
+    with:
+      versions-only: >-
+        ${{ inputs.suite == 'versions' ||
+          (github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[versions]')) }}

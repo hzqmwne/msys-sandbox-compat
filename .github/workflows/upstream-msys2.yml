@@ -2,6 +2,10 @@ name: Official MSYS2 tests
 
 on:
   workflow_call:
+    inputs:
+      versions-only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -16,6 +20,7 @@ jobs:
     outputs:
       include: ${{ steps.matrix.outputs.matrix }}
       msys: ${{ steps.msys.outputs.entry }}
+      shim: ${{ steps.msys.outputs.shim }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -29,14 +34,20 @@ jobs:
         shell: python
         env:
           MATRIX: ${{ steps.matrix.outputs.matrix }}
+          VERSIONS_ONLY: ${{ inputs.versions-only }}
         run: |
           import json, os
           entries = json.loads(os.environ['MATRIX'])
           entry, = (item for item in entries if item['name'] == 'MSYS-gcc')
+          shim = [{'host': 'windows-2025', 'mode': 'Token'}]
+          if os.environ['VERSIONS_ONLY'] != 'true':
+              shim.append({'host': 'windows-11-arm', 'mode': 'Psec'})
           with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
               output.write(f'entry={json.dumps(entry)}\n')
+              output.write(f'shim={json.dumps(shim)}\n')
 
   upstream:
+    if: ${{ !inputs.versions-only }}
     needs: matrix
     name: Official / ${{ matrix.name }}
     strategy:
@@ -70,11 +81,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - host: windows-2025
-            mode: Token
-          - host: windows-11-arm
-            mode: Psec
+        include: ${{ fromJSON(needs.matrix.outputs.shim) }}
     runs-on: ${{ matrix.host }}
     timeout-minutes: 35
     env:
@@ -103,6 +110,11 @@ jobs:
         with:
           name: compatibility-build
           path: ${{ steps.dirs.outputs.root }}/build
+      - name: Extract the shared x64 package
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+        run: Expand-Archive -LiteralPath "$env:CI_ROOT/build/ci-package.zip" -DestinationPath "$env:CI_ROOT/package"
       - name: Prepare official MSYS-gcc toolchain
         id: msys2
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
@@ -113,20 +125,20 @@ jobs:
           location: ${{ steps.dirs.outputs.root }}/msys
           platform-check-severity: warn
           update: true
-          install: ${{ fromJSON(needs.matrix.outputs.msys).packages }}
+          install: ${{ inputs.versions-only && 'perl' || fromJSON(needs.matrix.outputs.msys).packages }}
       - name: Run the unmodified official suite through the shim
+        if: ${{ !inputs.versions-only }}
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
           MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
           CI_MODE: ${{ matrix.mode }}
         run: |
-          Expand-Archive -LiteralPath "$env:CI_ROOT/build/ci-package.zip" -DestinationPath "$env:CI_ROOT/package"
           .\tests\ci\run-msys2-tests.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
             -SuiteDirectory build/upstream-msys2-tests -RuntimeRoot $env:MSYS_ROOT -Mode $env:CI_MODE `
             -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence
       - name: Run upstream high-entropy fork and spawn regression
-        if: ${{ !cancelled() }}
+        if: ${{ !cancelled() && !inputs.versions-only && steps.msys2.outcome == 'success' }}
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.dirs.outputs.root }}

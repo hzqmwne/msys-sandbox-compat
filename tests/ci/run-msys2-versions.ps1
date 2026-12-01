@@ -22,7 +22,7 @@ foreach ($entry in @(@{Version='3.6.10-7'; DynamicBase=$false},@{Version='3.6.12
     Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $archive
     Invoke-WebRequest -UseBasicParsing -Uri ($uri+'.sig') -OutFile ($archive+'.sig')
     $verify = Invoke-TestProcess (New-TestProcessInfo $runtime.Bash @('--noprofile','--norc','-c',
-        'export PATH=/usr/bin:/bin; exec pacman-key --verify "$1" "$2"','verify-package',
+        'export PATH=/usr/bin:/bin; exec gpgv --keyring /usr/share/pacman/keyrings/msys2.gpg "$1" "$2"','verify-package',
         ($archive+'.sig').Replace('\','/'),$archive.Replace('\','/')) $state)
     if ($verify.ExitCode) { throw "Package signature verification failed for ${name}: $($verify.Error)" }
 
