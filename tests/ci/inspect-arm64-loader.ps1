@@ -59,7 +59,8 @@ $startCommands = Join-Path $state 'trace-start.cdb'
 $childCommands = Join-Path $state 'trace-child.cdb'
 [IO.File]::WriteAllLines($startCommands,@(
     # CDB initially reports the only child as image<base>, before resolving its name.
-    ('sxe -c "$$>a<{0}" cpr' -f $childCommands.Replace('\','/'))
+    # .effmach must run on a separate line, so do not flatten the script.
+    ('sxe -c "$$<{0}" cpr' -f $childCommands.Replace('\','/'))
     'sxd ibp'
     'g'
 ))
