@@ -1,5 +1,6 @@
 #requires -Version 5.1
-param([Parameter(Mandatory)][string]$FixtureDirectory,
+param([Parameter(Mandatory)][string]$PackageDirectory,
+      [Parameter(Mandatory)][string]$FixtureDirectory,
       [Parameter(Mandatory)][string]$WorkDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory)
 $ErrorActionPreference = 'Stop'
@@ -48,4 +49,49 @@ if (Test-Path -LiteralPath $debugger -PathType Leaf) {
     }
 } else {
     Write-Output 'Native cdb.exe is unavailable on this image'
+    exit 1
 }
+
+# Observe the child from the create-process event, before its initial break.
+# Break only on the native implementations. Leave the x64 export bytes alone.
+$shim = Join-Path (Resolve-Path -LiteralPath $PackageDirectory).Path 'bin/msys-sandbox-compat-shim.exe'
+$startCommands = Join-Path $state 'trace-start.cdb'
+$childCommands = Join-Path $state 'trace-child.cdb'
+[IO.File]::WriteAllLines($startCommands,@(
+    ('sxe -c "$$><{0}" cpr' -f $childCommands)
+    'sxd ibp'
+    'g'
+))
+[IO.File]::WriteAllLines($childCommands,@(
+    '.echo LOADER_TRACE_CREATE'
+    '.lastevent'
+    '.effmach arm64'
+    '.reload /f ntdll.dll'
+    'lmf m ntdll*'
+    'x ntdll!*LdrInitializeThunk*'
+    'bu0 /1 ntdll!#LdrInitializeThunk ".echo LOADER_TRACE_NATIVE_ENTRY; r pc,lr,sp; ln @lr; kv 8; lmf m ntdll*; !peb; db ntdll!EXP+#LdrInitializeThunk L8; g"'
+    'bu1 /1 ntdll!#LdrpInitializeProcess ".echo LOADER_TRACE_INITIALIZE_PROCESS; kv 8; !peb; g"'
+    'bl'
+    'g'
+))
+$scenarios = @(
+    @{ Name = 'raw'; Command = @($env:ComSpec,'/d','/c',$probe,'--startup-entries') }
+    @{ Name = 'prepared'; Command = @($shim,'--terminal=inherit','--',$probe,'--startup-entries') }
+)
+$missing = @()
+foreach ($scenario in $scenarios) {
+    $arguments = @('-o','-G','-y',"srv*$symbols*https://msdl.microsoft.com/download/symbols",
+        '-cf',$startCommands) + $scenario.Command
+    $result = Invoke-TestProcess (New-TestProcessInfo $debugger $arguments $state) 90000
+    Save-TestOutput $result $EvidenceDirectory ("arm64-loader-" + $scenario.Name)
+    Write-Output ("Loader trace $($scenario.Name) exit=$($result.ExitCode)")
+    Write-Output $result.Output
+    Write-Output $result.Error
+    if ($result.ExitCode -ne 0 -or
+        $result.Output -notmatch '(?m)^LOADER_TRACE_NATIVE_ENTRY\s*$' -or
+        $result.Output -notmatch '(?m)^LOADER_TRACE_INITIALIZE_PROCESS\s*$' -or
+        $result.Output -notmatch '(?m)^NtCreateUserProcess=[a-f0-9]+\s*$') {
+        $missing += $scenario.Name
+    }
+}
+if ($missing) { throw "Missing loader trace milestones: $($missing -join ', ')" }
