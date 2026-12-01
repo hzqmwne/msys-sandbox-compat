@@ -129,11 +129,11 @@ int main() {
         auto &root = image(L"root.exe", names, false, pe_offset);
         maps = allocation_bytes = memory_reads = file_opens = 0;
         ImageRecord record{};
-        bool related = false;
-        auto status = identify_executable(api, current_process(), root.bytes.data(), record, related);
-        printf("%s status=%08lx related=%d maps=%zu temporary_bytes=%zu\n", label,
-               static_cast<ULONG>(status), related, maps, allocation_bytes);
-        return std::make_pair(status, related);
+        auto status = identify_executable(api, current_process(), root.bytes.data(), record);
+        printf("%s status=%08lx runtime=%u maps=%zu temporary_bytes=%zu\n", label,
+               static_cast<ULONG>(status), static_cast<unsigned>(record.runtime), maps,
+               allocation_bytes);
+        return std::make_pair(status, record.runtime);
     };
     auto expect = [&](bool condition, const char *label) {
         if (!condition) {
@@ -142,39 +142,51 @@ int main() {
         }
     };
     auto indirect = inspect("indirect_runtime_import", {"target.dll"});
-    expect(indirect.first >= 0 && !indirect.second && !maps && !file_opens,
+    expect(indirect.first >= 0 && indirect.second == RuntimeKind::native && !maps && !file_opens,
            "indirect imports do not classify an executable or open dependencies");
     auto direct = inspect("direct_runtime_import", {"MSYS-2.0.DLL"});
-    expect(direct.first >= 0 && direct.second && allocation_bytes == 0,
+    expect(direct.first >= 0 && direct.second == RuntimeKind::msys && allocation_bytes == 0,
            "direct imports need no work list");
     expect(memory_reads == 3, "one header read plus the import descriptor and name");
     auto long_header = inspect("pe_header_outside_prefix", {"msys-2.0.dll"}, 0x800);
-    expect(long_header.first >= 0 && long_header.second && memory_reads == 4,
+    expect(long_header.first >= 0 && long_header.second == RuntimeKind::msys && memory_reads == 4,
            "a later NT header is read separately");
     inspect("process_layout_controls", {"msys-2.0.dll"});
     auto *loaded_root = files.at(std::wstring(app) + L"root.exe")->bytes.data();
     memcpy(mock_peb + 0x10, &loaded_root, sizeof(loaded_root));
-    bool related = false;
+    ImageRecord record{};
     path_queries = file_opens = allocation_bytes = 0;
-    auto status = identify_process(api, current_process(), related);
-    expect(status >= 0 && related && !path_queries && !file_opens && !allocation_bytes,
+    auto status = identify_process(api, current_process(), record);
+    expect(status >= 0 && record.runtime == RuntimeKind::msys && !path_queries && !file_opens &&
+               !allocation_bytes,
            "live process classification skips path lookup and file reopening");
     fail_allocation = true;
     direct = inspect("direct_import_without_allocation", {"msys-2.0.dll"});
-    expect(direct.first >= 0 && direct.second, "direct imports work without allocating");
+    expect(direct.first >= 0 && direct.second == RuntimeKind::msys,
+           "direct imports work without allocating");
     fail_allocation = false;
 
     auto direct_last = inspect("direct_import_after_other", {"target.dll", "msys-2.0.dll"});
-    expect(direct_last.first >= 0 && direct_last.second && !maps && !file_opens,
+    expect(direct_last.first >= 0 && direct_last.second == RuntimeKind::msys && !maps && !file_opens,
            "classifying a direct import never opens the EXE or its dependencies");
+    auto cygwin = inspect("direct_cygwin_import", {"target.dll", "CYGWIN1.DLL"});
+    expect(cygwin.first >= 0 && cygwin.second == RuntimeKind::cygwin && !maps && !file_opens,
+           "a direct Cygwin import is classified independently of MSYS");
+    auto similar = inspect("similar_library_name", {"cygwin1.dll.bak"});
+    expect(similar.first >= 0 && similar.second == RuntimeKind::native,
+           "a Cygwin-like name does not classify an executable");
     std::wstring exe_path = std::wstring(app) + L"preflight.exe";
     image(L"preflight.exe", {"target.dll"}, false);
     file_opens = maps = 0;
-    expect(!imports_msys(api, exe_path.c_str(), exe_path.size()) && file_opens == 1 && maps == 1,
+    expect(!imports_posix_runtime(api, exe_path.c_str(), exe_path.size()) && file_opens == 1 &&
+               maps == 1,
            "EXE preflight inspects only the named file");
     image(L"preflight.exe", {"msys-2.0.dll"}, false);
-    expect(imports_msys(api, exe_path.c_str(), exe_path.size()),
-           "EXE preflight recognizes a direct import");
+    expect(imports_posix_runtime(api, exe_path.c_str(), exe_path.size()),
+           "EXE preflight recognizes a direct MSYS import");
+    image(L"preflight.exe", {"cygwin1.dll"}, false);
+    expect(imports_posix_runtime(api, exe_path.c_str(), exe_path.size()),
+           "EXE preflight recognizes a direct Cygwin import");
     printf("IDENTIFY-%s failures=%d\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

@@ -403,19 +403,20 @@ int wmain(int argc, wchar_t **argv) try {
             host_log(LogLevel::info, "[launcher] pid=%lu classification=skipped hooks=0 debugger=none\n",
                      child.dwProcessId);
         } else {
-            bool related = false, wow64 = false;
+            bool wow64 = false;
             ImageRecord image{};
-            const auto classification = identify_process(state->api, child.hProcess, related, &image);
+            const auto classification = identify_process(state->api, child.hProcess, image);
             if (classification < 0) {
                 query_wow64_process(state->api, child.hProcess, wow64);
                 if (!wow64)
                     check_nt(classification, "classify actual root image");
             }
+            const bool related = image.runtime != RuntimeKind::native;
             if (reserved && !related)
-                check_nt(status_invalid_image, "verify preflight MSYS root");
+                check_nt(status_invalid_image, "verify preflight runtime root");
             if ((related || native_relay) && state->enabled(Module::ipc))
                 object_directory.reset(prepare_ipc_directory(*state));
-            const auto modules = state->modules_for_image(related);
+            const auto modules = state->modules_for_image(image.runtime);
             const auto installed = selected_hooks(modules);
             if (installed || ((modules & bit(Module::exe_placement)) && !image.dynamic_base))
                 inject_root(child.hProcess, installed, *state,
@@ -427,7 +428,8 @@ int wmain(int argc, wchar_t **argv) try {
             host_log(
                 LogLevel::info,
                 "[launcher] pid=%lu classification=live-imports root=%s hooks=%zu debugger=none\n",
-                child.dwProcessId, wow64 ? "wow64" : related ? "msys" : "native",
+                child.dwProcessId, wow64 ? "wow64"
+                    : image.runtime == RuntimeKind::cygwin ? "cygwin" : related ? "msys" : "native",
                 std::bitset<hook_count>(installed).count());
             if (trace) {
                 std::string names;

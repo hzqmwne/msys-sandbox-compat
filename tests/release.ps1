@@ -2,7 +2,7 @@
 param(
     [Parameter(Mandatory)][string]$PackageDirectory,
     [Parameter(Mandatory)][string]$Version,
-    [string]$GitRoot = 'C:\Program Files\Git',
+    [Alias('RuntimeRoot')][string]$GitRoot = 'C:\Program Files\Git',
     [switch]$Psec,
     [switch]$RuntimeOnly
 )
@@ -10,6 +10,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
+$runtime = Get-TestRuntime $GitRoot
 $state = Join-Path (Split-Path $PSScriptRoot -Parent) ('unused/runtime/release-smoke/' + [guid]::NewGuid())
 New-Item -ItemType Directory -Force $state,(Join-Path $state 'tmp'),(Join-Path $state 'home') | Out-Null
 $bin = Join-Path $package 'bin'
@@ -45,7 +46,7 @@ if ($result.ExitCode -ne 0 -or $result.Output -notmatch '--policy=FILE' -or $res
     throw 'Expected psec-run help'
 }
 
-$bash = Join-Path $GitRoot 'usr\bin\bash.exe'
+$bash = $runtime.Bash
 $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
 $canary = Join-Path $state 'canary.txt'
 [IO.File]::WriteAllText($canary, 'release-canary')
@@ -73,7 +74,7 @@ $target = @('--terminal=inherit','--',$cmd,'/d','/c','smoke.cmd')
 if ($Psec) {
     $policy = Join-Path $state 'policy.json'
     Write-TestJson $policy @{filesystem=@{
-        readonlyPaths=@($env:SystemRoot,$GitRoot,$package)
+        readonlyPaths=@($env:SystemRoot,$runtime.Root,$package)
         readwritePaths=@($state)
         deniedPaths=@($canary)
     }}

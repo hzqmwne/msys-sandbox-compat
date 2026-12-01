@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 8;
+constexpr uint32_t agent_abi = 9;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -22,13 +22,13 @@ enum class Module : uint32_t {
 };
 
 constexpr uint32_t bit(Module module) { return static_cast<uint32_t>(module); }
-constexpr uint32_t msys_modules = bit(Module::propagation) | bit(Module::heap_window) |
-                                  bit(Module::exe_placement) | bit(Module::dll_placement) |
-                                  bit(Module::ipc) | bit(Module::process_dacl) |
-                                  bit(Module::token_dacl);
+constexpr uint32_t runtime_modules = bit(Module::propagation) | bit(Module::heap_window) |
+                                     bit(Module::exe_placement) | bit(Module::dll_placement) |
+                                     bit(Module::ipc) | bit(Module::process_dacl) |
+                                     bit(Module::token_dacl);
 constexpr uint32_t acl_modules = bit(Module::ipc) | bit(Module::process_dacl) | bit(Module::token_dacl);
 
-// AMD64 MSYS uses the range below mmap for runtime stacks, cygheap and userheap.
+// Both AMD64 runtimes place stacks, cygheap and userheap below mmap.
 // Keep that address window clear only through kernel process creation.
 constexpr uintptr_t msys_heap_base = 0x200000000ULL;
 constexpr size_t msys_heap_extent = 0x1000000000ULL - msys_heap_base;
@@ -87,6 +87,7 @@ struct ParentStartData {
 
 struct ProcessState {
     volatile LONG unwind_state;
+    RuntimeKind runtime;
     BYTE loader_entry[hook_patch_bytes];
     PVOID volatile object_security;
     ParentStartData image;
@@ -107,10 +108,11 @@ struct AgentState {
     uint32_t disabled_modules;
     HANDLE trace_file;
 
-    uint32_t modules() const { return msys_modules & ~disabled_modules; }
+    uint32_t modules() const { return runtime_modules & ~disabled_modules; }
     bool enabled(Module module) const { return (modules() & bit(module)) != 0; }
-    uint32_t modules_for_image(bool msys) const {
-        return msys ? modules() : native_relay ? bit(Module::propagation) : 0;
+    uint32_t modules_for_image(RuntimeKind runtime) const {
+        return runtime != RuntimeKind::native ? modules()
+                                             : native_relay ? bit(Module::propagation) : 0;
     }
 };
 

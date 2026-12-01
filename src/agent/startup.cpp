@@ -12,8 +12,7 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, CONTEXT &saved) {
     uintptr_t base = 0;
     memcpy(&base, peb + 0x10, sizeof(base));
     ImageRecord image{};
-    bool related = false;
-    auto status = identify_executable(api, process, reinterpret_cast<void *>(base), image, related);
+    auto status = identify_executable(api, process, reinterpret_cast<void *>(base), image);
     if (status < 0) {
         bool wow64 = false;
         if (!state.native_relay || query_wow64_process(api, process, wow64) < 0 || !wow64)
@@ -21,7 +20,8 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, CONTEXT &saved) {
         // WoW64 calls the native system entry from its AMD64 thunk.
     }
 
-    auto modules = state.modules_for_image(related);
+    state.local.runtime = image.runtime;
+    auto modules = state.modules_for_image(image.runtime);
     if (modules & acl_modules) {
         const ObjectSecurityContext *security = nullptr;
         status = get_object_security(state, security);

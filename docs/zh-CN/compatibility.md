@@ -26,7 +26,9 @@
 
 验证按底层隔离机制与配置组织；在相关安全策略、进程创建与控制台条件一致时，现有模型可代表上层启动环境。当前验收不要求先接入上层 harness，也不按产品名称分别建立兼容实现。
 
-EXE 识别覆盖普通导入表中直接导入 `msys-2.0.dll` 的 AMD64 程序。纯原生根启动后才 LoadLibrary MSYS、仅 delay import 或仅由中间 DLL 引入运行时，均在预先识别范围外。Cygwin 不在当前支持范围内。完整 MSYS 兼容进程中的 DLL 映射规则适用于任意路径。首选址不可用时由 Windows 按原请求选址，fork 同址重载仍可能失败。见 [DLL 映射范围](design.md#dll-映射范围)。
+EXE 识别覆盖普通导入表中直接导入 `msys-2.0.dll` 或 `cygwin1.dll` 的 AMD64 程序。通过 `LoadLibrary`、延迟导入或中间 DLL 加载运行时，均在预先识别范围外。标准 Cygwin 安装使用 `bin\bash.exe`，Git for Windows 和 MSYS2 使用 `usr\bin\bash.exe`。兼容进程中的 DLL 映射规则适用于任意路径。首选址不可用时由 Windows 按原请求选址，fork 同址重载仍可能失败。见 [DLL 映射范围](design.md#dll-映射范围)。
+
+Cygwin 3.6.12 已在 Windows 11 x64 上通过普通令牌、两种受限令牌测试配方和原生 PSEC 1.0 验证。普通 AppContainer 用例进入 Cygwin 初始化后，在创建信号管道时收到拒绝访问。
 
 设置 PE `DYNAMIC_BASE` 的 DLL 由 Windows 选址。使用该标志的 `msys-2.0.dll` 版本需在目标环境单独验证并存、父子映像布局和 fork。当前 DLL 基址调整覆盖 `NtMapViewOfSection` 入口。
 

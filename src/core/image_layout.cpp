@@ -61,7 +61,7 @@ HeapReservation::HeapReservation(const NativeApi &api, void *attributes, SIZE_T 
         image->size % sizeof(wchar_t) ||
         api.read(current_process(), image->value, path, image->size, &read) < 0 ||
         read != image->size ||
-        !imports_msys(api, path, image->size / sizeof(wchar_t)))
+        !imports_posix_runtime(api, path, image->size / sizeof(wchar_t)))
         return;
 
     *range = {reinterpret_cast<void *>(msys_heap_base), msys_heap_extent};
@@ -187,9 +187,8 @@ NTSTATUS map_exe(const NativeApi &api, const wchar_t *path, const ImageRecord &i
     }
 
     ImageRecord mapped{};
-    bool related = false;
-    status = identify_executable(api, process, address, mapped, related);
-    if (status < 0 || !related || mapped.image_size != image.image_size ||
+    status = identify_executable(api, process, address, mapped);
+    if (status < 0 || mapped.runtime != image.runtime || mapped.image_size != image.image_size ||
         mapped.entry_rva != image.entry_rva || mapped.timestamp != image.timestamp ||
         mapped.checksum != image.checksum || mapped.dynamic_base != image.dynamic_base) {
         api.unmap_section(process, address);

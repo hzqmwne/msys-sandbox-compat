@@ -2,7 +2,7 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Run MSYS2 and Git for Windows tools inside an existing Windows sandbox. The x64 shim helps unmodified Bash, Perl, and GNU tools run workloads that rely on `fork`, pipes, signals, and interactive terminals.
+Run MSYS2, Git for Windows, and Cygwin tools inside an existing Windows sandbox. The x64 shim helps unmodified Bash, Perl, and GNU tools run workloads that rely on `fork`, pipes, signals, and interactive terminals.
 
 ## Use it
 
@@ -39,7 +39,7 @@ The hooks are at `ntdll` entry points and use MinHook's HDE64 and adapted instru
 ## Compatibility and limits
 
 - The primary tested setup is Windows x64 with native PSEC 1.0 and Git for Windows MSYS 3.6.10. Regressions also cover two fixed non-AppContainer restricted-token configurations.
-- Full compatibility applies to AMD64 executables that directly import `msys-2.0.dll`. Cygwin is outside the current support scope. MSYS2 releases with different ASLR settings need their own fork and coexistence checks.
+- Early runtime recognition covers AMD64 executables with a direct import of `msys-2.0.dll` or `cygwin1.dll`. Runtime releases with different ASLR settings need their own fork and coexistence checks.
 - Under tested PSEC settings, inherited disk-file stdout or stderr can crash Bash at startup. Microsoft Store PowerShell also has restrictions when launched from a parent without package identity.
 
 See [tested configurations and known limits](docs/compatibility.md), the [user guide](docs/getting-started.md), the [documentation index](docs/README.md), and the [changelog](CHANGELOG.md).
