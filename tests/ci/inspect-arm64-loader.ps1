@@ -38,7 +38,8 @@ if (Test-Path -LiteralPath $debugger -PathType Leaf) {
     $commands = Join-Path $state 'startup.cdb'
     [IO.File]::WriteAllLines($commands,@('.echo ARM64EC_INITIAL_BREAK','kv 12','.effmach arm64',
         '.echo ARM64_INITIAL_BREAK','kv 12','.reload /f ntdll.dll','lm m ntdll',
-        'x ntdll!*LdrInitializeThunk*','x ntdll!*LdrpInitializeProcess*','q'))
+        'x ntdll!*LdrInitializeThunk*','x ntdll!*LdrpInitializeProcess*',
+        'x ntdll!*arm64x_dispatch*','x ntdll!*arm64x_check_icall*','q'))
     $arguments = @('-G','-y',"srv*$symbols*https://msdl.microsoft.com/download/symbols",'-cf',$commands,
         $probe,'--startup-entries')
     $result = Invoke-TestProcess (New-TestProcessInfo $debugger $arguments $state) 90000
@@ -73,6 +74,19 @@ if (($nativeEntry -eq $classicEntry) -or ($nativeEntry -eq $exportEntry) -or ($c
 }
 Write-Output ('ntdll RVAs ARM64EC={0:x} classic={1:x} export={2:x} initialize={3:x}' -f
     $nativeEntry,$classicEntry,$exportEntry,$initializeProcess)
+$dispatchReads = @(
+    foreach ($name in '__os_arm64x_dispatch_call_no_redirect','__os_arm64x_dispatch_ret','__os_arm64x_check_icall') {
+        $address = [regex]::Match($result.Output, ('(?m)^([0-9a-f`]+)[ \t]+ntdll!' +
+            [regex]::Escape($name) + '(?=[ \t\r\n]|$)'))
+        if ($address.Success) {
+            $rva = [Convert]::ToUInt64($address.Groups[1].Value.Replace('`',''),16) - $moduleBase
+            ".echo DISPATCH_SLOT $name"
+            'dps ntdll+0x{0:x} L1' -f $rva
+        } else {
+            ".echo DISPATCH_SYMBOL_UNAVAILABLE $name"
+        }
+    }
+)
 
 # Observe the child from the create-process event, before its initial break.
 # Break only on the native implementations. Leave the x64 export bytes alone.
@@ -80,6 +94,47 @@ $shim = Join-Path (Resolve-Path -LiteralPath $PackageDirectory).Path 'bin/msys-s
 $startCommands = Join-Path $state 'trace-start.cdb'
 $childCommands = Join-Path $state 'trace-child.cdb'
 $moduleCommands = Join-Path $state 'trace-ntdll.cdb'
+$entryCommands = Join-Path $state 'trace-entry.cdb'
+$initializeCommands = Join-Path $state 'trace-initialize.cdb'
+$initialBreakCommands = Join-Path $state 'trace-initial-break.cdb'
+$pebFields = 'dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap'
+$startupRegisters = @('r x0','r x1','r x2','r x3','r lr')
+[IO.File]::WriteAllLines($entryCommands,([string[]](@(
+    '.echo LOADER_TRACE_NATIVE_ENTRY'
+    'r pc'
+    'r @$t0 = @x0'
+    'kv 8'
+    $pebFields
+    '? @$exentry'
+    'db ntdll+0x{0:x} L8' -f $exportEntry
+    'u @pc L24'
+) + $startupRegisters + @(
+    '.echo CONTEXT_AT_THUNK_ARM64_FLAGS_X0_PC'
+    'dd @$t0 L1'
+    'dq @$t0+0x8 L1'
+    'dq @$t0+0x108 L1'
+    '.echo CONTEXT_AT_THUNK_AMD64_FLAGS_RCX_RIP'
+    'dd @$t0+0x30 L1'
+    'dq @$t0+0x80 L1'
+    'dq @$t0+0xf8 L1'
+) + $dispatchReads + 'g')))
+[IO.File]::WriteAllLines($initializeCommands,([string[]](@(
+    '.echo LOADER_TRACE_INITIALIZE_PROCESS'
+    'kv 8'
+    $pebFields
+    'u @pc L24'
+    'ub @lr L12'
+) + $startupRegisters + @(
+    '.echo CONTEXT_AT_INITIALIZE_AMD64_FLAGS_RCX_RIP'
+    'dd @x0+0x30 L1'
+    'dq @x0+0x80 L1'
+    'dq @x0+0xf8 L1'
+) + $dispatchReads + 'g')))
+[IO.File]::WriteAllLines($initialBreakCommands,([string[]](@(
+    '.echo LOADER_TRACE_STATIC_IMPORTS_MAPPED'
+    'kv 8'
+    $pebFields
+) + $dispatchReads + 'g')))
 [IO.File]::WriteAllLines($startCommands,@(
     # CDB initially reports the only child as image<base>, before resolving its name.
     # .effmach must run on a separate line, so do not flatten the script.
@@ -101,10 +156,11 @@ $moduleCommands = Join-Path $state 'trace-ntdll.cdb'
     '.reload /f ntdll.dll'
     'lmf m ntdll*'
     'x ntdll!*LdrInitializeThunk*'
-    'dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap'
-    ('bp0 /1 ntdll+0x{0:x} ".echo LOADER_TRACE_NATIVE_ENTRY; r pc; r lr; kv 8; lmf m ntdll*; dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap; db ntdll+0x{1:x} L8; g"' -f $nativeEntry,$exportEntry)
-    ('bp1 /1 ntdll+0x{0:x} ".echo LOADER_TRACE_INITIALIZE_PROCESS; kv 8; dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap; g"' -f $initializeProcess)
+    $pebFields
+    ('bp0 /1 ntdll+0x{0:x} "$$<{1}"' -f $nativeEntry,$entryCommands.Replace('\','/'))
+    ('bp1 /1 ntdll+0x{0:x} "$$<{1}"' -f $initializeProcess,$initializeCommands.Replace('\','/'))
     ('bp2 /1 ntdll+0x{0:x} ".echo LOADER_TRACE_CLASSIC_ENTRY; kv 8; g"' -f $classicEntry)
+    ('sxe -c "$$<{0}" ibp' -f $initialBreakCommands.Replace('\','/'))
     'bl'
     'g'
 ))
