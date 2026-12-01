@@ -6,7 +6,7 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$WorkDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory,
       [string]$Wxc,
-      [ValidateSet('Token','Psec')][string]$Mode = 'Token')
+      [ValidateSet('Token','Psec','AppContainer')][string]$Mode = 'Token')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
 
@@ -39,7 +39,7 @@ function Invoke-Case([string]$CaseName, [scriptblock]$Body) {
 }
 if ($env:GITHUB_STEP_SUMMARY) {
     Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value @(
-        '| Runtime / launcher / isolation | Result | Seconds |','| --- | --- | --- |')
+        '', '| Runtime / launcher / isolation | Result | Seconds |','| --- | --- | --- |')
 }
 foreach ($name in $runtimes.Keys) {
     $runtimeRoot = $runtimes[$name]
@@ -51,8 +51,10 @@ foreach ($name in $runtimes.Keys) {
     Write-Output "$name $($identity.Output.Trim())"
     $releaseArgs = @{PackageDirectory=$package; Version=$version; RuntimeRoot=$runtimeRoot;
         WorkDirectory=$WorkDirectory; RuntimeOnly=$true; Fork=$true}
-    Invoke-Case "$name / shim / ordinary" {
-        & (Join-Path $tests 'release.ps1') @releaseArgs -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-ordinary")
+    if ($Mode -ne 'AppContainer') {
+        Invoke-Case "$name / shim / ordinary" {
+            & (Join-Path $tests 'release.ps1') @releaseArgs -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-ordinary")
+        }
     }
     if ($Mode -eq 'Token') {
         foreach ($token in 'FullRestricted','WriteRestricted') {
@@ -62,6 +64,14 @@ foreach ($name in $runtimes.Keys) {
                     -Environment $token -NativeRelay
             }
         }
+        if ($name -eq 'GitBash') {
+            Invoke-Case 'GitBash / restricted-run / WriteRestricted / native Git hook' {
+                & (Join-Path $tests 'git-hook.ps1') -GitRoot $runtimeRoot -BinaryDirectory $binaries `
+                    -WorkDirectory $WorkDirectory -EvidenceDirectory (Join-Path $EvidenceDirectory 'GitBash-git-hook') `
+                    -Environment WriteRestricted
+            }
+        }
+    } elseif ($Mode -eq 'AppContainer') {
         $fixtures = Get-TestFixtureDirectory $binaries
         Invoke-Case "$name / appcontainer-run / AppContainer" {
             & (Join-Path $tests 'release.ps1') @releaseArgs `

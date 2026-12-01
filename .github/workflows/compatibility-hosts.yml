@@ -12,6 +12,12 @@ on:
       release:
         type: boolean
         default: false
+      core:
+        type: boolean
+        default: true
+      launchers:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -65,16 +71,19 @@ jobs:
           .\tests\ci\test-psec.ps1 -PackageDirectory "$env:CI_ROOT/package" -FixtureDirectory "$env:CI_ROOT/build/tests/bin" `
             -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence
       - name: Prepare native ARM64 wxc-exec
-        if: matrix.mode == 'Psec'
+        if: matrix.mode == 'Psec' && inputs.core
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
         run: .\tests\ci\install-wxc.ps1 -Root "$env:CI_ROOT/mxc"
-      - name: Prepare Git Bash and Cygwin x64
+      - name: Prepare standalone x64 runtimes
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
-        run: .\tests\ci\install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes"
+          CI_CORE: ${{ inputs.core }}
+        run: |
+          $runtimes = if ($env:CI_CORE -eq 'true') { @('GitBash','Cygwin') } else { @('GitBash') }
+          .\tests\ci\install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes $runtimes
       - name: Prepare MSYS2 x64
         id: msys2
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
@@ -85,6 +94,7 @@ jobs:
           update: true
           install: perl
       - name: Run compatibility tests
+        if: inputs.core
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
@@ -96,6 +106,39 @@ jobs:
           .\tests\ci\run-compat.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
             -RuntimeDirectory "$env:CI_ROOT/runtimes" -Msys2Root $env:MSYS_ROOT -Mode $env:CI_MODE `
             -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence @launcher
+      - name: Report plain AppContainer compatibility
+        if: ${{ !cancelled() && inputs.core && matrix.mode == 'Token' && steps.msys2.outcome == 'success' }}
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          .\tests\ci\run-compat.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
+            -RuntimeDirectory "$env:CI_ROOT/runtimes" -Msys2Root $env:MSYS_ROOT -Mode AppContainer `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence/appcontainer
+      - name: Run Codex unelevated or Codex MXC launcher
+        if: ${{ !cancelled() && inputs.launchers && steps.msys2.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CI_MODE: ${{ matrix.mode }}
+        run: |
+          $backend = if ($env:CI_MODE -eq 'Psec') { 'Mxc' } else { 'Unelevated' }
+          .\tests\ci\run-launchers.ps1 -Mode $backend -PackageDirectory "$env:CI_ROOT/package" `
+            -FixtureDirectory "$env:CI_ROOT/build/tests/bin" -GitRoot "$env:CI_ROOT/runtimes/git" -Msys2Root $env:MSYS_ROOT `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence/launchers
+      - name: Run DeepSeek Harness Windows ACL launcher
+        if: ${{ !cancelled() && inputs.launchers && matrix.mode == 'Token' && steps.msys2.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          .\tests\ci\run-launchers.ps1 -Mode DeepSeek -PackageDirectory "$env:CI_ROOT/package" `
+            -FixtureDirectory "$env:CI_ROOT/build/tests/bin" -GitRoot "$env:CI_ROOT/runtimes/git" -Msys2Root $env:MSYS_ROOT `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence/launchers
       - uses: actions/upload-artifact@v7
         if: always()
         with:

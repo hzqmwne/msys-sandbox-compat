@@ -7,6 +7,19 @@
 #include <filesystem>
 
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--token-kind") {
+        const auto token = GetCurrentProcessToken();
+        DWORD package = 0, bytes = 0;
+        alignas(TOKEN_MANDATORY_LABEL) BYTE integrity[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE]{};
+        if (!GetTokenInformation(token, TokenIsAppContainer, &package, sizeof(package), &bytes) ||
+            !GetTokenInformation(token, TokenIntegrityLevel, integrity, sizeof(integrity), &bytes))
+            return 2;
+        const auto label = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(integrity)->Label.Sid;
+        const auto rid = *GetSidSubAuthority(label, *GetSidSubAuthorityCount(label) - 1);
+        printf("restricted=%d appcontainer=%lu integrity=%lu\n", IsTokenRestricted(token) != FALSE,
+               package, rid);
+        return 0;
+    }
     if (argc == 4 && (std::wstring_view(argv[1]) == L"--file-access" ||
                       std::wstring_view(argv[1]) == L"--appcontainer-access")) {
         if (std::wstring_view(argv[1]) == L"--appcontainer-access") {

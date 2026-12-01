@@ -52,6 +52,23 @@ Write-Output $result.Output
 Write-Output $result.Error
 $groups = [regex]::Matches($result.Output, '(?m)^::group::test: (\w+)\r?$')
 $expected = 'toolchain rust python cmake autotools golang fortran ruby perl nodejs runtime ada tools makepkg libtool gettext keyring'
+if ($Mode -eq 'Token' -and $result.ExitCode -and $result.Error -match "symbolic link 'deepcopy'") {
+    # Preserve the suite failure and compare the exact upstream case under the
+    # same token in a fresh workspace, without the shim.
+    $raw = New-TestWorkDirectory 'msys2-symlinks-control' $WorkDirectory
+    Initialize-RestrictedTestFiles $binaries $raw | Out-Null
+    Copy-Item -LiteralPath (Join-Path $suite 'runtime/symlinks') -Destination $raw -Recurse
+    $baseline = New-TestProcessInfo $launcher @('write',$raw,$runtime.Bash,'-lc',
+        'cd ./symlinks && exec bash ./test.sh') $raw
+    $baseline.EnvironmentVariables['MSYSTEM'] = 'MSYS'
+    $baseline.EnvironmentVariables['MSYS2_PATH_TYPE'] = 'strict'
+    $baseline.EnvironmentVariables['CHERE_INVOKING'] = '1'
+    $baseline.EnvironmentVariables['TMPDIR'] = (Join-Path $raw 'tmp').Replace('\','/')
+    $control = Invoke-TestProcess $baseline 60000
+    Save-TestOutput $control $EvidenceDirectory 'msys2-symlinks-raw-token'
+    Write-Output "Unmodified runtime under the same WriteRestricted recipe, symlinks exit=$($control.ExitCode)"
+    Write-Output $control.Error
+}
 if ($result.ExitCode -or (($groups | ForEach-Object { $_.Groups[1].Value }) -join ' ') -cne $expected -or
     ($Mode -eq 'Psec' -and !$result.Error.Contains('[PSEC] native contract=1.0')) -or
     ($Mode -eq 'Token' -and $result.Error -notmatch '\[restricted\] mode=write .*appcontainer=0')) {

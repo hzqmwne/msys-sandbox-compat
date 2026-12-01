@@ -10,7 +10,7 @@ on:
       suite:
         type: choice
         description: Test suites
-        options: [all, compatibility, upstream-msys2]
+        options: [all, compatibility, upstream-msys2, launchers]
         default: all
 
 permissions:
@@ -57,6 +57,10 @@ jobs:
     with:
       artifact: compatibility-build
       archive: ci-package.zip
+      core: ${{ inputs.suite != 'launchers' }}
+      launchers: >-
+        ${{ inputs.suite == 'all' || inputs.suite == 'launchers' ||
+          (github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[launchers]')) }}
 
   upstream-msys2:
     if: >-

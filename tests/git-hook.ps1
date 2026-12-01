@@ -2,6 +2,7 @@ param(
     [string]$GitRoot = 'C:\Program Files\Git',
     [string]$BinaryDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'build/bin'),
     [ValidateSet('Psec','WriteRestricted','FullRestricted')][string]$Environment = 'Psec',
+    [string]$WorkDirectory = '',
     [string]$EvidenceDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -10,7 +11,8 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
 $binaries = [IO.Path]::GetFullPath($BinaryDirectory)
 $suite = 'git-hook-' + $Environment.ToLowerInvariant()
-$state = Join-Path $root ('unused/runtime/' + $suite + '-' + [guid]::NewGuid().ToString('N'))
+$state = if ($WorkDirectory) { New-TestWorkDirectory $suite $WorkDirectory }
+         else { Join-Path $root ('unused/runtime/' + $suite + '-' + [guid]::NewGuid().ToString('N')) }
 $repository = Join-Path $state 'repository with spaces'
 $report = if ($EvidenceDirectory) { [IO.Path]::GetFullPath($EvidenceDirectory) } else {
     Join-Path $root "unused/evidence/current/$suite"
