@@ -24,7 +24,7 @@ constexpr bool allow_legacy_cli = true;
 constexpr char usage[] =
     "Launch Windows commands with MSYS sandbox compatibility.\n\n"
     "Usage: msys-sandbox-compat-shim [OPTIONS] -- COMMAND [ARGUMENTS...]\n"
-    "       msys-sandbox-compat-shim -h | --help | --version\n";
+    "       msys-sandbox-compat-shim -h | --help | -V | --version\n";
 
 constexpr char options_help[] =
     "\n"
@@ -115,7 +115,7 @@ int wmain(int argc, wchar_t **argv) try {
             fprintf(stdout, "  %-15ls %s\n", option.name, option.description);
         return 0;
     }
-    if (request == L"--version") {
+    if (request == L"-V" || request == L"--version") {
         puts(MSYS_SANDBOX_COMPAT_VERSION);
         return 0;
     }

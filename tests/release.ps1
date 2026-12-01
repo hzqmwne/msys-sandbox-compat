@@ -32,9 +32,13 @@ if ($RuntimeOnly) {
     $differences = Compare-Object $runtimeFiles $actualFiles
     if ($differences) { throw ('Unexpected release package contents: ' + ($differences.InputObject -join ', ')) }
 }
-$result = Invoke-TestProcess (New-TestProcessInfo $shim @('--version') $state)
-if ($result.ExitCode -ne 0 -or $result.Output.Trim() -cne $Version -or $result.Error) {
-    throw "Expected shim version $Version"
+foreach ($programPath in $shim,$launcher) {
+    foreach ($option in '-V','--version') {
+        $result = Invoke-TestProcess (New-TestProcessInfo $programPath @($option) $state)
+        if ($result.ExitCode -ne 0 -or $result.Output.Trim() -cne $Version -or $result.Error) {
+            throw "Expected version $Version from $(Split-Path $programPath -Leaf) $option"
+        }
+    }
 }
 $result = Invoke-TestProcess (New-TestProcessInfo $launcher @('--help') $state)
 if ($result.ExitCode -ne 0 -or $result.Output -notmatch '--policy=FILE' -or $result.Error) {

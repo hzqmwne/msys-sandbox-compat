@@ -39,9 +39,10 @@ Windows PowerShell 5.1 和 PowerShell 7.0–7.2 下，演示程序直接继承�
 ```text
 psec-run.exe --policy=FILE [--psec-version=auto|1.0|1.1] -- COMMAND [ARGUMENTS...]
 psec-run.exe -h | --help
+psec-run.exe -V | --version
 msys-sandbox-compat-shim.exe [OPTIONS] -- COMMAND [ARGUMENTS...]
 msys-sandbox-compat-shim.exe -h | --help
-msys-sandbox-compat-shim.exe --version
+msys-sandbox-compat-shim.exe -V | --version
 ```
 
 `psec-run.exe` 根据包含 MXC 风格的文件、枚举和直接网络规则的策略，创建原生 PSEC 1.0 或 1.1 环境。用 `--policy=FILE` 指定策略，把目标命令放在 `--` 后。相对可执行文件路径按工作目录解析，裸命令名使用 Windows 可执行文件搜索。

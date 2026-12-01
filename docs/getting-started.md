@@ -41,9 +41,10 @@ The demo gives interactive `powershell.exe` or `pwsh.exe` a writable PSReadLine 
 ```text
 psec-run.exe --policy=FILE [--psec-version=auto|1.0|1.1] -- COMMAND [ARGUMENTS...]
 psec-run.exe -h | --help
+psec-run.exe -V | --version
 msys-sandbox-compat-shim.exe [OPTIONS] -- COMMAND [ARGUMENTS...]
 msys-sandbox-compat-shim.exe -h | --help
-msys-sandbox-compat-shim.exe --version
+msys-sandbox-compat-shim.exe -V | --version
 ```
 
 `psec-run.exe` creates a native PSEC 1.0 or 1.1 environment from a policy with MXC-style filesystem, enumeration, and direct network rules. Pass the policy with `--policy=FILE` and put the target command after `--`. Relative executable paths resolve from the working directory, and bare command names use Windows executable search.

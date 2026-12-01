@@ -24,7 +24,7 @@ using CheckVersion = HRESULT(WINAPI *)(DWORD, BOOLEAN *, DWORD *);
 static constexpr char usage[] =
     "Run a command in a native Windows process security environment.\n\n"
     "Usage: psec-run --policy=FILE [--psec-version=auto|1.0|1.1] -- COMMAND [ARGUMENTS...]\n"
-    "       psec-run -h | --help\n";
+    "       psec-run -h | --help | -V | --version\n";
 static BOOL WINAPI wait_control(DWORD event) { return event == CTRL_C_EVENT; }
 struct Resources {
     HMODULE dll{};
@@ -55,6 +55,10 @@ int wmain(int argc, wchar_t **argv) try {
     const std::wstring_view request = argc == 2 ? argv[1] : L"";
     if (request == L"-h" || request == L"--help") {
         fputs(usage, stdout);
+        return 0;
+    }
+    if (request == L"-V" || request == L"--version") {
+        puts(MSYS_SANDBOX_COMPAT_VERSION);
         return 0;
     }
     std::filesystem::path policy_file;
