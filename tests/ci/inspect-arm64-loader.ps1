@@ -58,8 +58,8 @@ $shim = Join-Path (Resolve-Path -LiteralPath $PackageDirectory).Path 'bin/msys-s
 $startCommands = Join-Path $state 'trace-start.cdb'
 $childCommands = Join-Path $state 'trace-child.cdb'
 [IO.File]::WriteAllLines($startCommands,@(
-    ('sxe -c "$$>a<{0}" cpr:native-probe.exe' -f $childCommands.Replace('\','/'))
-    'sx'
+    # CDB initially reports the only child as image<base>, before resolving its name.
+    ('sxe -c "$$>a<{0}" cpr' -f $childCommands.Replace('\','/'))
     'sxd ibp'
     'g'
 ))
@@ -70,7 +70,7 @@ $childCommands = Join-Path $state 'trace-child.cdb'
     '.reload /f ntdll.dll'
     'lmf m ntdll*'
     'x ntdll!*LdrInitializeThunk*'
-    'bu0 /1 ntdll!#LdrInitializeThunk ".echo LOADER_TRACE_NATIVE_ENTRY; r pc,lr,sp; ln @lr; kv 8; lmf m ntdll*; !peb; db ntdll!EXP+#LdrInitializeThunk L8; g"'
+    'bu0 /1 ntdll!#LdrInitializeThunk ".echo LOADER_TRACE_NATIVE_ENTRY; r pc,lr,sp; ln @lr; kv 8; lmf m ntdll*; !peb; db ntdll!EXP+#LdrInitializeThunk L8; db ntdll!LdrInitializeThunk L8; g"'
     'bu1 /1 ntdll!#LdrpInitializeProcess ".echo LOADER_TRACE_INITIALIZE_PROCESS; kv 8; !peb; g"'
     'bl'
     'g'
