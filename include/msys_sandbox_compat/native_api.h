@@ -49,6 +49,7 @@ using CreateUserProcess = NTSTATUS(NTAPI *)(PHANDLE, PHANDLE, ACCESS_MASK, ACCES
                                             PRTL_USER_PROCESS_PARAMETERS, void *, void *);
 using CreateDirectory = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES);
 using CreateMutant = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, BOOLEAN);
+using CreateEventObject = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG, BOOLEAN);
 using CreateSymbolicLink = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES,
                                              PUNICODE_STRING);
 using CreatePipe = NTSTATUS(NTAPI *)(PHANDLE, ULONG, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK, ULONG,
@@ -85,6 +86,7 @@ struct NativeApi {
     CreateUserProcess create_process;
     CreateDirectory create_directory;
     CreateMutant create_mutant;
+    CreateEventObject create_event;
     CreateSymbolicLink create_link;
     CreatePipe create_pipe;
     decltype(&RtlAddFunctionTable) add_function_table;

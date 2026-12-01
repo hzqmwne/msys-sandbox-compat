@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 7;
+constexpr uint32_t agent_abi = 8;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -54,6 +54,7 @@ enum class HookId : size_t {
     create_process,
     set_token,
     set_security,
+    event,
     startup,
     count
 };
@@ -70,6 +71,7 @@ template <typename Visit> void visit_hooks(NativeApi &api, Visit visit) {
     visit(HookId::create_process, "hook_process", api.create_process);
     visit(HookId::set_token, "hook_set_token", api.set_token);
     visit(HookId::set_security, "hook_set_security", api.set_security);
+    visit(HookId::event, "hook_event", api.create_event);
 }
 
 struct HookSlot {

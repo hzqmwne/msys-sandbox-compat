@@ -136,6 +136,7 @@ NativeApi resolve_api(const AgentState &state) {
         RESOLVE(query_object, "NtQueryObject");
         RESOLVE(create_directory, "NtCreateDirectoryObject");
         RESOLVE(create_mutant, "NtCreateMutant");
+        RESOLVE(create_event, "NtCreateEvent");
         RESOLVE(create_link, "NtCreateSymbolicLinkObject");
         RESOLVE(create_pipe, "NtCreateNamedPipeFile");
     }
