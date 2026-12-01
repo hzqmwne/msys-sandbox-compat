@@ -21,8 +21,11 @@ foreach ($entry in @(@{Version='3.6.10-7'; DynamicBase=$false},@{Version='3.6.12
     $uri = 'https://repo.msys2.org/msys/x86_64/' + (Split-Path $archive -Leaf)
     Invoke-WebRequest -UseBasicParsing -Uri $uri -OutFile $archive
     Invoke-WebRequest -UseBasicParsing -Uri ($uri+'.sig') -OutFile ($archive+'.sig')
+    $verifyScript = 'set -e; export PATH=/usr/bin:/bin GNUPGHOME="$PWD"; ' +
+        'gpg --batch --dearmor --output ./msys2-keyring.gpg /usr/share/pacman/keyrings/msys2.gpg; ' +
+        'exec gpgv --keyring "$PWD/msys2-keyring.gpg" "$1" "$2"'
     $verify = Invoke-TestProcess (New-TestProcessInfo $runtime.Bash @('--noprofile','--norc','-c',
-        'export PATH=/usr/bin:/bin; exec gpgv --keyring /usr/share/pacman/keyrings/msys2.gpg "$1" "$2"','verify-package',
+        $verifyScript,'verify-package',
         ($archive+'.sig').Replace('\','/'),$archive.Replace('\','/')) $state)
     if ($verify.ExitCode) { throw "Package signature verification failed for ${name}: $($verify.Error)" }
 
