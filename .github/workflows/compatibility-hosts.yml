@@ -1,0 +1,96 @@
+name: Windows compatibility hosts
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+      archive:
+        type: string
+        required: true
+      release:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    name: ${{ matrix.host }} / ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - host: windows-2025
+            mode: Token
+          - host: windows-11-arm
+            mode: Psec
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Allocate NTFS workspace
+        id: dirs
+        shell: pwsh
+        run: |
+          if ([IO.DriveInfo]::new($env:SystemDrive).DriveFormat -ne 'NTFS') { throw 'Expected NTFS' }
+          $root = Join-Path "$env:SystemDrive\" "shim-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ steps.dirs.outputs.root }}/build
+      - uses: actions/download-artifact@v8
+        if: inputs.release
+        with:
+          name: release-fixtures
+          path: ${{ steps.dirs.outputs.root }}/build
+      - name: Extract package
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          CI_ARCHIVE: ${{ inputs.archive }}
+        run: Expand-Archive -LiteralPath "$env:CI_ROOT/build/$env:CI_ARCHIVE" -DestinationPath "$env:CI_ROOT/package"
+      - name: Run native PSEC controls
+        if: matrix.mode == 'Psec'
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+        run: |
+          .\tests\ci\test-psec.ps1 -PackageDirectory "$env:CI_ROOT/package" -FixtureDirectory "$env:CI_ROOT/build/tests/bin" `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence
+      - name: Prepare Git Bash and Cygwin x64
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+        run: .\tests\ci\install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes"
+      - name: Prepare MSYS2 x64
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MSYS
+          location: ${{ steps.dirs.outputs.root }}/msys
+          platform-check-severity: warn
+          update: true
+          install: perl
+      - name: Run compatibility tests
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CI_MODE: ${{ matrix.mode }}
+        run: |
+          .\tests\ci\run-compat.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
+            -RuntimeDirectory "$env:CI_ROOT/runtimes" -Msys2Root $env:MSYS_ROOT -Mode $env:CI_MODE `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compatibility-${{ matrix.host }}-evidence
+          path: build/ci-evidence/
+          if-no-files-found: ignore

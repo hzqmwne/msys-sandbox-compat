@@ -1,0 +1,62 @@
+name: Windows compatibility
+
+on:
+  push:
+    branches: [main, codex/ci-compat-matrix]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        description: Test suites
+        options: [all, compatibility, upstream-msys2]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compatibility-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    if: inputs.suite != 'upstream-msys2'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and test x64
+        run: |
+          .\build.ps1 -Configuration Release -Tests -Tools
+          . .\tools\msvc-env.ps1
+          & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build --output-on-failure --no-tests=error -R '^(identify|object-security|inline-hook|stream-write|conpty-input|ordinary\.startup)$'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $cmake --install build --prefix build/ci-package --component Runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path build/ci-package/* -DestinationPath build/ci-package.zip
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compatibility-build
+          path: |
+            build/ci-package.zip
+            build/bin/msys-sandbox-compat.exe
+            build/bin/msys-sandbox-compat-agent.dll
+            build/tests/bin/native-probe.exe
+            build/tests/bin/native-bridge.exe
+            build/tests/bin/restricted-run.exe
+          if-no-files-found: error
+
+  compatibility:
+    needs: build
+    uses: ./.github/workflows/compatibility-hosts.yml
+    with:
+      artifact: compatibility-build
+      archive: ci-package.zip
+
+  upstream-msys2:
+    if: inputs.suite == 'all' || inputs.suite == 'upstream-msys2' || github.ref_name == 'codex/ci-compat-matrix'
+    uses: ./.github/workflows/upstream-msys2.yml

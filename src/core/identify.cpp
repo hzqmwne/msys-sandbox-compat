@@ -8,7 +8,7 @@ namespace msys_sandbox_compat {
 namespace {
 
 // Read through ntdll even for local SEC_IMAGE views: an RVA can cross an
-// inaccessible section. Keep image parsing off MSYS's guarded thread stacks.
+// inaccessible section. Keep image parsing off guarded runtime thread stacks.
 struct ImageReader {
     const NativeApi &api;
     HANDLE process;
@@ -43,7 +43,7 @@ struct ImageReader {
         return false;
     }
 
-    NTSTATUS inspect(ImageRecord &image, bool &related) {
+    NTSTATUS inspect(ImageRecord &image) {
         // Most images have both headers in the first kilobyte.
         BYTE headers[1024];
         bool have_prefix = read(0, headers, sizeof(headers));
@@ -70,7 +70,8 @@ struct ImageReader {
             return status_success;
         image = {size, pe.OptionalHeader.AddressOfEntryPoint, pe.FileHeader.TimeDateStamp,
                  pe.OptionalHeader.CheckSum,
-                 (pe.OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) != 0};
+                 (pe.OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) != 0,
+                 RuntimeKind::native};
         const auto &imports = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
         if (imports.VirtualAddress > size || imports.Size > size - imports.VirtualAddress)
             return status_invalid_image;
@@ -85,7 +86,11 @@ struct ImageReader {
             if (!name(entry.Name, text))
                 return status_invalid_image;
             if (ascii_equal(text, "msys-2.0.dll")) {
-                related = true;
+                image.runtime = RuntimeKind::msys;
+                return status_success;
+            }
+            if (ascii_equal(text, "cygwin1.dll")) {
+                image.runtime = RuntimeKind::cygwin;
                 return status_success;
             }
         }
@@ -131,24 +136,24 @@ struct ImageFile {
 
 } // namespace
 
-bool imports_msys(const NativeApi &api, const wchar_t *path, size_t chars) {
+bool imports_posix_runtime(const NativeApi &api, const wchar_t *path, size_t chars) {
     ImageFile file{api};
     if (file.open(path, chars) < 0 || file.map() < 0)
         return false;
     ImageRecord image{};
-    bool related = false;
-    return identify_executable(api, current_process(), file.view, image, related) >= 0 && related;
+    return identify_executable(api, current_process(), file.view, image) >= 0 &&
+           image.runtime != RuntimeKind::native;
 }
 
 NTSTATUS identify_executable(const NativeApi &api, HANDLE process, const void *base,
-                             ImageRecord &image, bool &related) {
-    related = false;
+                             ImageRecord &image) {
+    image.runtime = RuntimeKind::native;
     ImageReader reader{api, process, reinterpret_cast<uintptr_t>(base)};
-    return reader.inspect(image, related);
+    return reader.inspect(image);
 }
 
-NTSTATUS identify_process(const NativeApi &api, HANDLE process, bool &related, ImageRecord *record) {
-    related = false;
+NTSTATUS identify_process(const NativeApi &api, HANDLE process, ImageRecord &image) {
+    image.runtime = RuntimeKind::native;
     PROCESS_BASIC_INFORMATION basic{};
     auto status = api.query_process(process, ProcessBasicInformation, &basic, sizeof(basic), nullptr);
     if (status < 0)
@@ -158,8 +163,7 @@ NTSTATUS identify_process(const NativeApi &api, HANDLE process, bool &related, I
                       sizeof(base), nullptr);
     if (status < 0)
         return status;
-    ImageRecord image{};
-    return identify_executable(api, process, base, record ? *record : image, related);
+    return identify_executable(api, process, base, image);
 }
 
 NTSTATUS query_wow64_process(const NativeApi &api, HANDLE process, bool &wow64) {

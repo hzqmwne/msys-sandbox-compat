@@ -47,13 +47,15 @@ struct ObjectCall {
         }
         if (!input || !input->Buffer || (input->Length & 1))
             return;
+        auto &state = g_agent_state;
+        const bool cygwin = state.local.runtime == RuntimeKind::cygwin;
+        const auto directory_prefix = cygwin ? L"cygwin1S" : L"msys-";
         size_t count = input->Length / 2;
         auto value = input->Buffer;
         if (kind == ObjectKind::event) {
             matched = attributes.SecurityDescriptor && starts_with(value, count, L"cygtty.");
             return;
         }
-        auto &state = g_agent_state;
         if (!state.root_chars && kind != ObjectKind::pipe)
             return;
         constexpr wchar_t global[] = L"\\BaseNamedObjects\\";
@@ -63,14 +65,14 @@ struct ObjectCall {
         constexpr size_t session_length = _countof(session) - 1;
         size_t suffix = 0, session_end = 0;
         if (kind == ObjectKind::directory && starts_with(value, count, global) &&
-            starts_with(value + global_length, count - global_length, L"msys-")) {
+            starts_with(value + global_length, count - global_length, directory_prefix)) {
             suffix = global_length;
         } else if (kind == ObjectKind::directory && starts_with(value, count, session)) {
             session_end = session_length;
             while (session_end < count && value[session_end] != L'\\')
                 ++session_end;
             if (session_end == count ||
-                !starts_with(value + session_end + 1, count - session_end - 1, L"msys-"))
+                !starts_with(value + session_end + 1, count - session_end - 1, directory_prefix))
                 return;
             suffix = session_end + 1;
         } else if (original->RootDirectory && count && value[0] != L'\\') {
@@ -87,7 +89,7 @@ struct ObjectCall {
                 wide_equal(root->Buffer, state.root_chars, state.object_root, state.root_chars) &&
                 root->Buffer[state.root_chars] == L'\\' &&
                 (starts_with(root->Buffer + state.root_chars + 1, chars - state.root_chars - 1,
-                             L"msys-") ||
+                             directory_prefix) ||
                  starts_with(root->Buffer + state.root_chars + 1, chars - state.root_chars - 1,
                              L"session-"));
             if (kind == ObjectKind::pipe &&
@@ -97,13 +99,15 @@ struct ObjectCall {
             return;
         } else {
             if (kind == ObjectKind::pipe)
-                matched = starts_with(value, count, L"\\Device\\NamedPipe\\msys-") ||
-                          starts_with(value, count, L"\\??\\pipe\\msys-");
+                matched = starts_with(value, count, cygwin ? L"\\Device\\NamedPipe\\cygwin-"
+                                                          : L"\\Device\\NamedPipe\\msys-") ||
+                          starts_with(value, count, cygwin ? L"\\??\\pipe\\cygwin-"
+                                                          : L"\\??\\pipe\\msys-");
             return;
         }
 
         // Only a matching directory needs a rewritten name. Keep its buffer
-        // off MSYS's small, guarded secondary-thread stacks.
+        // off the runtime's small, guarded secondary-thread stacks.
         size_t prefix = state.root_chars + 1;
         if (session_end)
             prefix += _countof(marker) + session_end - session_length;

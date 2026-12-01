@@ -12,6 +12,30 @@ function Get-PsecLauncher([string]$BinaryDirectory) {
     return Join-Path (Split-Path $BinaryDirectory -Parent) 'tools\psec-run.exe'
 }
 
+function Get-TestRuntime([string]$Root) {
+    $Root = (Resolve-Path -LiteralPath $Root).Path
+    $bin = Join-Path $Root 'bin'
+    $dll = Join-Path $bin 'cygwin1.dll'
+    $kind = 'cygwin'
+    if (!(Test-Path -LiteralPath $dll -PathType Leaf)) {
+        $bin = Join-Path $Root 'usr\bin'
+        $dll = Join-Path $bin 'msys-2.0.dll'
+        $kind = 'msys'
+    }
+    $bash = Join-Path $bin 'bash.exe'
+    if (!(Test-Path -LiteralPath $dll -PathType Leaf) -or !(Test-Path -LiteralPath $bash -PathType Leaf)) {
+        throw "No supported runtime and Bash under $Root"
+    }
+    return [pscustomobject]@{Root=$Root; Bin=$bin; Dll=$dll; Bash=$bash; Kind=$kind}
+}
+
+function New-TestWorkDirectory([string]$Suite, [string]$BaseDirectory) {
+    if (!$BaseDirectory) { $BaseDirectory = Join-Path $PSScriptRoot '..\unused\runtime' }
+    $state = Join-Path ([IO.Path]::GetFullPath($BaseDirectory)) ($Suite + '-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $state,(Join-Path $state 'tmp'),(Join-Path $state 'home') | Out-Null
+    return $state
+}
+
 # Shared process setup for the isolation integration suites.
 function New-TestProcessInfo([string]$Program, [string[]]$Arguments, [string]$WorkingDirectory) {
     $info = [Diagnostics.ProcessStartInfo]::new($Program)

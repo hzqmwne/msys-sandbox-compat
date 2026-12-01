@@ -1,6 +1,7 @@
-param([string]$GitRoot='C:\Program Files\Git',[string]$EvidenceDirectory='',
+param([Alias('RuntimeRoot')][string]$GitRoot='C:\Program Files\Git',[string]$EvidenceDirectory='',
       [string]$BinaryDirectory=(Join-Path (Split-Path $PSScriptRoot -Parent) 'build\bin'),
       [ValidateSet('Psec','WriteRestricted','FullRestricted')][string]$Environment='Psec',
+      [string]$WorkDirectory,
       [switch]$NativeRelay,
       [ValidateRange(1,1000)][int]$ThreadRepetitions=1)
 $ErrorActionPreference = 'Stop'
@@ -9,7 +10,9 @@ $root = Split-Path $PSScriptRoot -Parent
 $restricted = $Environment -ne 'Psec'
 $suite = if ($restricted) { 'restricted-' + $Environment.ToLowerInvariant() } else { 'process-chain' }
 if ($NativeRelay) { $suite = 'relay-' + $suite }
-$state = Join-Path $root ('unused\runtime\' + $suite)
+$state = if ($WorkDirectory) { New-TestWorkDirectory $suite $WorkDirectory }
+         else { Join-Path $root ('unused\runtime\' + $suite) }
+$installation = Get-TestRuntime $GitRoot
 $evidence = if ($EvidenceDirectory) { [IO.Path]::GetFullPath($EvidenceDirectory) }
             else { Join-Path $root ('unused\evidence\current\' + $suite) }
 New-Item -ItemType Directory -Force $state,$evidence,(Join-Path $state 'tmp'),(Join-Path $state 'home') | Out-Null
@@ -21,14 +24,14 @@ if ($restricted) {
 $policy = Join-Path $state 'policy.json'
 $canary = if ($restricted) { Join-Path $state 'denied.txt' } else { Join-Path $PSScriptRoot 'fixtures\denied.txt' }
 if (!$restricted) {
-    Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$GitRoot,$root);readwritePaths=@($state);deniedPaths=@($canary)}}
+    Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$installation.Root,$root);readwritePaths=@($state);deniedPaths=@($canary)}}
 }
 $launcher = if ($restricted) { Join-Path $fixtureBinaries 'restricted-run.exe' }
             else { Get-PsecLauncher $BinaryDirectory }
 $compat = Join-Path $BinaryDirectory 'msys-sandbox-compat.exe'
 $bridge = Join-Path $(if ($restricted) {$BinaryDirectory} else {$fixtureBinaries}) 'native-bridge.exe'
-$bash = Join-Path $GitRoot 'usr\bin\bash.exe'
-$runtime = Join-Path $GitRoot 'usr\bin\msys-2.0.dll'
+$bash = $installation.Bash
+$runtime = $installation.Dll
 [string[]]$prefix = if ($restricted) {
     @($(if ($Environment -eq 'WriteRestricted') {'write'} else {'full'}),$state)
 } else { @("--policy=$policy",'--') }

@@ -2,16 +2,20 @@
 param(
     [Parameter(Mandatory)][string]$PackageDirectory,
     [Parameter(Mandatory)][string]$Version,
-    [string]$GitRoot = 'C:\Program Files\Git',
+    [Alias('RuntimeRoot')][string]$GitRoot = 'C:\Program Files\Git',
+    [ValidateSet('1.0','1.1')][string]$PsecVersion = '1.0',
+    [string]$WorkDirectory,
+    [string]$EvidenceDirectory,
     [switch]$Psec,
+    [switch]$Fork,
     [switch]$RuntimeOnly
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
-$state = Join-Path (Split-Path $PSScriptRoot -Parent) ('unused/runtime/release-smoke/' + [guid]::NewGuid())
-New-Item -ItemType Directory -Force $state,(Join-Path $state 'tmp'),(Join-Path $state 'home') | Out-Null
+$state = New-TestWorkDirectory 'release-smoke' $WorkDirectory
+$runtime = Get-TestRuntime $GitRoot
 $bin = Join-Path $package 'bin'
 $shim = Join-Path $bin 'msys-sandbox-compat-shim.exe'
 $launcher = Join-Path $bin 'psec-run.exe'
@@ -45,10 +49,13 @@ if ($result.ExitCode -ne 0 -or $result.Output -notmatch '--policy=FILE' -or $res
     throw 'Expected psec-run help'
 }
 
-$bash = Join-Path $GitRoot 'usr\bin\bash.exe'
+$bash = $runtime.Bash
 $cmd = Join-Path $env:SystemRoot 'System32\cmd.exe'
 $canary = Join-Path $state 'canary.txt'
 [IO.File]::WriteAllText($canary, 'release-canary')
+if ($Fork) {
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'fixtures/fork.pl') -Destination $state
+}
 [IO.File]::WriteAllLines((Join-Path $state 'smoke.cmd'), @(
     '@echo off',
     ('"{0}" --noprofile --norc ./smoke.sh %1' -f $bash.Replace('%','%%')),
@@ -60,6 +67,11 @@ export PATH=/usr/bin:/bin
 test "$(printf 'b\na\n' | sort | head -n 1)" = a
 (printf allowed > release-write.txt)
 test "$(cat release-write.txt)" = allowed
+if [ -f fork.pl ]; then
+    perl ./fork.pl 3 > fork.tap
+    grep -q 'fork from a secondary POSIX thread works' fork.tap
+    if grep -q '^not ok' fork.tap; then exit 83; fi
+fi
 if [ "$1" = psec ]; then
     if cat canary.txt; then exit 81; fi
 else
@@ -73,18 +85,24 @@ $target = @('--terminal=inherit','--',$cmd,'/d','/c','smoke.cmd')
 if ($Psec) {
     $policy = Join-Path $state 'policy.json'
     Write-TestJson $policy @{filesystem=@{
-        readonlyPaths=@($env:SystemRoot,$GitRoot,$package)
+        readonlyPaths=@($env:SystemRoot,$runtime.Root,$package)
         readwritePaths=@($state)
         deniedPaths=@($canary)
     }}
-    $options = @("--policy=$policy",'--psec-version=1.0','--log-level=info')
+    $options = @("--policy=$policy","--psec-version=$PsecVersion",'--log-level=info')
     $info = New-TestProcessInfo $launcher ($options + '--' + $shim + $target + 'psec') $state
 } else {
     $info = New-TestProcessInfo $shim ($target + 'ordinary') $state
 }
 $result = Invoke-TestProcess $info 30000
+if ($EvidenceDirectory) {
+    New-Item -ItemType Directory -Force $EvidenceDirectory | Out-Null
+    Save-TestOutput $result $EvidenceDirectory 'smoke'
+    $tap = Join-Path $state 'fork.tap'
+    if (Test-Path -LiteralPath $tap) { Copy-Item -LiteralPath $tap -Destination $EvidenceDirectory }
+}
 if ($result.ExitCode -ne 37 -or $result.Output.Trim() -cne 'RELEASE-SMOKE-PASS' -or
-    ($Psec -and ($result.Error -notmatch '\[PSEC\] native contract=1\.0\b' -or
+    ($Psec -and ($result.Error -notmatch ('\[PSEC\] native contract=' + [regex]::Escape($PsecVersion) + '\b') -or
         $result.Error -notmatch 'canary\.txt: Permission denied')) -or (!$Psec -and $result.Error)) {
     throw ($result | Out-String)
 }
