@@ -37,7 +37,8 @@ if (Test-Path -LiteralPath $debugger -PathType Leaf) {
     $symbols = Join-Path $state 'symbols'
     $commands = Join-Path $state 'startup.cdb'
     [IO.File]::WriteAllLines($commands,@('.echo ARM64EC_INITIAL_BREAK','kv 12','.effmach arm64',
-        '.echo ARM64_INITIAL_BREAK','kv 12','x ntdll!*LdrInitializeThunk*','q'))
+        '.echo ARM64_INITIAL_BREAK','kv 12','.reload /f ntdll.dll','lm m ntdll',
+        'x ntdll!*LdrInitializeThunk*','x ntdll!*LdrpInitializeProcess*','q'))
     $arguments = @('-G','-y',"srv*$symbols*https://msdl.microsoft.com/download/symbols",'-cf',$commands,
         $probe,'--startup-entries')
     $result = Invoke-TestProcess (New-TestProcessInfo $debugger $arguments $state) 90000
@@ -51,6 +52,27 @@ if (Test-Path -LiteralPath $debugger -PathType Leaf) {
     Write-Output 'Native cdb.exe is unavailable on this image'
     exit 1
 }
+
+# Resolve the exact variants in this runner's PDB. Breakpoint name matching
+# can normalize # symbols to their classic ARM64 names.
+function Get-LoaderRva([string]$Name) {
+    $pattern = '(?m)^([0-9a-f`]+)\s+ntdll!' + [regex]::Escape($Name) + '[ \t]+\('
+    $symbol = [regex]::Match($result.Output,$pattern)
+    if (!$symbol.Success) { throw "CDB did not resolve ntdll!$Name" }
+    [Convert]::ToUInt64($symbol.Groups[1].Value.Replace('`',''),16) - $moduleBase
+}
+$module = [regex]::Match($result.Output,'(?m)^ModLoad:[ \t]+([0-9a-f`]+)[ \t]+[0-9a-f`]+[ \t]+ntdll\.dll[ \t\r]*$')
+if (!$module.Success) { throw 'Missing ntdll module base in the calibration trace' }
+$moduleBase = [Convert]::ToUInt64($module.Groups[1].Value.Replace('`',''),16)
+$nativeEntry = Get-LoaderRva '#LdrInitializeThunk'
+$classicEntry = Get-LoaderRva 'LdrInitializeThunk'
+$exportEntry = Get-LoaderRva 'EXP+#LdrInitializeThunk'
+$initializeProcess = Get-LoaderRva '#LdrpInitializeProcess'
+if (($nativeEntry -eq $classicEntry) -or ($nativeEntry -eq $exportEntry) -or ($classicEntry -eq $exportEntry)) {
+    throw 'CDB did not resolve distinct loader entry points'
+}
+Write-Output ('ntdll RVAs ARM64EC={0:x} classic={1:x} export={2:x} initialize={3:x}' -f
+    $nativeEntry,$classicEntry,$exportEntry,$initializeProcess)
 
 # Observe the child from the create-process event, before its initial break.
 # Break only on the native implementations. Leave the x64 export bytes alone.
@@ -80,8 +102,9 @@ $moduleCommands = Join-Path $state 'trace-ntdll.cdb'
     'lmf m ntdll*'
     'x ntdll!*LdrInitializeThunk*'
     'dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap'
-    'bm /1 /d ntdll!#LdrInitializeThunk ".echo LOADER_TRACE_NATIVE_ENTRY; r pc,lr,sp; ln @lr; kv 8; lmf m ntdll*; dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap; db @!\"ntdll!EXP+#LdrInitializeThunk\" L8; db ntdll!LdrInitializeThunk L8; g"'
-    'bm /1 /d ntdll!#LdrpInitializeProcess ".echo LOADER_TRACE_INITIALIZE_PROCESS; kv 8; dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap; g"'
+    ('bp0 /1 ntdll+0x{0:x} ".echo LOADER_TRACE_NATIVE_ENTRY; r pc; r lr; kv 8; lmf m ntdll*; dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap; db ntdll+0x{1:x} L8; g"' -f $nativeEntry,$exportEntry)
+    ('bp1 /1 ntdll+0x{0:x} ".echo LOADER_TRACE_INITIALIZE_PROCESS; kv 8; dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap; g"' -f $initializeProcess)
+    ('bp2 /1 ntdll+0x{0:x} ".echo LOADER_TRACE_CLASSIC_ENTRY; kv 8; g"' -f $classicEntry)
     'bl'
     'g'
 ))
