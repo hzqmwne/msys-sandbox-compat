@@ -18,7 +18,7 @@ $denied = Join-Path $state 'denied.txt'
 [IO.File]::WriteAllText($denied, 'denied')
 $policy = Join-Path $state 'policy.json'
 Write-TestJson $policy @{filesystem=@{
-    readonlyPaths=@($env:SystemRoot, (Split-Path $probe -Parent))
+    readonlyPaths=@($env:SystemRoot, $package, (Split-Path $probe -Parent))
     readwritePaths=@($state)
     deniedPaths=@($denied)
 }}
@@ -32,4 +32,16 @@ foreach ($contract in $Version) {
         throw "Native PSEC $contract control failed: $($result | Out-String)"
     }
     Write-Output "Native PSEC $contract passed allowed and denied file reads"
+}
+
+$shim = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
+$ordinary = @(@{Name='ordinary-raw'; Program=$probe; Prefix=@()},
+    @{Name='ordinary-relay'; Program=$shim; Prefix=@('--terminal=inherit','--',$probe)})
+$psecPrefix = @("--policy=$policy","--psec-version=$($Version[0])",'--log-level=info','--')
+$isolated = @(@{Name='psec-raw'; Program=$launcher; Prefix=($psecPrefix + $probe)},
+    @{Name='psec-relay'; Program=$launcher; Prefix=($psecPrefix + @($shim,'--terminal=inherit','--',$probe))})
+foreach ($test in ($ordinary + $isolated)) {
+    $entries = Invoke-TestProcess (New-TestProcessInfo $test.Program ($test.Prefix + '--startup-entries') $state) 30000
+    Save-TestOutput $entries $EvidenceDirectory $test.Name
+    Write-Output "$($test.Name) exit=$($entries.ExitCode)`n$($entries.Output)$($entries.Error)"
 }

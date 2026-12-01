@@ -7,6 +7,23 @@
 #include <filesystem>
 
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--startup-entries") {
+        const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+        USHORT process_machine = 0, native_machine = 0;
+        if (!ntdll || !IsWow64Process2(GetCurrentProcess(), &process_machine, &native_machine))
+            return 2;
+        printf("process-machine=%04x native-machine=%04x\n", process_machine, native_machine);
+        for (auto name : {"LdrInitializeThunk", "NtCreateUserProcess", "NtCreateDirectoryObject"}) {
+            const auto entry = reinterpret_cast<const BYTE *>(GetProcAddress(ntdll, name));
+            if (!entry)
+                return 2;
+            printf("%s=", name);
+            for (size_t i = 0; i < 8; ++i)
+                printf("%02x", entry[i]);
+            puts("");
+        }
+        return 0;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--token-kind") {
         const auto token = GetCurrentProcessToken();
         DWORD package = 0, bytes = 0;
