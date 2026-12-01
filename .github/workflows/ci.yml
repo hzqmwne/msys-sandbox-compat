@@ -59,6 +59,8 @@ jobs:
       archive: ci-package.zip
 
   upstream-msys2:
-    if: inputs.suite == 'all' || inputs.suite == 'upstream-msys2' || github.ref_name == 'codex/ci-compat-matrix'
+    if: >-
+      inputs.suite == 'all' || inputs.suite == 'upstream-msys2' ||
+      (github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[upstream-msys2]'))
     needs: build
     uses: ./.github/workflows/upstream-msys2.yml

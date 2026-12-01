@@ -20,20 +20,20 @@ $runtimes = [ordered]@{GitBash=(Join-Path $RuntimeDirectory 'git'); MSYS2=$Msys2
     Cygwin=(Join-Path $RuntimeDirectory 'cygwin')}
 New-Item -ItemType Directory -Force $EvidenceDirectory | Out-Null
 $failures = [Collections.Generic.List[string]]::new()
-function Invoke-Case([string]$Name, [scriptblock]$Body) {
-    Write-Output "::group::$Name"
+function Invoke-Case([string]$CaseName, [scriptblock]$Body) {
+    Write-Output "::group::$CaseName"
     try {
         $timer = [Diagnostics.Stopwatch]::StartNew()
         & $Body
         $status = 'pass'
     } catch {
         $status = 'fail'
-        $failures.Add($Name)
+        $failures.Add($CaseName)
         Write-Output ($_ | Out-String)
     } finally {
         Write-Output "::endgroup::"
     }
-    $row = "| $Name | $status | $([math]::Round($timer.Elapsed.TotalSeconds,1)) |"
+    $row = "| $CaseName | $status | $([math]::Round($timer.Elapsed.TotalSeconds,1)) |"
     if ($env:GITHUB_STEP_SUMMARY) { Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Value $row }
     Write-Output $row
 }
@@ -71,14 +71,19 @@ foreach ($name in $runtimes.Keys) {
         }
     } else {
         foreach ($contract in '1.0','1.1') {
-            Invoke-Case "$name / psec-run / PSEC $contract" {
-                & (Join-Path $tests 'release.ps1') @releaseArgs -Psec -PsecVersion $contract `
+            Invoke-Case "$name / psec-run / PSEC $contract / direct" {
+                & (Join-Path $tests 'release.ps1') @releaseArgs -Direct -Psec -PsecVersion $contract `
                     -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-psec-$contract")
             }
         }
+        Invoke-Case "$name / psec-run / PSEC 1.0 / AMD64 relay" {
+            $bridge = Join-Path (Get-TestFixtureDirectory $binaries) 'native-bridge.exe'
+            & (Join-Path $tests 'release.ps1') @releaseArgs -NativeBridge $bridge -Psec `
+                -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-psec-relay")
+        }
         if ($Wxc) {
             Invoke-Case "$name / wxc-exec ARM64 / PSEC" {
-                & (Join-Path $tests 'release.ps1') @releaseArgs -Wxc $Wxc `
+                & (Join-Path $tests 'release.ps1') @releaseArgs -Direct -Wxc $Wxc `
                     -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-wxc")
             }
         }

@@ -32,13 +32,22 @@ if ($Mode -eq 'Psec') {
     $shim = Join-Path $staged 'msys-sandbox-compat-shim.exe'
     $prefix = @('write',$state)
 }
-$info = New-TestProcessInfo $launcher ($prefix + @($shim,'--terminal=inherit','--') + $bashArgs) $state
+$shimOptions = @('--terminal=inherit')
+if ($Mode -eq 'Psec') {
+    $shimLog = Join-Path $state 'shim.log'
+    $shimOptions += @('--log-level=trace',"--log-file=$shimLog")
+}
+$info = New-TestProcessInfo $launcher ($prefix + @($shim) + $shimOptions + '--' + $bashArgs) $state
 $info.EnvironmentVariables['MSYSTEM'] = 'MSYS'
 $info.EnvironmentVariables['MSYS2_PATH_TYPE'] = 'strict'
 $info.EnvironmentVariables['CHERE_INVOKING'] = '1'
 $info.EnvironmentVariables['TMPDIR'] = (Join-Path $state 'tmp').Replace('\','/')
 $result = Invoke-TestProcess $info 900000
 Save-TestOutput $result $EvidenceDirectory "msys2-tests-$Mode"
+if ($shimLog -and (Test-Path -LiteralPath $shimLog)) {
+    Copy-Item -LiteralPath $shimLog -Destination $EvidenceDirectory
+    if ($result.ExitCode) { Get-Content -LiteralPath $shimLog -Tail 32 }
+}
 Write-Output $result.Output
 Write-Output $result.Error
 $groups = [regex]::Matches($result.Output, '(?m)^::group::test: (\w+)\r?$')

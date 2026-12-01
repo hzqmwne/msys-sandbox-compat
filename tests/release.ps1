@@ -8,6 +8,8 @@ param(
     [string]$EvidenceDirectory,
     [string]$AppContainerRunner,
     [string]$NativeProbe,
+    [string]$NativeBridge,
+    [switch]$Direct,
     [string]$Wxc,
     [switch]$Psec,
     [switch]$Fork,
@@ -18,6 +20,8 @@ $ErrorActionPreference = 'Stop'
 if (@($Psec,$Wxc,$AppContainerRunner).Where({ $_ }).Count -gt 1) {
     throw 'Select a single isolation launcher'
 }
+if ($Direct -and $NativeBridge) { throw 'Select direct Bash or an AMD64 relay' }
+if ($NativeBridge) { $NativeBridge = (Resolve-Path -LiteralPath $NativeBridge).Path }
 if ($EvidenceDirectory) { New-Item -ItemType Directory -Force $EvidenceDirectory | Out-Null }
 
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
@@ -99,8 +103,20 @@ echo RELEASE-SMOKE-PASS
 exit 37
 '@
 [IO.File]::WriteAllText((Join-Path $state 'smoke.sh'), ($program.Replace("`r`n", "`n") + "`n"))
-$target = @('--terminal=inherit','--',$cmd,'/d','/c','smoke.cmd')
 $isolated = $Psec -or $AppContainerRunner -or $Wxc
+$target = @('--terminal=inherit','--',$cmd,'/d','/c','smoke.cmd')
+if ($Direct -or $NativeBridge) {
+    $bashArgs = @($bash,'--noprofile','--norc','./smoke.sh')
+    $target = @('--terminal=inherit','--')
+    if ($NativeBridge) {
+        $target += @($NativeBridge,'--relay','1')
+    }
+    $target += $bashArgs
+}
+if ($isolated) {
+    $shimLog = Join-Path $state 'shim.log'
+    $target = @('--log-level=trace',"--log-file=$shimLog") + $target
+}
 if ($Psec -or $Wxc) {
     $policy = Join-Path $state 'policy.json'
     $config = @{filesystem=@{
@@ -108,6 +124,7 @@ if ($Psec -or $Wxc) {
         readwritePaths=@($state)
         deniedPaths=@($canary)
     }}
+    if ($NativeBridge) { $config.filesystem.readonlyPaths += (Split-Path $NativeBridge -Parent) }
     if ($Wxc) {
         $config.version = '1.0.0'
         $config.containment = 'processcontainer'
@@ -175,6 +192,7 @@ if ($EvidenceDirectory) {
     Save-TestOutput $result $EvidenceDirectory 'smoke'
     $tap = Join-Path $state 'fork.tap'
     if (Test-Path -LiteralPath $tap) { Copy-Item -LiteralPath $tap -Destination $EvidenceDirectory }
+    if ($shimLog -and (Test-Path -LiteralPath $shimLog)) { Copy-Item -LiteralPath $shimLog -Destination $EvidenceDirectory }
 }
 $nativeWxc = $false
 if ($Wxc -and (Test-Path -LiteralPath $wxcLog)) {
@@ -186,7 +204,8 @@ if ($result.ExitCode -ne 37 -or $result.Output.Trim() -cne 'RELEASE-SMOKE-PASS' 
     ($Wxc -and !$nativeWxc) -or
     ($isolated -and ($result.Error -notmatch 'canary\.txt: Permission denied' -or
         [IO.File]::ReadAllText($canary) -cne 'release-canary')) -or (!$isolated -and $result.Error)) {
-    throw ($result | Out-String)
+    if ($shimLog -and (Test-Path -LiteralPath $shimLog)) { Get-Content -LiteralPath $shimLog -Tail 28 }
+    throw "Smoke exit $($result.ExitCode)`n$($result.Output)$($result.Error)"
 }
 if ($AppContainerRunner) { Write-Output 'RELEASE-APPCONTAINER-PASS: fork, denied canary and exit code' }
 elseif ($Psec) { Write-Output 'RELEASE-PSEC-PASS: native relay, fork, denied canary and exit code' }
