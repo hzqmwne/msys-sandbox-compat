@@ -136,6 +136,16 @@ jobs:
           $mode = if ($env:CI_MODE -eq 'Psec') { 'Psec' } else { 'Ordinary' }
           .\tests\ci\run-msys2-aslr.ps1 -PackageDirectory "$env:CI_ROOT/package" -RuntimeRoot $env:MSYS_ROOT `
             -Mode $mode -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence
+      - name: Compare signed MSYS2 runtimes before and after DYNAMIC_BASE
+        if: ${{ !cancelled() && matrix.mode == 'Token' && steps.msys2.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          .\tests\ci\run-msys2-versions.ps1 -PackageDirectory "$env:CI_ROOT/package" `
+            -BinaryDirectory "$env:CI_ROOT/build/bin" -RuntimeRoot $env:MSYS_ROOT `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence/versions
       - uses: actions/upload-artifact@v7
         if: always()
         with:
