@@ -58,7 +58,8 @@ $shim = Join-Path (Resolve-Path -LiteralPath $PackageDirectory).Path 'bin/msys-s
 $startCommands = Join-Path $state 'trace-start.cdb'
 $childCommands = Join-Path $state 'trace-child.cdb'
 [IO.File]::WriteAllLines($startCommands,@(
-    ('sxe -c "$$><{0}" cpr' -f $childCommands)
+    ('sxe -c "$$>a<{0}" cpr:native-probe.exe' -f $childCommands.Replace('\','/'))
+    'sx'
     'sxd ibp'
     'g'
 ))
