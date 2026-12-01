@@ -84,7 +84,7 @@ struct ParentStartData {
 };
 
 struct ProcessState {
-    volatile LONG unwind_registered;
+    volatile LONG unwind_state;
     BYTE loader_entry[hook_patch_bytes];
     PVOID volatile object_security;
     ParentStartData image;

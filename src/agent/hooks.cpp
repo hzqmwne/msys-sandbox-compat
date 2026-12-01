@@ -17,15 +17,28 @@ __declspec(dllexport) BYTE g_agent_thunks[hook_count][hook_trampoline_bytes] = {
 
 
 void register_unwind() {
+    constexpr LONG pending = 0;
+    constexpr LONG registering = 1;
+    constexpr LONG registered = 2;
+    constexpr size_t peb_process_heap_offset = 0x30;
     auto &state = g_agent_state;
-    if (state.local.unwind_registered ||
-        _InterlockedCompareExchange(&state.local.unwind_registered, 1, 0))
+    auto &registration = state.local.unwind_state;
+    if (ReadAcquire(&registration) != pending)
         return;
+
+    // The AMD64 loader can enter a hook before the process heap exists.
+    const auto *peb = reinterpret_cast<const BYTE *>(__readgsqword(0x60));
+    if (!*reinterpret_cast<void *const *>(peb + peb_process_heap_offset))
+        return;
+    if (_InterlockedCompareExchange(&registration, registering, pending) != pending)
+        return;
+
     auto pe = PeView(reinterpret_cast<void *>(state.self_base), state.self_size).headers();
     auto &table = pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    state.api.add_function_table(
+    const auto added = state.api.add_function_table(
         reinterpret_cast<PRUNTIME_FUNCTION>(state.self_base + table.VirtualAddress),
         table.Size / sizeof(RUNTIME_FUNCTION), state.self_base);
+    _InterlockedExchange(&registration, added ? registered : pending);
 }
 
 namespace {
