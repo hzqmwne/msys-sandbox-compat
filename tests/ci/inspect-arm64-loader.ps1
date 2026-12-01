@@ -57,6 +57,7 @@ if (Test-Path -LiteralPath $debugger -PathType Leaf) {
 $shim = Join-Path (Resolve-Path -LiteralPath $PackageDirectory).Path 'bin/msys-sandbox-compat-shim.exe'
 $startCommands = Join-Path $state 'trace-start.cdb'
 $childCommands = Join-Path $state 'trace-child.cdb'
+$moduleCommands = Join-Path $state 'trace-ntdll.cdb'
 [IO.File]::WriteAllLines($startCommands,@(
     # CDB initially reports the only child as image<base>, before resolving its name.
     # .effmach must run on a separate line, so do not flatten the script.
@@ -67,12 +68,20 @@ $childCommands = Join-Path $state 'trace-child.cdb'
 [IO.File]::WriteAllLines($childCommands,@(
     '.echo LOADER_TRACE_CREATE'
     '.lastevent'
+    # The debugger has only registered the main image at the create event.
+    ('sxe -c "$$<{0}" ld:ntdll.dll' -f $moduleCommands.Replace('\','/'))
+    'g'
+))
+[IO.File]::WriteAllLines($moduleCommands,@(
+    '.echo LOADER_TRACE_NTDLL_LOAD'
+    '.lastevent'
     '.effmach arm64'
     '.reload /f ntdll.dll'
     'lmf m ntdll*'
     'x ntdll!*LdrInitializeThunk*'
-    'bu0 /1 ntdll!#LdrInitializeThunk ".echo LOADER_TRACE_NATIVE_ENTRY; r pc,lr,sp; ln @lr; kv 8; lmf m ntdll*; !peb; db ntdll!EXP+#LdrInitializeThunk L8; db ntdll!LdrInitializeThunk L8; g"'
-    'bu1 /1 ntdll!#LdrpInitializeProcess ".echo LOADER_TRACE_INITIALIZE_PROCESS; kv 8; !peb; g"'
+    'dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap'
+    'bm /1 /d ntdll!#LdrInitializeThunk ".echo LOADER_TRACE_NATIVE_ENTRY; r pc,lr,sp; ln @lr; kv 8; lmf m ntdll*; dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap; db @!\"ntdll!EXP+#LdrInitializeThunk\" L8; db ntdll!LdrInitializeThunk L8; g"'
+    'bm /1 /d ntdll!#LdrpInitializeProcess ".echo LOADER_TRACE_INITIALIZE_PROCESS; kv 8; dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap; g"'
     'bl'
     'g'
 ))
