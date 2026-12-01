@@ -53,7 +53,8 @@ jobs:
   compatibility:
     if: >-
       inputs.suite != 'upstream-msys2' && inputs.suite != 'versions' &&
-      !(github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[versions]'))
+      !(github.ref_name == 'codex/ci-compat-matrix' &&
+        (contains(github.event.head_commit.message, '[versions]') || contains(github.event.head_commit.message, '[psec-loader]')))
     needs: build
     uses: ./.github/workflows/compatibility-hosts.yml
     with:
@@ -75,3 +76,34 @@ jobs:
       versions-only: >-
         ${{ inputs.suite == 'versions' ||
           (github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[versions]')) }}
+
+  arm64-loader:
+    if: github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[psec-loader]')
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 7
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-build
+          path: C:/psec-loader-check/build
+      - name: Compare native PSEC access and AMD64 relay entries
+        run: |
+          $root = 'C:/psec-loader-check'
+          Expand-Archive -LiteralPath "$root/build/ci-package.zip" -DestinationPath "$root/package"
+          .\tests\ci\test-psec.ps1 -PackageDirectory "$root/package" -FixtureDirectory "$root/build/tests/bin" `
+            -WorkDirectory "$root" -EvidenceDirectory "$root/evidence"
+      - name: Inspect the native ARM64 loader
+        run: |
+          $root = 'C:/psec-loader-check'
+          .\tests\ci\inspect-arm64-loader.ps1 -FixtureDirectory "$root/build/tests/bin" `
+            -WorkDirectory "$root" -EvidenceDirectory "$root/evidence"
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm64-loader-evidence
+          path: C:/psec-loader-check/evidence/
+          if-no-files-found: ignore

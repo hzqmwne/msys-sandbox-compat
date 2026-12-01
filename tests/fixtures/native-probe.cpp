@@ -17,6 +17,8 @@ int wmain(int argc, wchar_t **argv) {
             const auto entry = reinterpret_cast<const BYTE *>(GetProcAddress(ntdll, name));
             if (!entry)
                 return 2;
+            const auto rva = reinterpret_cast<uintptr_t>(entry) - reinterpret_cast<uintptr_t>(ntdll);
+            printf("%s-rva=%llx\n", name, static_cast<unsigned long long>(rva));
             printf("%s=", name);
             for (size_t i = 0; i < 8; ++i)
                 printf("%02x", entry[i]);
