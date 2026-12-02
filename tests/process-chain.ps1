@@ -2,6 +2,7 @@ param([Alias('RuntimeRoot')][string]$GitRoot='C:\Program Files\Git',[string]$Evi
       [string]$BinaryDirectory=(Join-Path (Split-Path $PSScriptRoot -Parent) 'build\bin'),
       [ValidateSet('Psec','WriteRestricted','FullRestricted')][string]$Environment='Psec',
       [string]$WorkDirectory,
+      [string]$PackagedShim,
       [switch]$NativeRelay,
       [ValidateRange(1,1000)][int]$ThreadRepetitions=1)
 $ErrorActionPreference = 'Stop'
@@ -19,7 +20,7 @@ New-Item -ItemType Directory -Force $state,$evidence,(Join-Path $state 'tmp'),(J
 $sourceBinaries = $BinaryDirectory
 $fixtureBinaries = Get-TestFixtureDirectory $sourceBinaries
 if ($restricted) {
-    $BinaryDirectory = Initialize-RestrictedTestFiles $sourceBinaries $state
+    $BinaryDirectory = Initialize-RestrictedTestFiles $sourceBinaries $state $PackagedShim
 }
 $policy = Join-Path $state 'policy.json'
 $canary = if ($restricted) { Join-Path $state 'denied.txt' } else { Join-Path $PSScriptRoot 'fixtures\denied.txt' }

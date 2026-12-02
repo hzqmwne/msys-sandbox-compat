@@ -3,6 +3,7 @@ param(
     [string]$BinaryDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'build/bin'),
     [ValidateSet('Psec','WriteRestricted','FullRestricted')][string]$Environment = 'Psec',
     [string]$WorkDirectory = '',
+    [string]$PackagedShim,
     [string]$EvidenceDirectory = ''
 )
 $ErrorActionPreference = 'Stop'
@@ -36,7 +37,7 @@ if ($Environment -eq 'Psec') {
     $hooks = Join-Path $state 'hooks'
     New-Item -ItemType Directory $hooks,(Join-Path $state 'tmp'),(Join-Path $state 'home') | Out-Null
 } else {
-    $staged = Initialize-RestrictedTestFiles $binaries $state
+    $staged = Initialize-RestrictedTestFiles $binaries $state $PackagedShim
     $launcher = Join-Path (Get-TestFixtureDirectory $binaries) 'restricted-run.exe'
     $policyProbe = (Join-Path $staged 'restricted-run.exe').Replace('\','/')
     $mode = if ($Environment -eq 'WriteRestricted') { 'write' } else { 'full' }

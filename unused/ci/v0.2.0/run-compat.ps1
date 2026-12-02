@@ -61,14 +61,14 @@ foreach ($name in $runtimes.Keys) {
             Invoke-Case "$name / restricted-run / $token" {
                 & (Join-Path $tests 'process-chain.ps1') -RuntimeRoot $runtimeRoot -BinaryDirectory $binaries `
                     -WorkDirectory $WorkDirectory -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-$token") `
-                    -Environment $token -NativeRelay
+                    -Environment $token -NativeRelay -PackagedShim $shim
             }
         }
         if ($name -eq 'GitBash') {
             Invoke-Case 'GitBash / restricted-run / WriteRestricted / native Git hook' {
                 & (Join-Path $tests 'git-hook.ps1') -GitRoot $runtimeRoot -BinaryDirectory $binaries `
                     -WorkDirectory $WorkDirectory -EvidenceDirectory (Join-Path $EvidenceDirectory 'GitBash-git-hook') `
-                    -Environment WriteRestricted
+                    -Environment WriteRestricted -PackagedShim $shim
             }
         }
     } elseif ($Mode -eq 'AppContainer') {
