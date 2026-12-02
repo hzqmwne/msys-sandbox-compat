@@ -2,7 +2,7 @@ name: Windows compatibility
 
 on:
   push:
-    branches: [main, codex/v0.2.0-three-architectures]
+    branches: [main]
   workflow_dispatch:
     inputs:
       suite:

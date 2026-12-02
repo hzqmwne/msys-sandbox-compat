@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.25)
+project(entry_diagnostics LANGUAGES CXX)
+add_executable(entry-probe entry-probe.cpp)
+target_compile_features(entry-probe PRIVATE cxx_std_17)
+target_compile_definitions(entry-probe PRIVATE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_compile_options(entry-probe PRIVATE /W4 /utf-8)

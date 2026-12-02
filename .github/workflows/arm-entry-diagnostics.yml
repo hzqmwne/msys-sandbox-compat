@@ -1,0 +1,30 @@
+name: Windows on Arm entry diagnostics
+
+on:
+  push:
+    branches: [codex/v0.2.0-three-architectures]
+    paths:
+      - '.github/workflows/arm-entry-diagnostics.yml'
+      - 'unused/ci/v0.2.0/entry-diagnostics/**'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  entries:
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Inspect the three executable ABIs
+        shell: pwsh
+        run: ./unused/ci/v0.2.0/entry-diagnostics/run.ps1 -Root C:/abi-entries
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm-entry-evidence
+          path: C:/abi-entries/evidence/
+          if-no-files-found: error
