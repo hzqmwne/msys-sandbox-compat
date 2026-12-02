@@ -77,14 +77,19 @@ Write-Output ('ntdll RVAs ARM64EC={0:x} classic={1:x} export={2:x} initialize={3
     $nativeEntry,$classicEntry,$exportEntry,$initializeProcess)
 $dispatchReads = @(
     'lm m xtajit64*'
-    foreach ($name in 'LdrpGuardArm64xDispatchIcallNoESFptr','__os_arm64x_dispatch_call_no_redirect',
-        '__os_arm64x_dispatch_ret','__os_arm64x_check_icall') {
+    foreach ($name in '_os_arm64x_dispatch_init','LdrpGuardArm64xDispatchIcallNoESFptr',
+        '_os_arm64x_dispatch_call','_os_arm64x_dispatch_icall','_os_arm64x_dispatch_icall_cfg',
+        '_os_arm64x_dispatch_call_no_redirect','_os_arm64x_dispatch_ret') {
         $address = [regex]::Match($result.Output, ('(?m)^([0-9a-f`]+)[ \t]+ntdll!' +
             [regex]::Escape($name) + '(?=[ \t\r\n]|$)'))
         if ($address.Success) {
             $rva = [Convert]::ToUInt64($address.Groups[1].Value.Replace('`',''),16) - $moduleBase
             ".echo DISPATCH_SLOT $name"
-            'dps ntdll+0x{0:x} L1' -f $rva
+            if ($name -eq '_os_arm64x_dispatch_init') {
+                'dd ntdll+0x{0:x} L1' -f $rva
+            } else {
+                'dps ntdll+0x{0:x} L1' -f $rva
+            }
         } else {
             ".echo DISPATCH_SYMBOL_UNAVAILABLE $name"
         }
