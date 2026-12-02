@@ -22,7 +22,7 @@ bool same_code(const BYTE *left, const BYTE *right, size_t count) {
 }
 
 NTSTATUS read_hook_source(const NativeApi &api, HANDLE process, uintptr_t address,
-                          PendingHook &pending) {
+                          SIZE_T patch_size, PendingHook &pending) {
     pending.source_size = 0;
     if (address > UINTPTR_MAX - hook_source_bytes)
         return status_not_supported;
@@ -39,9 +39,9 @@ NTSTATUS read_hook_source(const NativeApi &api, HANDLE process, uintptr_t addres
         if (base > at || info.RegionSize <= at - base)
             break;
         size_t available = info.RegionSize - (at - base);
-        // A five-byte patch must stay in one protection region. The read may
+        // An entry patch must stay in one protection region. The read may
         // continue across other regions to decode a complete final instruction.
-        if (!pending.source_size && available < hook_patch_bytes)
+        if (!pending.source_size && available < patch_size)
             return status_not_supported;
         if (available > hook_source_bytes - pending.source_size)
             available = hook_source_bytes - pending.source_size;
@@ -52,7 +52,7 @@ NTSTATUS read_hook_source(const NativeApi &api, HANDLE process, uintptr_t addres
             break;
         pending.source_size += available;
     }
-    return pending.source_size >= hook_patch_bytes ? status_success : status_not_supported;
+    return pending.source_size >= patch_size ? status_success : status_not_supported;
 }
 
 } // namespace
@@ -85,19 +85,20 @@ NativeApi bind_original_calls(const AgentState &state, uint32_t installed) {
     return api;
 }
 
-NTSTATUS replace_entry(const NativeApi &api, HANDLE process, void *entry, const BYTE *code) {
+NTSTATUS replace_entry(const NativeApi &api, HANDLE process, void *entry, const BYTE *code,
+                       SIZE_T patch_size) {
     PVOID region = entry;
-    SIZE_T extent = hook_patch_bytes;
+    SIZE_T extent = patch_size;
     ULONG protection = 0, ignored = 0;
     auto status = api.protect(process, &region, &extent, PAGE_EXECUTE_READWRITE, &protection);
     if (status < 0)
         return status;
     SIZE_T transferred = 0;
-    status = api.write(process, entry, code, hook_patch_bytes, &transferred);
+    status = api.write(process, entry, code, patch_size, &transferred);
     const auto restored = api.protect(process, &region, &extent, protection, &ignored);
     if (status < 0 || restored < 0)
         return status < 0 ? status : restored;
-    return transferred == hook_patch_bytes ? status_success : status_unsuccessful;
+    return transferred == patch_size ? status_success : status_unsuccessful;
 }
 
 NTSTATUS install_hooks(const NativeApi &api, HANDLE process, const AgentState &state,
@@ -115,11 +116,11 @@ NTSTATUS install_hooks(const NativeApi &api, HANDLE process, const AgentState &s
             continue;
         const auto &hook = state.hooks[index];
         auto &item = pending[index];
-        auto status = read_hook_source(api, process, hook.target, item);
+        auto status = read_hook_source(api, process, hook.target, hook_patch_size(hook.instructions), item);
         if (status < 0)
             return status;
         const HookRequest request{hook.target, hook.handler, hook.trampoline, item.source,
-                                  item.source_size};
+                                  item.source_size, hook.instructions};
         auto error = plan_inline_hook(request, item.plan);
         if (error != HookPlanError::none) {
             agent_log(state, "hook plan rejected", (index << 8) | static_cast<size_t>(error));
@@ -140,21 +141,23 @@ NTSTATUS install_hooks(const NativeApi &api, HANDLE process, const AgentState &s
             continue;
         auto &item = pending[index];
         const auto &hook = state.hooks[index];
+        const auto patch_size = hook_patch_size(hook.instructions);
         BYTE current[hook_source_bytes]{};
         size_t verify = item.plan.consumed;
-        if (verify < hook_patch_bytes)
-            verify = hook_patch_bytes;
+        if (verify < patch_size)
+            verify = patch_size;
         SIZE_T transferred = 0;
         auto status =
             api.read(process, reinterpret_cast<void *>(hook.target), current, verify, &transferred);
         if (status < 0 || transferred != verify || !same_code(current, item.source, verify))
             return status < 0 ? status : status_not_supported;
         if (loader_entry && index == static_cast<size_t>(HookId::startup)) {
-            status = api.write(process, loader_entry, current, hook_patch_bytes, &transferred);
-            if (status < 0 || transferred != hook_patch_bytes)
+            status = api.write(process, loader_entry, current, patch_size, &transferred);
+            if (status < 0 || transferred != patch_size)
                 return status < 0 ? status : status_unsuccessful;
         }
-        status = replace_entry(api, process, reinterpret_cast<void *>(hook.target), item.plan.patch);
+        status = replace_entry(api, process, reinterpret_cast<void *>(hook.target), item.plan.patch,
+                               patch_size);
         if (status < 0)
             return status;
     }

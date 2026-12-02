@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 9;
+constexpr uint32_t agent_abi = 10;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -78,6 +78,7 @@ struct HookSlot {
     uintptr_t target;
     uintptr_t handler;
     uintptr_t trampoline;
+    HookInstructionSet instructions = HookInstructionSet::x64;
 };
 
 struct ParentStartData {
@@ -127,11 +128,12 @@ uint32_t selected_hooks(uint32_t modules);
 NativeApi bind_original_calls(const AgentState &state, uint32_t installed);
 NTSTATUS install_hooks(const NativeApi &api, HANDLE process, const AgentState &state,
                         uint32_t installed, BYTE *loader_entry = nullptr);
-NTSTATUS replace_entry(const NativeApi &api, HANDLE process, void *entry, const BYTE *code);
+NTSTATUS replace_entry(const NativeApi &api, HANDLE process, void *entry, const BYTE *code,
+                       SIZE_T patch_size);
 NTSTATUS stage_startup(const NativeApi &api, HANDLE process, const AgentState &state,
                         AgentState *remote, const ParentStartData &parent);
 void capture_parent_image(const NativeApi &api, uintptr_t base, ParentStartData &image);
-NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, CONTEXT &saved, uintptr_t &base,
+NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry, uintptr_t &base,
                             const ImageRecord &image);
 NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const AgentState &state);
 NTSTATUS clone_agent(HANDLE process, AgentState &source);

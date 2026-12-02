@@ -198,15 +198,14 @@ NTSTATUS map_exe(const NativeApi &api, const wchar_t *path, const ImageRecord &i
 }
 } // namespace
 
-NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, CONTEXT &saved, uintptr_t &base,
+NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry, uintptr_t &base,
                             const ImageRecord &image) {
     const bool fork = is_runtime_fork(state.api, peb);
     auto target = fork ? state.parent.image_base : 0;
     if (fork ? target == base : image.dynamic_base)
         return status_success;
     if ((fork && !target) || image.entry_rva >= image.image_size ||
-        (saved.ContextFlags & CONTEXT_INTEGER) != CONTEXT_INTEGER ||
-        saved.Rcx != base + image.entry_rva)
+        !saved_entry || *saved_entry != base + image.entry_rva)
         return fork ? status_invalid_image : status_success;
 
     auto &current = state.local.image;
@@ -222,7 +221,7 @@ NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, CONTEXT &saved, uintpt
     // Windows still uses the original view even after its loader switches bases.
     base = target;
     memcpy(peb + 0x10, &base, sizeof(base));
-    saved.Rcx = base + image.entry_rva;
+    *saved_entry = base + image.entry_rva;
     if (!fork) {
         current.image_base = base;
         agent_log(state, "preferred EXE mapped", base);

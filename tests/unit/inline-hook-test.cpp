@@ -112,14 +112,39 @@ void preferred_exe_conflict() {
     CONTEXT saved{};
     saved.ContextFlags = CONTEXT_INTEGER;
     saved.Rcx = base + image.entry_rva;
-    const auto status = prepare_exe_layout(*state, peb, saved, base, image);
+    const auto status = prepare_exe_layout(*state, peb, &saved.Rcx, base, image);
     check(status == status_success && exe_map_attempts == 1 && base == original &&
               !memcmp(peb + 0x10, &original, sizeof(original)) &&
               saved.Rcx == original + image.entry_rva,
           "preferred-exe-conflict-keeps-original-startup");
 }
 
+void arm64_planner_cases() {
+    constexpr uintptr_t target = 0x100000000;
+    uint32_t source = 0xd503237f; // PACIBSP.
+    HookRequest request{target, target + 0x4000, target + 0x1000,
+                        reinterpret_cast<const BYTE *>(&source), sizeof(source), HookInstructionSet::arm64};
+    HookPlan plan{};
+    auto word = [](const BYTE *bytes) {
+        uint32_t value = 0;
+        memcpy(&value, bytes, sizeof(value));
+        return value;
+    };
+    check(plan_inline_hook(request, plan) == HookPlanError::none && plan.consumed == 4 &&
+              word(plan.patch) == 0x14001000 && word(plan.trampoline) == source &&
+              word(plan.trampoline + 4) == 0x17fffc00,
+          "arm64-single-instruction-patch");
+    source = 0x58000400; // LDR x0, target+0x80.
+    check(plan_inline_hook(request, plan) == HookPlanError::none &&
+              word(plan.trampoline) == 0x58ff8400,
+          "arm64-literal-load-keeps-remote-reference");
+    request.trampoline = target + 0x100080 + 4;
+    check(plan_inline_hook(request, plan) == HookPlanError::range,
+          "arm64-out-of-range-literal-does-not-read-remote-pointer");
+}
+
 void planner_cases() {
+    arm64_planner_cases();
     BYTE source[hook_source_bytes]{};
     memset(source, 0x90, sizeof(source));
     const BYTE syscall[] = {0x4c, 0x8b, 0xd1, 0xb8, 1, 0, 0, 0};

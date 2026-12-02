@@ -46,6 +46,7 @@ function(add_compat_hook_backend target)
   # Select a relocation backend here; its types/dependencies stay out of callers.
   set(detours_disasm "${PROJECT_SOURCE_DIR}/third_party/detours/disasm.cpp")
   target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src/core/hook_detours.cpp"
+    "${PROJECT_SOURCE_DIR}/src/core/hook_detours_arm64.cpp"
     "${detours_disasm}")
   target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
   set_source_files_properties("${detours_disasm}" PROPERTIES

@@ -8,6 +8,10 @@ namespace msys_sandbox_compat {
 constexpr size_t hook_patch_bytes = 5;
 constexpr size_t hook_source_bytes = 32;
 constexpr size_t hook_trampoline_bytes = 64;
+enum class HookInstructionSet { x64, arm64 };
+constexpr size_t hook_patch_size(HookInstructionSet instructions) {
+    return instructions == HookInstructionSet::arm64 ? sizeof(uint32_t) : hook_patch_bytes;
+}
 
 // Addresses belong to the target process; bytes belong to the caller. Backends
 // must not dereference target-process addresses or depend on loader/CRT state.
@@ -17,6 +21,7 @@ struct HookRequest {
     uintptr_t trampoline;
     const unsigned char *source;
     size_t source_size;
+    HookInstructionSet instructions = HookInstructionSet::x64;
 };
 
 struct HookPlan {

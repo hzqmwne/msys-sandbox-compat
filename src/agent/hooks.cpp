@@ -11,10 +11,30 @@ __declspec(dllexport) AgentState g_agent_state{};
 extern __declspec(dllexport) const uint32_t g_agent_abi = agent_abi;
 __declspec(dllexport) uintptr_t g_native_chkstk = 0;
 #pragma section(".thunks", read, execute)
-__declspec(allocate(".thunks"))
+alignas(4) __declspec(allocate(".thunks"))
 __declspec(dllexport) BYTE g_agent_thunks[hook_count][hook_trampoline_bytes] = {{0x90}};
 }
 
+
+NTSTATUS install_runtime_hooks(AgentState &state, uint32_t installed) {
+    if (!installed)
+        return status_success;
+    auto &api = state.api;
+    const auto process = current_process();
+    void *thunks = g_agent_thunks;
+    SIZE_T bytes = sizeof(g_agent_thunks);
+    ULONG old = 0, ignored = 0;
+    auto status = api.protect(process, &thunks, &bytes, PAGE_READWRITE, &old);
+    if (status < 0)
+        return status;
+    const auto originals = bind_original_calls(state, installed);
+    status = install_hooks(api, process, state, installed);
+    const auto restored = api.protect(process, &thunks, &bytes, old, &ignored);
+    if (status < 0 || restored < 0)
+        return status < 0 ? status : restored;
+    state.api = originals;
+    return status_success;
+}
 
 void register_unwind() {
     constexpr LONG pending = 0;

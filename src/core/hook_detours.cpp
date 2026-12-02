@@ -8,6 +8,8 @@
 #include <string.h>
 
 namespace msys_sandbox_compat {
+HookPlanError plan_arm64_inline_hook(const HookRequest &request, HookPlan &plan);
+
 namespace {
 using Flow = DetourX64Instruction::Flow;
 
@@ -102,6 +104,8 @@ bool fix_internal_branches(unsigned char *bytes, const InstructionAlignment *ali
 } // namespace
 
 HookPlanError plan_inline_hook(const HookRequest &request, HookPlan &plan) {
+    if (request.instructions == HookInstructionSet::arm64)
+        return plan_arm64_inline_hook(request, plan);
     plan = {};
     if (!request.source || request.source_size < hook_patch_bytes ||
         request.source_size > hook_source_bytes || !request.target || !request.handler ||
