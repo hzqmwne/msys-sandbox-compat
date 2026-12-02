@@ -36,4 +36,8 @@ if ($Install) {
             Remove-Item -LiteralPath $obsolete
         }
     }
+    $obsoleteLicense = Join-Path $package 'share/msys-sandbox-compat/licenses/LICENSE.minhook'
+    if (Test-Path -LiteralPath $obsoleteLicense -PathType Leaf) {
+        Remove-Item -LiteralPath $obsoleteLicense
+    }
 }

@@ -1,156 +1,183 @@
-/*
- * Trampoline chaining policy adapted from MinHook v1.3.4 src/trampoline.c.
- * Copyright (C) 2009-2017 Tsuda Kageyu. All rights reserved.
- *
- * Redistribution and use in source and binary forms, with or without
- * modification, are permitted provided that the following conditions are met:
- * 1. Redistributions of source code must retain the above copyright notice,
- *    this list of conditions and the following disclaimer.
- * 2. Redistributions in binary form must reproduce the above copyright notice,
- *    this list of conditions and the following disclaimer in the documentation
- *    and/or other materials provided with the distribution.
- *
- * THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS "AS IS"
- * AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE
- * IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE
- * ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT HOLDER OR CONTRIBUTORS BE
- * LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, SPECIAL, EXEMPLARY, OR
- * CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, PROCUREMENT OF
- * SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA, OR PROFITS; OR BUSINESS
- * INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, WHETHER IN
- * CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE OR OTHERWISE)
- * ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF ADVISED OF THE
- * POSSIBILITY OF SUCH DAMAGE.
- */
+// x64 trampoline layout adapted from Microsoft's DetourAttachEx and
+// detour_gen_jmp_indirect in Detours src/detours.cpp.
+// Copyright (c) Microsoft Corporation. All rights reserved.
+// Use is governed by the MIT license in third_party/LICENSE.detours.
+
 #include "msys_sandbox_compat/inline_hook.h"
 #include "detours/remote_disasm.h"
 #include <string.h>
 
 namespace msys_sandbox_compat {
 namespace {
-constexpr size_t absolute_jump_size = 14;
+using Flow = DetourX64Instruction::Flow;
 
-bool entry_displacement(uintptr_t from, uintptr_t to, int32_t &result) {
-    const bool negative = to < from;
-    const auto distance = negative ? from - to : to - from;
-    if (distance > uintptr_t(INT32_MAX) + negative)
-        return false;
-    result = static_cast<int32_t>(to - from);
-    return true;
-}
+struct Trampoline {
+    unsigned char *bytes;
+    size_t code_end = 0;
+    size_t data_begin = hook_trampoline_bytes;
 
-void absolute_jump(unsigned char *out, uintptr_t address) {
-    const unsigned char code[] = {0xff, 0x25, 0, 0, 0, 0};
-    memcpy(out, code, sizeof(code));
-    memcpy(out + sizeof(code), &address, sizeof(address));
-}
-
-size_t far_branch(const DetourX64Instruction &instruction, unsigned char *out) {
-    using Flow = DetourX64Instruction::Flow;
-    if (instruction.flow == Flow::call) {
-        // CALL [RIP+2]; JMP +8; absolute target.
-        const unsigned char code[] = {0xff, 0x15, 2, 0, 0, 0, 0xeb, 8};
-        memcpy(out, code, sizeof(code));
-        memcpy(out + sizeof(code), &instruction.branch_target, sizeof(instruction.branch_target));
-        return sizeof(code) + sizeof(instruction.branch_target);
-    }
-    if (instruction.flow == Flow::conditional) {
-        out[0] = 0x71 ^ instruction.condition;
-        out[1] = absolute_jump_size;
-        absolute_jump(out + 2, instruction.branch_target);
-        return 2 + absolute_jump_size;
-    }
-    absolute_jump(out, instruction.branch_target);
-    return absolute_jump_size;
-}
-
-bool padding(const unsigned char *bytes, size_t count) {
-    if (*bytes != 0 && *bytes != 0x90 && *bytes != 0xcc)
-        return false;
-    for (size_t i = 1; i < count; ++i)
-        if (bytes[i] != *bytes)
+    bool copy(const unsigned char *code, size_t length) {
+        if (length > data_begin - code_end)
             return false;
+        memcpy(bytes + code_end, code, length);
+        code_end += length;
+        return true;
+    }
+
+    bool indirect(Flow flow, uintptr_t target, unsigned char condition = 0) {
+        constexpr size_t indirect_length = 6;
+        const size_t conditional_length = flow == Flow::conditional ? 2 : 0;
+        if (data_begin - code_end < conditional_length + indirect_length + sizeof(target))
+            return false;
+        if (conditional_length) {
+            // Invert the condition and skip the indirect jump on fallthrough.
+            bytes[code_end++] = 0x70 | (condition ^ 1);
+            bytes[code_end++] = indirect_length;
+        }
+        data_begin -= sizeof(target);
+        memcpy(bytes + data_begin, &target, sizeof(target));
+        auto code = bytes + code_end;
+        code[0] = 0xff;
+        code[1] = flow == Flow::call ? 0x15 : 0x25;
+        const auto displacement = static_cast<int32_t>(data_begin - code_end - indirect_length);
+        memcpy(code + 2, &displacement, sizeof(displacement));
+        code_end += indirect_length;
+        return true;
+    }
+};
+
+struct InstructionAlignment {
+    size_t original;
+    size_t relocated;
+    size_t relocated_end;
+    size_t target = hook_patch_bytes;
+    unsigned char offset;
+    unsigned char width;
+};
+
+// Detours recognizes one through eleven byte x86 NOPs and INT3 as filler.
+size_t code_filler(const unsigned char *bytes, size_t available) {
+    static constexpr unsigned char nops[][11] = {
+        {0x90},
+        {0x66, 0x90},
+        {0x0f, 0x1f, 0x00},
+        {0x0f, 0x1f, 0x40, 0x00},
+        {0x0f, 0x1f, 0x44, 0x00, 0x00},
+        {0x66, 0x0f, 0x1f, 0x44, 0x00, 0x00},
+        {0x0f, 0x1f, 0x80, 0x00, 0x00, 0x00, 0x00},
+        {0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+        {0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+        {0x66, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+        {0x66, 0x66, 0x66, 0x0f, 0x1f, 0x84, 0x00, 0x00, 0x00, 0x00, 0x00},
+    };
+    if (*bytes == 0xcc || *bytes == 0)
+        return 1;
+    for (size_t i = 0; i < sizeof(nops) / sizeof(*nops) && i < available; ++i) {
+        size_t byte = 0;
+        while (byte <= i && bytes[byte] == nops[i][byte])
+            ++byte;
+        if (byte > i)
+            return i + 1;
+    }
+    return 0;
+}
+
+bool fix_internal_branches(unsigned char *bytes, const InstructionAlignment *alignments, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
+        const auto &branch = alignments[i];
+        if (branch.target == hook_patch_bytes)
+            continue;
+        size_t j = 0;
+        while (j < count && alignments[j].original != branch.target)
+            ++j;
+        if (j == count)
+            return false;
+        // Both offsets are in the same trampoline, including rel8 branches.
+        const auto displacement = static_cast<int32_t>(alignments[j].relocated) -
+                                  static_cast<int32_t>(branch.relocated_end);
+        memcpy(bytes + branch.relocated + branch.offset, &displacement, branch.width);
+    }
     return true;
 }
 } // namespace
 
 HookPlanError plan_inline_hook(const HookRequest &request, HookPlan &plan) {
-    using Flow = DetourX64Instruction::Flow;
     plan = {};
     if (!request.source || request.source_size < hook_patch_bytes ||
         request.source_size > hook_source_bytes || !request.target || !request.handler ||
         !request.trampoline || request.target > UINTPTR_MAX - hook_source_bytes ||
         request.trampoline > UINTPTR_MAX - hook_trampoline_bytes)
         return HookPlanError::input;
-    int32_t entry_offset = 0;
-    if (!entry_displacement(request.target + hook_patch_bytes, request.handler, entry_offset))
+
+    const auto next = request.target + hook_patch_bytes;
+    if (request.handler < next ? next - request.handler > uintptr_t(INT32_MAX) + 1
+                               : request.handler - next > uintptr_t(INT32_MAX))
         return HookPlanError::range;
+    const auto entry_offset = static_cast<int32_t>(request.handler - next);
     plan.patch[0] = 0xe9;
     memcpy(plan.patch + 1, &entry_offset, sizeof(entry_offset));
 
-    size_t old_pos = 0, new_pos = 0, last_internal_target = 0;
-    unsigned unchanged_boundaries = 0, internal_targets = 0;
-    bool terminal = false;
-    while (old_pos < hook_patch_bytes && !terminal) {
+    Trampoline trampoline{plan.trampoline};
+    InstructionAlignment alignments[hook_patch_bytes]{};
+    size_t count = 0, consumed = 0, last_branch_target = 0;
+    while (consumed < hook_patch_bytes) {
         DetourX64Instruction instruction;
-        const auto source = request.source + old_pos;
-        if (!relocate_detour_x64(source, request.source_size - old_pos, request.target + old_pos,
-                                 request.trampoline + new_pos, instruction))
+        if (!relocate_detour_x64(request.source + consumed, request.source_size - consumed,
+                                 request.target + consumed,
+                                 request.trampoline + trampoline.code_end, instruction))
+            return HookPlanError::instruction;
+        if (instruction.relative_branch && instruction.operand_override)
             return HookPlanError::instruction;
 
-        const unsigned char *bytes = instruction.bytes;
-        size_t size = instruction.relocated_length;
-        unsigned char far_code[2 + absolute_jump_size];
-        if (instruction.relative_branch) {
-            if (instruction.operand_override)
-                return HookPlanError::instruction;
-            const auto address = instruction.branch_target;
-            if (address >= request.target && address < request.target + hook_patch_bytes) {
-                if (instruction.flow == Flow::call || new_pos != old_pos)
-                    return HookPlanError::branch;
-                const auto target = address - request.target;
-                internal_targets |= 1u << target;
-                if (last_internal_target < target)
-                    last_internal_target = target;
-                bytes = source;
-                size = instruction.length;
-            } else {
-                if (instruction.flow == Flow::loop)
-                    return HookPlanError::branch;
-                terminal = instruction.flow == Flow::jump && old_pos >= last_internal_target;
-                if (instruction.out_of_range) {
-                    size = far_branch(instruction, far_code);
-                    bytes = far_code;
-                }
-            }
-        } else {
-            if (instruction.out_of_range)
-                return HookPlanError::range;
-            terminal = instruction.flow == Flow::stop && old_pos >= last_internal_target;
+        auto &alignment = alignments[count++];
+        alignment.original = consumed;
+        alignment.relocated = trampoline.code_end;
+        const auto target = instruction.branch_target - request.target;
+        const bool internal = instruction.relative_branch && target < hook_patch_bytes;
+        if (internal) {
+            // A call into the overwritten bytes can use its return address
+            // as data. Preserve the existing restriction for that pattern.
+            if (instruction.flow == Flow::call)
+                return HookPlanError::branch;
+            alignment.target = target;
+            alignment.offset = instruction.branch_offset;
+            alignment.width = instruction.branch_width;
+            if (last_branch_target < target)
+                last_branch_target = target;
+        } else if (instruction.flow == Flow::loop) {
+            return HookPlanError::branch;
         }
 
-        if (old_pos < last_internal_target && size != instruction.length)
-            return HookPlanError::branch;
-        if (size > hook_trampoline_bytes - new_pos)
+        if (instruction.out_of_range && !internal) {
+            if (!instruction.relative_branch)
+                return HookPlanError::range;
+            if (!trampoline.indirect(instruction.flow, instruction.branch_target, instruction.condition))
+                return HookPlanError::capacity;
+        } else if (!trampoline.copy(instruction.bytes, instruction.relocated_length)) {
             return HookPlanError::capacity;
-        if (old_pos == new_pos)
-            unchanged_boundaries |= 1u << old_pos;
-        memcpy(plan.trampoline + new_pos, bytes, size);
-        old_pos += instruction.length;
-        new_pos += size;
+        }
+        alignment.relocated_end = trampoline.code_end;
+        consumed += instruction.length;
+
+        if ((instruction.flow == Flow::jump || instruction.flow == Flow::stop) &&
+            consumed > last_branch_target)
+            break;
     }
 
-    if (old_pos < hook_patch_bytes &&
-        !padding(request.source + old_pos, hook_patch_bytes - old_pos))
-        return HookPlanError::capacity;
-    if (internal_targets & ~unchanged_boundaries)
-        return HookPlanError::branch;
-    if (!terminal) {
-        if (absolute_jump_size > hook_trampoline_bytes - new_pos)
+    // Consume the padding needed by the entry branch without emitting it.
+    while (consumed < hook_patch_bytes) {
+        const auto filler = code_filler(request.source + consumed, request.source_size - consumed);
+        if (!filler)
             return HookPlanError::capacity;
-        absolute_jump(plan.trampoline + new_pos, request.target + old_pos);
+        consumed += filler;
     }
-    plan.consumed = static_cast<uint8_t>(old_pos);
+    if (!fix_internal_branches(plan.trampoline, alignments, count))
+        return HookPlanError::branch;
+
+    if (!trampoline.indirect(Flow::jump, request.target + consumed))
+        return HookPlanError::capacity;
+    memset(plan.trampoline + trampoline.code_end, 0xcc, trampoline.data_begin - trampoline.code_end);
+    plan.consumed = static_cast<uint8_t>(consumed);
     return HookPlanError::none;
 }
 

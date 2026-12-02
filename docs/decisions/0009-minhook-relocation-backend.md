@@ -27,4 +27,4 @@ Synthetic tests exercise chaining and execution. Compatibility with specific sec
 
 ## Detours replacement
 
-The x64 backend now uses the offline Detours disassembler at revision `cb7bae55bcb2cf734ca77547602bfbe239d033e8` with an adapter for bounded input and target-process addresses. It keeps the existing planner and suspended-process installer boundary. The MinHook license still covers the adapted block and chaining policy. The Detours source and adapter changes are documented in `third_party/detours/README.md`.
+The x64 backend now adapts the offline disassembler and `DetourAttachEx` trampoline layout from Detours revision `cb7bae55bcb2cf734ca77547602bfbe239d033e8`. The planner uses bounded input and target-process addresses, and the existing suspended-process installer applies the result. The Detours source and adapter changes are documented in `third_party/detours/README.md`.

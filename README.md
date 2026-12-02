@@ -34,7 +34,7 @@ The shim contains its agent DLL. Use `-h` for options and `--version` for the ve
 | Native process chains | Relays compatibility through native AMD64 and WoW64 processes by default. A native process installs only the process-creation hook, which lets a later MSYS descendant receive the full set of applicable hooks. |
 | Interactive terminals | Starts an inner ConPTY when needed for low-integrity screen reads and console input writes. It bridges the console streams and passes redirected streams through to the target. The outer terminal keeps its session. |
 
-The hooks are at `ntdll` entry points and use MinHook's HDE64 and adapted instruction relocation code. The sandbox's file and resource policy stays in force, and the shim leaves the MSYS installation on disk as supplied. See the [design](docs/design.md) for hook scope and fallback rules.
+The hooks are at `ntdll` entry points and use Detours-based instruction relocation and trampolines. The sandbox's file and resource policy stays in force, and the shim leaves the MSYS installation on disk as supplied. See the [design](docs/design.md) for hook scope and fallback rules.
 
 ## Compatibility and limits
 

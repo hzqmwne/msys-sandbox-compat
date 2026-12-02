@@ -675,8 +675,11 @@ void CDetourDis::RelocateOffset(PBYTE dst, PBYTE src, UINT oldLength, UINT newLe
         return;
     }
     const auto target = sourceEnd + static_cast<uintptr_t>(displacement);
-    if (m_remote->relative_branch)
+    if (m_remote->relative_branch) {
         m_remote->branch_target = target;
+        m_remote->branch_offset = static_cast<unsigned char>(dst - m_remote->bytes + offset);
+        m_remote->branch_width = static_cast<unsigned char>(width);
+    }
 
     const bool negative = target < destinationEnd;
     const auto distance = negative ? destinationEnd - target : target - destinationEnd;

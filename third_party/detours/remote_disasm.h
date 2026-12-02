@@ -15,6 +15,8 @@ struct DetourX64Instruction {
     uintptr_t branch_target;
     Flow flow;
     unsigned char condition;
+    unsigned char branch_offset;
+    unsigned char branch_width;
     bool relative_branch;
     bool operand_override;
     bool out_of_range;

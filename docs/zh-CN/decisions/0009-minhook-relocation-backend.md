@@ -26,4 +26,4 @@ agent 继续无 CRT 初始化、普通/延迟导入、TLS、全局构造、DllMa
 
 ## Detours 替换
 
-x64 后端改用 Detours `cb7bae55bcb2cf734ca77547602bfbe239d033e8` 的离线解码器，适配有界输入和目标进程地址。搬迁计划和挂起进程的安装器沿用原有接口。指令块和跳转串接策略仍有 MinHook 衍生代码，因此随包保留原许可证。Detours 源码和适配记录见 `third_party/detours/README.md`。
+x64 后端基于 Detours `cb7bae55bcb2cf734ca77547602bfbe239d033e8` 的离线解码器和 `DetourAttachEx` 跳板布局。规划器使用有界输入和目标进程地址，现有安装器负责将结果写入挂起的进程。Detours 源码和适配记录见 `third_party/detours/README.md`。
