@@ -1,5 +1,6 @@
 #include "host.h"
 #include "agent_image.h"
+#include "target_image.h"
 #include "msys_sandbox_compat/agent.h"
 #include "msys_sandbox_compat/pe_view.h"
 #include <psapi.h>
@@ -161,6 +162,7 @@ AgentState *inherited_agent() {
 
 void inject_root(HANDLE process, uint32_t installed, const AgentState &host_state,
                  const std::filesystem::path &agent) {
+    const TargetNtdll target(process);
     auto payload = std::make_unique<AgentState>(host_state);
     auto &state = *payload;
     const auto possible = state.enabled(Module::propagation)
@@ -182,7 +184,9 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
 #endif
     auto &mapped = image.mapped;
     auto &api = state.api;
-    auto native = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"ntdll.dll"));
+    if (PeView(mapped.data(), mapped.size()).abi() != target.abi())
+        throw std::runtime_error("agent DLL ABI does not match the target");
+    const auto native = target.base();
     PVOID remote = nullptr;
     // A nearby image permits rel32 jumps without touching adjacent syscalls.
     for (uintptr_t distance = 0x1000000; distance < 0x70000000; distance += 0x10000) {
@@ -207,8 +211,7 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
                                   state.self_base + image.thunks + index * hook_trampoline_bytes};
     });
     const NativeApi &originals = host_state.api;
-    const auto startup_entry = reinterpret_cast<uintptr_t>(
-        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrInitializeThunk"));
+    const auto startup_entry = target.entry("LdrInitializeThunk");
     check(startup_entry != 0, "loader startup entry");
     const auto startup = static_cast<size_t>(HookId::startup);
     state.hooks[startup] = {startup_entry, state.self_base + image.entries[startup],

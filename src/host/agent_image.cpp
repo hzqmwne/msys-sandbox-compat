@@ -27,7 +27,8 @@ AgentImage load_agent_image(const std::filesystem::path &path, uint32_t required
 AgentImage load_agent_image(const BYTE *raw, size_t raw_size, uint32_t required_hooks) {
     const PeView file(raw, raw_size);
     const auto pe = file.headers();
-    require(pe && (pe->FileHeader.Characteristics & IMAGE_FILE_DLL) &&
+    require(pe && pe->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+                (pe->FileHeader.Characteristics & IMAGE_FILE_DLL) &&
                 pe->OptionalHeader.NumberOfRvaAndSizes >= IMAGE_NUMBEROF_DIRECTORY_ENTRIES,
             "agent must be an AMD64 PE DLL");
     const auto &header = pe->OptionalHeader;

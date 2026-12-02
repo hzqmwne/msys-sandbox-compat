@@ -77,7 +77,7 @@ add_custom_target(check-agent-image DEPENDS "${agent_validation_stamp}")
 
 function(add_compat_host target)
   add_executable(${target} ${compat_core} src/host/main.cpp src/host/platform.cpp
-    src/host/security.cpp src/host/bootstrap.cpp src/host/agent_image.cpp)
+    src/host/security.cpp src/host/bootstrap.cpp src/host/agent_image.cpp src/host/target_image.cpp)
   add_compat_hook_backend(${target})
   target_include_directories(${target} PRIVATE include)
   target_compile_options(${target} PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/EHsc>)

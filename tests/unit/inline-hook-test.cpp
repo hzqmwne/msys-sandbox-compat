@@ -1,4 +1,5 @@
 #include "msys_sandbox_compat/agent.h"
+#include "msys_sandbox_compat/pe_view.h"
 #include <cstdio>
 #include <cstring>
 #include <memory>
@@ -119,6 +120,58 @@ void preferred_exe_conflict() {
           "preferred-exe-conflict-keeps-original-startup");
 }
 
+void hybrid_entry_cases() {
+    constexpr uintptr_t mapped = 0x180000000;
+    alignas(IMAGE_NT_HEADERS64) BYTE bytes[0x1000]{};
+    auto dos = reinterpret_cast<IMAGE_DOS_HEADER *>(bytes);
+    dos->e_magic = IMAGE_DOS_SIGNATURE;
+    dos->e_lfanew = 0x80;
+    auto pe = reinterpret_cast<IMAGE_NT_HEADERS64 *>(bytes + dos->e_lfanew);
+    pe->Signature = IMAGE_NT_SIGNATURE;
+    pe->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+    pe->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
+    pe->OptionalHeader.NumberOfRvaAndSizes = IMAGE_NUMBEROF_DIRECTORY_ENTRIES;
+    pe->OptionalHeader.ImageBase = mapped;
+    pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT] = {0x200, 0x80};
+    auto exports = reinterpret_cast<IMAGE_EXPORT_DIRECTORY *>(bytes + 0x200);
+    exports->NumberOfNames = exports->NumberOfFunctions = 1;
+    exports->AddressOfNames = 0x240;
+    exports->AddressOfNameOrdinals = 0x248;
+    exports->AddressOfFunctions = 0x250;
+    *reinterpret_cast<DWORD *>(bytes + 0x240) = 0x260;
+    *reinterpret_cast<DWORD *>(bytes + 0x250) = 0x500;
+    memcpy(bytes + 0x260, "Entry", sizeof("Entry"));
+
+    PeView view(bytes, sizeof(bytes));
+    check(view.abi() == ImageAbi::x64 && view.entry_rva("Entry", mapped, ImageAbi::x64) == 0x500,
+          "plain-x64-entry");
+
+    pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG] =
+        {0x280, sizeof(IMAGE_LOAD_CONFIG_DIRECTORY64)};
+    auto config = reinterpret_cast<IMAGE_LOAD_CONFIG_DIRECTORY64 *>(bytes + 0x280);
+    config->Size = sizeof(*config);
+    config->CHPEMetadataPointer = mapped + 0x600;
+    DWORD metadata[14]{};
+    metadata[0] = 2;
+    metadata[1] = 0x640;
+    metadata[2] = 2;
+    metadata[4] = 0x660;
+    metadata[13] = 1;
+    memcpy(bytes + 0x600, metadata, sizeof(metadata));
+    constexpr DWORD ranges[]{0x502, 0x20, 0x701, 0x20};
+    memcpy(bytes + 0x640, ranges, sizeof(ranges));
+    constexpr DWORD redirect[]{0x500, 0x700};
+    memcpy(bytes + 0x660, redirect, sizeof(redirect));
+    check(view.abi() == ImageAbi::arm64ec &&
+              view.entry_rva("Entry", mapped, ImageAbi::x64) == 0x500 &&
+              view.entry_rva("Entry", mapped, ImageAbi::arm64ec) == 0x700 &&
+              view.entry_rva("Entry", mapped, ImageAbi::arm64) == 0,
+          "hybrid-entry-uses-validated-native-redirection");
+    *reinterpret_cast<DWORD *>(bytes + 0x664) = 0x800;
+    check(view.entry_rva("Entry", mapped, ImageAbi::arm64ec) == 0,
+          "hybrid-redirection-requires-code-range");
+}
+
 void arm64_planner_cases() {
     constexpr uintptr_t target = 0x100000000;
     uint32_t source = 0xd503237f; // PACIBSP.
@@ -144,6 +197,7 @@ void arm64_planner_cases() {
 }
 
 void planner_cases() {
+    hybrid_entry_cases();
     arm64_planner_cases();
     BYTE source[hook_source_bytes]{};
     memset(source, 0x90, sizeof(source));
