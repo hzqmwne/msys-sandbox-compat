@@ -20,12 +20,11 @@ $denied = Join-Path $state 'denied.txt'
 [IO.File]::WriteAllText($denied, 'denied')
 $policy = Join-Path $state 'policy.json'
 Write-TestJson $policy @{filesystem=@{
-    readonlyPaths=@($env:SystemRoot, $package, (Split-Path $probe -Parent) | Select-Object -Unique)
+    readonlyPaths=@($env:SystemRoot, $package, (Split-Path $probe -Parent))
     readwritePaths=@($state)
     deniedPaths=@($denied)
 }}
 $failures = [Collections.Generic.List[string]]::new()
-$available = [Collections.Generic.List[string]]::new()
 $rows = @('| Native PSEC contract | Result |', '| --- | --- |')
 foreach ($contract in $Version) {
     $argsForProbe = @("--policy=$policy","--psec-version=$contract",'--log-level=info',
@@ -35,9 +34,8 @@ foreach ($contract in $Version) {
     if ($result.ExitCode -eq 37 -and $result.Output -match 'allowed-read-error=0 denied-read-error=5' -and
         $result.Error -match ('\[PSEC\] native contract=' + [regex]::Escape($contract) + '\b')) {
         $status = 'pass'
-        $available.Add($contract)
     } elseif ($result.ExitCode -eq 1 -and $result.Error -match
-              'load processmodel\.dll failed \(126\)|native PSEC exports required|requested PSEC contract is unavailable|PSEC fs_deny unavailable') {
+              'load processmodel\.dll: Win32 126\b|native PSEC exports required|requested PSEC contract is unavailable|PSEC fs_deny unavailable') {
         $status = 'capability unavailable'
         $failures.Add("$contract ($status)")
     } else {
@@ -55,7 +53,7 @@ if ($failures.Count) { throw "Native PSEC controls did not pass: $($failures -jo
 $shim = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
 $ordinary = @(@{Name='ordinary-raw'; Program=$probe; Prefix=@()},
     @{Name='ordinary-relay'; Program=$shim; Prefix=@('--terminal=inherit','--',$probe)})
-$psecPrefix = @("--policy=$policy","--psec-version=$($available[0])",'--log-level=info','--')
+$psecPrefix = @("--policy=$policy","--psec-version=$($Version[0])",'--log-level=info','--')
 $isolated = @(@{Name='psec-raw'; Program=$Launcher; Prefix=($psecPrefix + $probe)},
     @{Name='psec-relay'; Program=$Launcher; Prefix=($psecPrefix + @($shim,'--terminal=inherit','--',$probe))})
 foreach ($test in ($ordinary + $isolated)) {

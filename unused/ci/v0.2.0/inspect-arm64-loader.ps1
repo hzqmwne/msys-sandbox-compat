@@ -2,7 +2,8 @@
 param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$FixtureDirectory,
       [Parameter(Mandatory)][string]$WorkDirectory,
-      [Parameter(Mandatory)][string]$EvidenceDirectory)
+      [Parameter(Mandatory)][string]$EvidenceDirectory,
+      [string]$Msys2Root)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../../tests/common.ps1')
 
@@ -39,7 +40,8 @@ if (Test-Path -LiteralPath $debugger -PathType Leaf) {
     [IO.File]::WriteAllLines($commands,@('.echo ARM64EC_INITIAL_BREAK','kv 12','.effmach arm64',
         '.echo ARM64_INITIAL_BREAK','kv 12','.reload /f ntdll.dll','lm m ntdll',
         'x ntdll!*LdrInitializeThunk*','x ntdll!*LdrpInitialize*',
-        'x ntdll!*arm64x*dispatch*','x ntdll!*arm64x*check*','q'))
+        'x ntdll!*arm64x*dispatch*','x ntdll!*arm64x*check*',
+        'x ntdll!*NtCreateDirectoryObject*','x ntdll!*NtOpenDirectoryObject*','q'))
     $arguments = @('-G','-y',"srv*$symbols*https://msdl.microsoft.com/download/symbols",'-cf',$commands,
         $probe,'--startup-entries')
     $result = Invoke-TestProcess (New-TestProcessInfo $debugger $arguments $state) 90000
@@ -75,6 +77,7 @@ if (($nativeEntry -eq $classicEntry) -or ($nativeEntry -eq $exportEntry) -or ($c
 }
 Write-Output ('ntdll RVAs ARM64EC={0:x} classic={1:x} export={2:x} initialize={3:x}' -f
     $nativeEntry,$classicEntry,$exportEntry,$initializeProcess)
+$dispatchSlots = @{}
 $dispatchReads = @(
     'lm m xtajit64*'
     foreach ($name in '_os_arm64x_dispatch_init','LdrpGuardArm64xDispatchIcallNoESFptr',
@@ -84,6 +87,7 @@ $dispatchReads = @(
             [regex]::Escape($name) + '(?=[ \t\r\n]|$)'))
         if ($address.Success) {
             $rva = [Convert]::ToUInt64($address.Groups[1].Value.Replace('`',''),16) - $moduleBase
+            $dispatchSlots[$name] = 'ntdll+0x{0:x}' -f $rva
             ".echo DISPATCH_SLOT $name"
             if ($name -eq '_os_arm64x_dispatch_init') {
                 'dd ntdll+0x{0:x} L1' -f $rva
@@ -107,6 +111,44 @@ $entryCommands = Join-Path $state 'trace-entry.cdb'
 $convertedCommands = Join-Path $state 'trace-after-context-conversion.cdb'
 $initializeCommands = Join-Path $state 'trace-initialize.cdb'
 $initialBreakCommands = Join-Path $state 'trace-initial-break.cdb'
+$timingSetup = @()
+if ($Msys2Root) {
+    $runtime = Get-TestRuntime $Msys2Root
+    $dispatchCall = $dispatchSlots['_os_arm64x_dispatch_call_no_redirect']
+    $dispatchReturn = $dispatchSlots['_os_arm64x_dispatch_ret']
+    if (!$dispatchCall -or !$dispatchReturn) { throw 'Missing emulator call or return dispatch symbol' }
+    $callCommands = (Join-Path $state 'trace-dispatch-call.cdb').Replace('\','/')
+    $callWriteCommands = (Join-Path $state 'trace-dispatch-call-write.cdb').Replace('\','/')
+    $returnWriteCommands = (Join-Path $state 'trace-dispatch-return-write.cdb').Replace('\','/')
+    $ipcCommands = (Join-Path $state 'trace-runtime-ipc.cdb').Replace('\','/')
+    $imageCommands = (Join-Path $state 'trace-runtime-image.cdb').Replace('\','/')
+    [IO.File]::WriteAllLines($callCommands,@('.echo LOADER_TIMING_FIRST_EMULATOR_CALL','r x9','ln @x9','kv 12','g'))
+    [IO.File]::WriteAllLines($callWriteCommands,@(
+        ('.if (poi({0}) != 0) {{ .echo LOADER_TIMING_CALL_SLOT_SET; dps {0} L1; kv 12; bp6 /1 poi({0}) "$$<{1}" }}' -f
+            $dispatchCall,$callCommands),
+        'g'
+    ))
+    [IO.File]::WriteAllLines($returnWriteCommands,@(
+        ('.if (poi({0}) != 0) {{ .echo LOADER_TIMING_RETURN_SLOT_SET; dps {0} L1; kv 12 }}' -f $dispatchReturn),
+        'g'
+    ))
+    [IO.File]::WriteAllLines($ipcCommands,@('.echo LOADER_TIMING_RUNTIME_DIRECTORY_IPC','r pc','kv 16','g'))
+    [IO.File]::WriteAllLines($imageCommands,@(
+        '.echo LOADER_TIMING_RUNTIME_DLL_MAPPED'
+        '.lastevent'
+        'kv 12'
+        ('dps {0} L1' -f $dispatchCall)
+        ('dps {0} L1' -f $dispatchReturn)
+        ('bp7 /1 ntdll+0x{0:x} "$$<{1}"' -f (Get-LoaderRva '#NtCreateDirectoryObject'),$ipcCommands)
+        ('bp8 /1 ntdll+0x{0:x} "$$<{1}"' -f (Get-LoaderRva '#NtOpenDirectoryObject'),$ipcCommands)
+        'g'
+    ))
+    $timingSetup = @(
+        ('.if (@$t9 == 5) {{ ba4 w 8 /1 {0} "$$<{1}" }}' -f $dispatchCall,$callWriteCommands)
+        ('.if (@$t9 == 5) {{ ba5 w 8 /1 {0} "$$<{1}" }}' -f $dispatchReturn,$returnWriteCommands)
+        ('.if (@$t9 == 5) {{ sxe -c "$$<{0}" ld:msys-2.0.dll }}' -f $imageCommands)
+    )
+}
 $pebFields = 'dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap'
 $startupRegisters = @('r x0','r x1','r x2','r x3','r lr')
 $ecContextReads = @('dd @x0+0x30 L1','dq @x0+0x80 L1','dq @x0+0xf8 L1')
@@ -193,6 +235,7 @@ $startLines = @(
     ('bp3 /1 ntdll+0x{0:x} "$$<{1}"' -f $afterConversion,$convertedCommands.Replace('\','/'))
     ('sxe -c "$$<{0}" ibp' -f $initialBreakCommands.Replace('\','/'))
     'sxe -c ".echo LOADER_TRACE_FIXTURE_DLL_MAPPED; .lastevent; g" ld:msys-2.0.dll'
+    $timingSetup
     'bl'
     'g'
 ))
@@ -205,6 +248,10 @@ $scenarios = @(
     @{ Name = 'relocation-baseline'; Marker = 0; Relocation = $true; Command = @($remap,'baseline') }
     @{ Name = 'relocation-remapped'; Marker = 4; Relocation = $true; Command = @($remap,'mapped') }
 )
+if ($Msys2Root) {
+    $scenarios += @{ Name = 'msys2-timing'; Marker = 5; Timing = $true;
+        Command = @($env:ComSpec,'/d','/c',$runtime.Bash,'--noprofile','--norc','-c','exit 37') }
+}
 $missing = @()
 foreach ($scenario in $scenarios) {
     [IO.File]::WriteAllLines($startCommands,([string[]](@('r @$t9 = ' + $scenario.Marker) + $startLines)))
@@ -219,6 +266,17 @@ foreach ($scenario in $scenarios) {
         $result.Output -notmatch '(?m)^LOADER_TRACE_AFTER_CONTEXT_CONVERSION\s*$' -or
         $result.Output -notmatch '(?m)^LOADER_TRACE_INITIALIZE_PROCESS\s*$') {
         $missing += $scenario.Name
+    } elseif ($scenario.Timing) {
+        $milestones = @('CALL_SLOT_SET','RETURN_SLOT_SET','FIRST_EMULATOR_CALL','RUNTIME_DLL_MAPPED','RUNTIME_DIRECTORY_IPC')
+        $observed = foreach ($match in [regex]::Matches($result.Output,'(?m)^LOADER_TIMING_([A-Z_]+)\r?$')) {
+            $match.Groups[1].Value
+        }
+        $absent = @($milestones | Where-Object { $_ -notin $observed })
+        if ($result.ExitCode -ne 37 -or $absent.Count) {
+            $missing += $scenario.Name
+            Write-Output "Timing milestones missing: $($absent -join ', ')"
+        }
+        Write-Output "MSYS2 startup order: $($observed -join ' -> ')"
     } elseif ($scenario.Relocation) {
         $image = [regex]::Match($result.Output, '(?m)^IMPORT-NAME-MATCH marker=7 hooks=[a-f0-9]+ base=([a-f0-9]+) pc-base=([a-f0-9]+)\s*$')
         if (!$image.Success -or $result.ExitCode -ne 0 -or

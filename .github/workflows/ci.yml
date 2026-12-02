@@ -106,12 +106,22 @@ jobs:
           New-Item -ItemType Directory -Force C:/arm64-loader/evidence | Out-Null
           Set-Content -LiteralPath C:/arm64-loader/evidence/x64-zip-sha256.txt -Value $sha256 -Encoding ascii
           Expand-Archive -LiteralPath $archive -DestinationPath C:/arm64-loader/package
+      - name: Prepare the x64 MSYS2 runtime for loader timing
+        id: timing_msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MSYS
+          location: C:/arm64-loader/msys
+          platform-check-severity: warn
+          update: true
       - name: Inspect the actual ARM64EC loader path and x64 image relocation
         shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.timing_msys2.outputs.msys2-location }}
         run: |
           $root = 'C:/arm64-loader'
           ./unused/ci/v0.2.0/inspect-arm64-loader.ps1 -PackageDirectory "$root/package" -FixtureDirectory "$root/build/tests/bin" `
-            -WorkDirectory "$root/work" -EvidenceDirectory "$root/evidence"
+            -WorkDirectory "$root/work" -EvidenceDirectory "$root/evidence" -Msys2Root $env:MSYS2_ROOT
       - name: Build native ARM64 psec-run
         if: ${{ !cancelled() }}
         id: arm64_psec
