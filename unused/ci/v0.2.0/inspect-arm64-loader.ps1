@@ -126,10 +126,14 @@ if ($Msys2Root) {
     [IO.File]::WriteAllLines($callWriteCommands,@(
         ('.if (poi({0}) != 0) {{ .echo LOADER_TIMING_CALL_SLOT_SET; dps {0} L1; kv 12; bp6 /1 poi({0}) "$$<{1}" }}' -f
             $dispatchCall,$callCommands),
+        # This runner can register one write watchpoint per thread. The call
+        # watchpoint is already consumed before installing a return watchpoint.
+        ('.if (poi({0}) != 0) {{ .echo LOADER_TIMING_RETURN_SLOT_READY; dps {0} L1 }} .else {{ ba5 w 8 /1 {0} "$$<{1}" }}' -f
+            $dispatchReturn,$returnWriteCommands),
         'g'
     ))
     [IO.File]::WriteAllLines($returnWriteCommands,@(
-        ('.if (poi({0}) != 0) {{ .echo LOADER_TIMING_RETURN_SLOT_SET; dps {0} L1; kv 12 }}' -f $dispatchReturn),
+        ('.if (poi({0}) != 0) {{ .echo LOADER_TIMING_RETURN_SLOT_READY; dps {0} L1; kv 12 }}' -f $dispatchReturn),
         'g'
     ))
     [IO.File]::WriteAllLines($ipcCommands,@('.echo LOADER_TIMING_RUNTIME_DIRECTORY_IPC','r pc','kv 16','g'))
@@ -145,7 +149,6 @@ if ($Msys2Root) {
     ))
     $timingSetup = @(
         ('.if (@$t9 == 5) {{ ba4 w 8 /1 {0} "$$<{1}" }}' -f $dispatchCall,$callWriteCommands)
-        ('.if (@$t9 == 5) {{ ba5 w 8 /1 {0} "$$<{1}" }}' -f $dispatchReturn,$returnWriteCommands)
         ('.if (@$t9 == 5) {{ sxe -c "$$<{0}" ld:msys-2.0.dll }}' -f $imageCommands)
     )
 }
@@ -267,7 +270,7 @@ foreach ($scenario in $scenarios) {
         $result.Output -notmatch '(?m)^LOADER_TRACE_INITIALIZE_PROCESS\s*$') {
         $missing += $scenario.Name
     } elseif ($scenario.Timing) {
-        $milestones = @('CALL_SLOT_SET','RETURN_SLOT_SET','FIRST_EMULATOR_CALL','RUNTIME_DLL_MAPPED','RUNTIME_DIRECTORY_IPC')
+        $milestones = @('CALL_SLOT_SET','RETURN_SLOT_READY','FIRST_EMULATOR_CALL','RUNTIME_DLL_MAPPED','RUNTIME_DIRECTORY_IPC')
         $observed = foreach ($match in [regex]::Matches($result.Output,'(?m)^LOADER_TIMING_([A-Z_]+)\r?$')) {
             $match.Groups[1].Value
         }
