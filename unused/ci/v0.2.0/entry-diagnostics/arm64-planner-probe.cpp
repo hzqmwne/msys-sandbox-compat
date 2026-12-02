@@ -62,7 +62,12 @@ int main() {
     parameter.Type = MemExtendedParameterAttributeFlags;
     parameter.ULong64 = MEM_EXTENDED_PARAMETER_EC_CODE;
     auto code = static_cast<BYTE *>(VirtualAlloc2(GetCurrentProcess(), nullptr, extent,
-        MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE, &parameter, 1));
+        MEM_RESERVE, PAGE_EXECUTE_READ | PAGE_TARGETS_INVALID, &parameter, 1));
+    if (code && !VirtualAlloc(code, extent, MEM_COMMIT, PAGE_READWRITE)) {
+        std::fprintf(stderr, "Commit failed: %lu\n", GetLastError());
+        VirtualFree(code, 0, MEM_RELEASE);
+        return 2;
+    }
 #elif defined(_M_ARM64)
     constexpr char abi[] = "arm64";
     auto code = static_cast<BYTE *>(VirtualAlloc(nullptr, extent, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE));
