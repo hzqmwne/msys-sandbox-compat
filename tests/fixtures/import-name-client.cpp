@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <intrin.h>
 
 extern "C" __declspec(dllimport) int import_name_marker();
 
@@ -43,6 +44,11 @@ static bool check_pty_event_dacl() {
     return matched && unrelated;
 }
 
+__declspec(noinline) static void *execution_image_base() {
+    MEMORY_BASIC_INFORMATION info{};
+    return VirtualQuery(_ReturnAddress(), &info, sizeof(info)) ? info.AllocationBase : nullptr;
+}
+
 int main(int argc, char **argv) {
     const char *entries[] = {
         "NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
@@ -59,8 +65,8 @@ int main(int argc, char **argv) {
     }
     const auto expected = argc >= 2 ? strtoul(argv[1], nullptr, 16) : 0x3ff;
     const int marker = import_name_marker();
-    printf("IMPORT-NAME-MATCH marker=%d hooks=%03x base=%p\n", marker, installed,
-           static_cast<void *>(GetModuleHandleW(nullptr)));
+    printf("IMPORT-NAME-MATCH marker=%d hooks=%03x base=%p pc-base=%p\n", marker, installed,
+           static_cast<void *>(GetModuleHandleW(nullptr)), execution_image_base());
     const bool check_events = argc == 3 && std::strcmp(argv[2], "--event-dacl") == 0;
     return marker == 7 && installed == expected && (!check_events || check_pty_event_dacl()) ? 0 : 1;
 }

@@ -83,9 +83,9 @@ Invoke-Case 'root-preparation-without-agent' ($preparationOnly + @($client,'000'
     @('image mapping requested base',$exeAttempt) -CompatPath $standalone
 Invoke-Case 'fixed-root-exe-placement-only' ($preparationOnly +
     @('--disable-module','heap-window',$fixedClient,'000')) `
-    @('hooks=000 base=0*170000000','preferred EXE mapped 0*170000000') @('heap preflight')
+    @('hooks=000 base=0*170000000 pc-base=0*170000000\b','preferred EXE mapped 0*170000000') @('heap preflight')
 Invoke-Case 'fixed-root-exe-placement-off' ($allOff + @($fixedClient,'000')) `
-    @('hooks=000 base=(?!0*170000000\b)[0-9a-f]+') @($exeAttempt)
+    @('hooks=000 base=((?!0*170000000\b)[0-9a-f]+) pc-base=\1\b') @($exeAttempt)
 $canary = Join-Path $PSScriptRoot 'fixtures\denied.txt'
 $allowed = Join-Path $PSScriptRoot 'fixtures\allowed.txt'
 $probe = Join-Path $fixtures 'native-probe.exe'

@@ -89,6 +89,8 @@ jobs:
           persist-credentials: false
       - name: Build both x64 startup variants
         shell: pwsh
+        env:
+          LOADER_ENTRY: ${{ contains(github.event.head_commit.message, '[psec-loader-process]') && 'LdrpInitializeProcess' || 'LdrpInitialize' }}
         run: |
           .\build.ps1 -Configuration Release -Tests -Tools
           . .\tools\msvc-env.ps1
@@ -97,9 +99,9 @@ jobs:
           New-Item -ItemType Directory -Force build/loader-baseline-build/tests | Out-Null
           Copy-Item -LiteralPath build/bin -Destination build/loader-baseline-build -Recurse
           Copy-Item -LiteralPath build/tests/bin -Destination build/loader-baseline-build/tests -Recurse
-          $rva = .\tests\ci\experiment-x64-loader.ps1 -BuildDirectory build -EvidenceDirectory build/loader-full-evidence/symbols -ResolveOnly
+          $rva = .\tests\ci\experiment-x64-loader.ps1 -BuildDirectory build -EvidenceDirectory build/loader-full-evidence/symbols -EntryPoint $env:LOADER_ENTRY -ResolveOnly
           if ($rva -notmatch '^[a-f0-9]+$') { throw 'Invalid loader RVA' }
-          "Direct x64 loader RVA=$rva"
+          "x64 loader entry=$env:LOADER_ENTRY RVA=$rva"
           & $cmake -S . -B build "-DMSYS_SANDBOX_COMPAT_TEST_LOADER_DEFAULT_RVA=$rva"
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           & $cmake --build build --target msys-sandbox-compat msys-sandbox-compat-shim
