@@ -3,6 +3,10 @@
 #include "msys_sandbox_compat/agent.h"
 #include "msys_sandbox_compat/pe_view.h"
 #include <psapi.h>
+#ifdef MSYS_SANDBOX_COMPAT_TEST_LOADER
+#include <cwchar>
+#include <vector>
+#endif
 
 namespace msys_sandbox_compat {
 namespace {
@@ -73,6 +77,30 @@ BOOL create_root(PCWSTR executable, PWSTR command, STARTUPINFOEXW &startup, bool
     // Keep Win32 in charge of console attachment, handle inheritance and the
     // other creation attributes. The inherited relay already handles this call.
     const auto create = [&] {
+#ifdef MSYS_SANDBOX_COMPAT_TEST_LOADER
+        if (!conpty && GetEnvironmentVariableW(L"MSYS_SANDBOX_COMPAT_TEST_FORCE_RELOCATE", nullptr, 0)) {
+            SIZE_T bytes = 0;
+            InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);
+            std::vector<BYTE> storage(bytes);
+            auto attributes = reinterpret_cast<LPPROC_THREAD_ATTRIBUTE_LIST>(storage.data());
+            if (!InitializeProcThreadAttributeList(attributes, 1, 0, &bytes))
+                return FALSE;
+            DWORD64 policy = PROCESS_CREATION_MITIGATION_POLICY_FORCE_RELOCATE_IMAGES_ALWAYS_ON;
+            auto extended = startup;
+            extended.StartupInfo.cb = sizeof(extended);
+            extended.lpAttributeList = attributes;
+            BOOL ok = UpdateProcThreadAttribute(attributes, 0, PROC_THREAD_ATTRIBUTE_MITIGATION_POLICY,
+                                                 &policy, sizeof(policy), nullptr, nullptr);
+            if (ok)
+                ok = CreateProcessW(executable, command, nullptr, nullptr, inherit_handles,
+                                    CREATE_SUSPENDED | EXTENDED_STARTUPINFO_PRESENT,
+                                    nullptr, nullptr, &extended.StartupInfo, &child);
+            const auto error = GetLastError();
+            DeleteProcThreadAttributeList(attributes);
+            SetLastError(error);
+            return ok;
+        }
+#endif
         return CreateProcessW(executable, command, nullptr, nullptr, inherit_handles,
                               CREATE_SUSPENDED | (conpty ? EXTENDED_STARTUPINFO_PRESENT : 0),
                               nullptr, nullptr, &startup.StartupInfo, &child);
@@ -207,8 +235,25 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
                                   state.self_base + image.thunks + index * hook_trampoline_bytes};
     });
     const NativeApi &originals = host_state.api;
-    const auto startup_entry = reinterpret_cast<uintptr_t>(
+    auto startup_entry = reinterpret_cast<uintptr_t>(
         GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrInitializeThunk"));
+#ifdef MSYS_SANDBOX_COMPAT_TEST_LOADER
+    wchar_t startup_rva[16]{};
+    const auto rva_chars = GetEnvironmentVariableW(L"MSYS_SANDBOX_COMPAT_TEST_LOADER_RVA",
+                                                   startup_rva, _countof(startup_rva));
+    if (rva_chars) {
+        check(rva_chars < _countof(startup_rva), "test loader entry value");
+        wchar_t *end = nullptr;
+        const auto rva = std::wcstoul(startup_rva, &end, 16);
+        MODULEINFO module{};
+        check(rva != 0 && !*end &&
+              K32GetModuleInformation(GetCurrentProcess(), reinterpret_cast<HMODULE>(native),
+                                      &module, sizeof(module)) && rva < module.SizeOfImage,
+              "test loader entry range");
+        startup_entry = native + rva;
+        host_log(LogLevel::info, "[launcher] experimental loader RVA=%lx\n", rva);
+    }
+#endif
     check(startup_entry != 0, "loader startup entry");
     const auto startup = static_cast<size_t>(HookId::startup);
     state.hooks[startup] = {startup_entry, state.self_base + image.entries[startup],

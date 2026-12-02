@@ -6,7 +6,21 @@
 #include <string>
 #include <filesystem>
 
+extern "C" __declspec(dllexport) void WINAPI LoaderExperimentEntry() {
+    constexpr char message[] = "LOADER-EXPERIMENT-AMD64-ENTRY\n";
+    DWORD written = 0;
+    const BOOL ok = WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), message, sizeof(message) - 1,
+                              &written, nullptr);
+    ExitProcess(ok && written == sizeof(message) - 1 ? 37 : 38);
+}
+
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--loader-marker-rva") {
+        const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        printf("%llx\n", static_cast<unsigned long long>(
+            reinterpret_cast<uintptr_t>(&LoaderExperimentEntry) - base));
+        return 0;
+    }
     if (argc == 2 && std::wstring_view(argv[1]) == L"--startup-entries") {
         const auto ntdll = GetModuleHandleW(L"ntdll.dll");
         USHORT process_machine = 0, native_machine = 0;

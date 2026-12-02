@@ -77,6 +77,29 @@ jobs:
         ${{ inputs.suite == 'versions' ||
           (github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[versions]')) }}
 
+  x64-loader:
+    if: github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[psec-loader]')
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the test-only loader launcher
+        run: |
+          .\build.ps1 -Configuration Release -Tests
+          . .\tools\msvc-env.ps1
+          & $cmake --build build --target msys-sandbox-compat-loader-experiment
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Compare the x64 loader entry points
+        run: .\tests\ci\experiment-x64-loader.ps1 -BuildDirectory build -EvidenceDirectory build/x64-loader-evidence
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: x64-loader-evidence
+          path: build/x64-loader-evidence/
+          if-no-files-found: ignore
+
   arm64-loader:
     if: github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[psec-loader]')
     needs: build

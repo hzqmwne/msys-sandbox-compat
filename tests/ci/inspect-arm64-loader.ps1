@@ -104,6 +104,14 @@ $initialBreakCommands = Join-Path $state 'trace-initial-break.cdb'
 $pebFields = 'dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap'
 $startupRegisters = @('r x0','r x1','r x2','r x3','r lr')
 $ecContextReads = @('dd @x0+0x30 L1','dq @x0+0x80 L1','dq @x0+0xf8 L1')
+$markerRva = (& $probe --loader-marker-rva).Trim()
+if ($LASTEXITCODE -ne 0 -or $markerRva -notmatch '^[a-f0-9]+$') { throw 'Invalid fixture marker RVA' }
+$markerAddress = 'poi(@$peb+0x10)+0x' + $markerRva
+function Get-MarkerCommand([int]$Case, [string]$Field) {
+    '.if (@$t9 == ' + $Case + ') { .if (poi(' + $Field +
+        ') == @$exentry) { eq ' + $Field + ' (' + $markerAddress +
+        '); .echo LOADER_CONTEXT_MARKER_SELECTED } }'
+}
 [IO.File]::WriteAllLines($entryCommands,([string[]](@(
     '.echo LOADER_TRACE_NATIVE_ENTRY'
     'r pc'
@@ -112,7 +120,7 @@ $ecContextReads = @('dd @x0+0x30 L1','dq @x0+0x80 L1','dq @x0+0xf8 L1')
     $pebFields
     '? @$exentry'
     'db ntdll+0x{0:x} L8' -f $exportEntry
-    'u @pc L24'
+    'uf @pc'
 ) + $startupRegisters + @(
     '.echo CONTEXT_AT_THUNK_ARM64_FLAGS_X0_PC'
     'dd @$t0 L1'
@@ -122,13 +130,15 @@ $ecContextReads = @('dd @x0+0x30 L1','dq @x0+0x80 L1','dq @x0+0xf8 L1')
     'dd @$t0+0x30 L1'
     'dq @$t0+0x80 L1'
     'dq @$t0+0xf8 L1'
+    (Get-MarkerCommand 1 '@$t0+0x8')
 ) + $dispatchReads + 'g')))
 [IO.File]::WriteAllLines($convertedCommands,([string[]](@(
     '.echo LOADER_TRACE_AFTER_CONTEXT_CONVERSION'
     'kv 8'
     $pebFields
+    'r @$t1 = @x0'
 ) + $startupRegisters + '.echo CONTEXT_AFTER_CONVERSION_AMD64_FLAGS_RCX_RIP' +
-    $ecContextReads + $dispatchReads + 'g')))
+    $ecContextReads + (Get-MarkerCommand 2 '@x0+0x80') + $dispatchReads + 'g')))
 [IO.File]::WriteAllLines($initializeCommands,([string[]](@(
     '.echo LOADER_TRACE_INITIALIZE_PROCESS'
     'kv 8'
@@ -141,14 +151,15 @@ $ecContextReads = @('dd @x0+0x30 L1','dq @x0+0x80 L1','dq @x0+0xf8 L1')
     '.echo LOADER_TRACE_STATIC_IMPORTS_MAPPED'
     'kv 8'
     $pebFields
+    (Get-MarkerCommand 3 '@$t1+0x80')
 ) + $dispatchReads + 'g')))
-[IO.File]::WriteAllLines($startCommands,@(
+$startLines = @(
     # CDB initially reports the only child as image<base>, before resolving its name.
     # .effmach must run on a separate line, so do not flatten the script.
     ('sxe -c "$$<{0}" cpr' -f $childCommands.Replace('\','/'))
     'sxd ibp'
     'g'
-))
+)
 [IO.File]::WriteAllLines($childCommands,@(
     '.echo LOADER_TRACE_CREATE'
     '.lastevent'
@@ -173,11 +184,15 @@ $ecContextReads = @('dd @x0+0x30 L1','dq @x0+0x80 L1','dq @x0+0xf8 L1')
     'g'
 ))
 $scenarios = @(
-    @{ Name = 'raw'; Command = @($env:ComSpec,'/d','/c',$probe,'--startup-entries') }
-    @{ Name = 'prepared'; Command = @($shim,'--terminal=inherit','--',$probe,'--startup-entries') }
+    @{ Name = 'raw'; Marker = 0; Command = @($env:ComSpec,'/d','/c',$probe,'--startup-entries') }
+    @{ Name = 'prepared'; Marker = 0; Command = @($shim,'--terminal=inherit','--',$probe,'--startup-entries') }
+    @{ Name = 'native-context'; Marker = 1; Command = @($env:ComSpec,'/d','/c',$probe,'--startup-entries') }
+    @{ Name = 'converted-context'; Marker = 2; Command = @($env:ComSpec,'/d','/c',$probe,'--startup-entries') }
+    @{ Name = 'after-imports-context'; Marker = 3; Command = @($env:ComSpec,'/d','/c',$probe,'--startup-entries') }
 )
 $missing = @()
 foreach ($scenario in $scenarios) {
+    [IO.File]::WriteAllLines($startCommands,([string[]](@('r @$t9 = ' + $scenario.Marker) + $startLines)))
     $arguments = @('-o','-G','-y',"srv*$symbols*https://msdl.microsoft.com/download/symbols",
         '-cf',$startCommands) + $scenario.Command
     $result = Invoke-TestProcess (New-TestProcessInfo $debugger $arguments $state) 90000
@@ -185,12 +200,19 @@ foreach ($scenario in $scenarios) {
     Write-Output ("Loader trace $($scenario.Name) exit=$($result.ExitCode)")
     Write-Output $result.Output
     Write-Output $result.Error
-    if ($result.ExitCode -ne 0 -or
-        $result.Output -notmatch '(?m)^LOADER_TRACE_NATIVE_ENTRY\s*$' -or
+    if ($result.Output -notmatch '(?m)^LOADER_TRACE_NATIVE_ENTRY\s*$' -or
         $result.Output -notmatch '(?m)^LOADER_TRACE_AFTER_CONTEXT_CONVERSION\s*$' -or
-        $result.Output -notmatch '(?m)^LOADER_TRACE_INITIALIZE_PROCESS\s*$' -or
-        $result.Output -notmatch '(?m)^NtCreateUserProcess=[a-f0-9]+\s*$') {
+        $result.Output -notmatch '(?m)^LOADER_TRACE_INITIALIZE_PROCESS\s*$') {
         $missing += $scenario.Name
+    } elseif (!$scenario.Marker -and ($result.ExitCode -ne 0 -or
+        $result.Output -notmatch '(?m)^NtCreateUserProcess=[a-f0-9]+\s*$')) {
+        $missing += $scenario.Name
+    } elseif ($scenario.Marker) {
+        if ($result.Output -notmatch '(?m)^LOADER_CONTEXT_MARKER_SELECTED\s*$') {
+            $missing += $scenario.Name
+        }
+        Write-Output ('Context result {0} entered-amd64-marker={1}' -f $scenario.Name,
+            ($result.Output -match '(?m)^LOADER-EXPERIMENT-AMD64-ENTRY\s*$'))
     }
 }
 if ($missing) { throw "Missing loader trace milestones: $($missing -join ', ')" }
