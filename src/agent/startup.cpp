@@ -6,6 +6,21 @@
 using namespace msys_sandbox_compat;
 
 namespace {
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+// The first ARM64EC loader entry receives the native context, before
+// the loader converts it into its AMD64-compatible form.
+using LoaderContext = ARM64_NT_CONTEXT;
+uintptr_t *saved_image_entry(LoaderContext &context) {
+    return (context.ContextFlags & CONTEXT_ARM64_INTEGER) == CONTEXT_ARM64_INTEGER
+               ? &context.X0 : nullptr;
+}
+#else
+using LoaderContext = CONTEXT;
+uintptr_t *saved_image_entry(LoaderContext &context) {
+    return (context.ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER ? &context.Rcx : nullptr;
+}
+#endif
+
 NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) {
     auto &api = state.api;
     const auto process = current_process();
@@ -42,7 +57,7 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
 }
 } // namespace
 
-extern "C" __declspec(dllexport) void NTAPI start_agent(PCONTEXT saved, void *arg2, void *arg3,
+extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, void *arg2, void *arg3,
                                                         void *arg4) {
     auto &state = g_agent_state;
     auto &api = state.api;
@@ -56,12 +71,9 @@ extern "C" __declspec(dllexport) void NTAPI start_agent(PCONTEXT saved, void *ar
     auto status = replace_entry(api, process, entry, state.local.loader_entry, patch_size);
     if (status >= 0)
         status = api.flush_code(process, entry, patch_size);
-    if (status >= 0) {
-        auto saved_entry = saved && (saved->ContextFlags & CONTEXT_INTEGER) == CONTEXT_INTEGER
-                               ? &saved->Rcx : nullptr;
-        status = saved ? initialize_child(state, reinterpret_cast<BYTE *>(__readgsqword(0x60)), saved_entry)
+    if (status >= 0)
+        status = saved ? initialize_child(state, current_peb(), saved_image_entry(*saved))
                        : status_invalid_image;
-    }
     if (status < 0) {
         api.terminate(process, status);
         __fastfail(FAST_FAIL_FATAL_APP_EXIT);

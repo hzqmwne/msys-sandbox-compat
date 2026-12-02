@@ -60,7 +60,9 @@ struct ImageReader {
             memcpy(&pe, headers + pe_offset, sizeof(pe));
         else if (!read(pe_offset, &pe, sizeof(pe)))
             return status_invalid_image;
-        if (pe.Signature != IMAGE_NT_SIGNATURE || pe.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        if (pe.Signature != IMAGE_NT_SIGNATURE ||
+            (pe.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 &&
+             pe.FileHeader.Machine != IMAGE_FILE_MACHINE_ARM64) ||
             pe.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
             return status_invalid_image;
         size = pe.OptionalHeader.SizeOfImage;
@@ -72,6 +74,10 @@ struct ImageReader {
                  pe.OptionalHeader.CheckSum,
                  (pe.OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) != 0,
                  RuntimeKind::native};
+        // The supported POSIX runtimes ship AMD64 images. A pure ARM64
+        // executable can relay to them without selecting their layout rules.
+        if (pe.FileHeader.Machine == IMAGE_FILE_MACHINE_ARM64)
+            return status_success;
         const auto &imports = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
         if (imports.VirtualAddress > size || imports.Size > size - imports.VirtualAddress)
             return status_invalid_image;

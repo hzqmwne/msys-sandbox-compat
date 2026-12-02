@@ -5,6 +5,15 @@
 
 namespace msys_sandbox_compat {
 namespace {
+USHORT native_host() {
+    static const auto machine = [] {
+        USHORT host = 0, guest = 0;
+        check(IsWow64Process2(GetCurrentProcess(), &guest, &host) != FALSE, "identify native host");
+        return host;
+    }();
+    return machine;
+}
+
 bool is_ntdll(HANDLE process, const void *address) {
     wchar_t path[MAX_PATH];
     const auto length = K32GetMappedFileNameW(process, const_cast<void *>(address), path, _countof(path));
@@ -70,8 +79,7 @@ std::vector<BYTE> snapshot_ntdll(HANDLE process, uintptr_t base) {
 
 TargetNtdll::TargetNtdll(HANDLE process)
     : local_(GetModuleHandleW(L"ntdll.dll")), base_(reinterpret_cast<uintptr_t>(local_)) {
-    USHORT host = 0, guest = 0;
-    check(IsWow64Process2(GetCurrentProcess(), &guest, &host) != FALSE, "identify native host");
+    const auto host = native_host();
     // Native x64 keeps the existing KnownDll fast path. On Arm, the same
     // address can identify different ABI views in the parent and child.
     if (host == IMAGE_FILE_MACHINE_AMD64)

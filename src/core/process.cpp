@@ -264,7 +264,7 @@ void agent_log(const AgentState &state, const char *event, ULONG_PTR number) {
     HANDLE error = state.trace_file;
     if (!error) {
         // Read stderr from this process so fork and redirection use the live value.
-        auto peb = reinterpret_cast<BYTE *>(__readgsqword(0x60));
+        auto peb = current_peb();
         auto parameters = *reinterpret_cast<BYTE **>(peb + 0x20);
         error = *reinterpret_cast<HANDLE *>(parameters + 0x30);
     }

@@ -141,13 +141,26 @@ BOOL create_root(PCWSTR executable, PWSTR command, STARTUPINFOEXW &startup, bool
 AgentState *inherited_agent() {
     // An explicit launcher inside an opted-in tree already has the relay.
     // Its CreateProcess call prepares the child; do not inject it a second time.
-    auto entry = reinterpret_cast<const BYTE *>(
-        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtCreateUserProcess"));
-    if (!entry || entry[0] != 0xe9)
+    const TargetNtdll local(current_process());
+    auto entry = reinterpret_cast<const BYTE *>(local.entry("NtCreateUserProcess"));
+    if (!entry)
         return nullptr;
-    LONG offset = 0;
-    memcpy(&offset, entry + 1, sizeof(offset));
-    auto handler = entry + 5 + offset;
+    const BYTE *handler = nullptr;
+    const auto instructions = local.abi() == ImageAbi::x64 ? HookInstructionSet::x64 : HookInstructionSet::arm64;
+    if (instructions == HookInstructionSet::x64) {
+        if (entry[0] != 0xe9)
+            return nullptr;
+        LONG offset = 0;
+        memcpy(&offset, entry + 1, sizeof(offset));
+        handler = entry + hook_patch_bytes + offset;
+    } else {
+        uint32_t branch = 0;
+        memcpy(&branch, entry, sizeof(branch));
+        if ((branch & 0xfc000000u) != 0x14000000u)
+            return nullptr;
+        const auto offset = static_cast<int32_t>(branch << 6) >> 4;
+        handler = entry + offset;
+    }
     MEMORY_BASIC_INFORMATION region{};
     if (!VirtualQuery(handler, &region, sizeof(region)))
         return nullptr;
@@ -168,7 +181,7 @@ AgentState *inherited_agent() {
     }
     PeView view(base, size);
     auto state_rva = view.exported_rva("g_agent_state");
-    auto handler_rva = view.exported_rva("hook_process");
+    auto handler_rva = view.entry_rva("hook_process", reinterpret_cast<uintptr_t>(base), local.abi());
     if (!state_rva || !handler_rva || base + handler_rva != handler)
         return nullptr;
     const auto abi_rva = view.exported_rva("g_agent_abi");
@@ -180,7 +193,7 @@ AgentState *inherited_agent() {
         state->self_size != size)
         return nullptr;
     auto &slot = state->hooks[static_cast<size_t>(HookId::create_process)];
-    return slot.target == reinterpret_cast<uintptr_t>(entry) &&
+    return slot.instructions == instructions && slot.target == reinterpret_cast<uintptr_t>(entry) &&
                    slot.handler == reinterpret_cast<uintptr_t>(handler) &&
                    reinterpret_cast<uintptr_t>(state->api.create_process) == slot.trampoline
                ? const_cast<AgentState *>(state)

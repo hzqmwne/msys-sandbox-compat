@@ -46,8 +46,8 @@ void register_unwind() {
     if (ReadAcquire(&registration) != pending)
         return;
 
-    // The AMD64 loader can enter a hook before the process heap exists.
-    const auto *peb = reinterpret_cast<const BYTE *>(__readgsqword(0x60));
+    // The loader can enter a hook before the process heap exists.
+    const auto *peb = current_peb();
     if (!*reinterpret_cast<void *const *>(peb + peb_process_heap_offset))
         return;
     if (_InterlockedCompareExchange(&registration, registering, pending) != pending)
