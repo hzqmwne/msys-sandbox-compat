@@ -28,6 +28,7 @@ $exports = foreach ($name in 'LdrInitializeThunk','RtlUserThreadStart','NtCreate
     '{0}-rva={1:x} bytes={2}' -f $name,($address.ToInt64()-$ntdll.ToInt64()),[BitConverter]::ToString($bytes).Replace('-','').ToLowerInvariant()
 }
 New-Item -ItemType Directory -Force $EvidenceDirectory | Out-Null
+$EvidenceDirectory = (Resolve-Path -LiteralPath $EvidenceDirectory).Path
 [IO.File]::WriteAllLines((Join-Path $EvidenceDirectory 'arm64-exports.txt'),[string[]]$exports)
 Write-Output $exports
 
@@ -118,22 +119,28 @@ if ($Msys2Root) {
     $dispatchReturn = $dispatchSlots['_os_arm64x_dispatch_ret']
     if (!$dispatchCall -or !$dispatchReturn) { throw 'Missing emulator call or return dispatch symbol' }
     $callCommands = (Join-Path $state 'trace-dispatch-call.cdb').Replace('\','/')
-    $callWriteCommands = (Join-Path $state 'trace-dispatch-call-write.cdb').Replace('\','/')
-    $returnWriteCommands = (Join-Path $state 'trace-dispatch-return-write.cdb').Replace('\','/')
+    $emulatorCommands = (Join-Path $state 'trace-emulator-image.cdb').Replace('\','/')
+    $returnedCommands = (Join-Path $state 'trace-dispatch-return.cdb').Replace('\','/')
     $ipcCommands = (Join-Path $state 'trace-runtime-ipc.cdb').Replace('\','/')
     $imageCommands = (Join-Path $state 'trace-runtime-image.cdb').Replace('\','/')
-    [IO.File]::WriteAllLines($callCommands,@('.echo LOADER_TIMING_FIRST_EMULATOR_CALL','r x9','ln @x9','kv 12','g'))
-    [IO.File]::WriteAllLines($callWriteCommands,@(
-        ('.if (poi({0}) != 0) {{ .echo LOADER_TIMING_CALL_SLOT_SET; dps {0} L1; kv 12; bp6 /1 poi({0}) "$$<{1}" }}' -f
-            $dispatchCall,$callCommands),
-        # This runner can register one write watchpoint per thread. The call
-        # watchpoint is already consumed before installing a return watchpoint.
-        ('.if (poi({0}) != 0) {{ .echo LOADER_TIMING_RETURN_SLOT_READY; dps {0} L1 }} .else {{ ba5 w 8 /1 {0} "$$<{1}" }}' -f
-            $dispatchReturn,$returnWriteCommands),
+    [IO.File]::WriteAllLines($callCommands,@(
+        '.echo LOADER_TIMING_FIRST_EMULATOR_CALL'
+        'r x9'
+        'ln @x9'
+        'kv 12'
+        ('bp9 /1 @lr "$$<{0}"' -f $returnedCommands)
         'g'
     ))
-    [IO.File]::WriteAllLines($returnWriteCommands,@(
-        ('.if (poi({0}) != 0) {{ .echo LOADER_TIMING_RETURN_SLOT_READY; dps {0} L1; kv 12 }}' -f $dispatchReturn),
+    [IO.File]::WriteAllLines($returnedCommands,@('.echo LOADER_TIMING_FIRST_EMULATOR_RETURN','r x8','kv 12','g'))
+    [IO.File]::WriteAllLines($emulatorCommands,@(
+        '.echo LOADER_TIMING_EMULATOR_DLL_MAPPED'
+        '.lastevent'
+        '.effmach arm64'
+        '.reload /f xtajit64se.dll'
+        ('dps {0} L1' -f $dispatchCall)
+        ('dps {0} L1' -f $dispatchReturn)
+        ('bp6 /1 xtajit64se!ExitToX64 "$$<{0}"' -f $callCommands)
+        ('sxe -c "$$<{0}" ld:msys-2.0.dll' -f $imageCommands)
         'g'
     ))
     [IO.File]::WriteAllLines($ipcCommands,@('.echo LOADER_TIMING_RUNTIME_DIRECTORY_IPC','r pc','kv 16','g'))
@@ -147,10 +154,7 @@ if ($Msys2Root) {
         ('bp8 /1 ntdll+0x{0:x} "$$<{1}"' -f (Get-LoaderRva '#NtOpenDirectoryObject'),$ipcCommands)
         'g'
     ))
-    $timingSetup = @(
-        ('.if (@$t9 == 5) {{ ba4 w 8 /1 {0} "$$<{1}" }}' -f $dispatchCall,$callWriteCommands)
-        ('.if (@$t9 == 5) {{ sxe -c "$$<{0}" ld:msys-2.0.dll }}' -f $imageCommands)
-    )
+    $timingSetup = @('.if (@$t9 == 5) {{ sxe -c "$$<{0}" ld:xtajit64se.dll }}' -f $emulatorCommands)
 }
 $pebFields = 'dt ntdll!_PEB @$peb ImageBaseAddress Ldr ProcessHeap'
 $startupRegisters = @('r x0','r x1','r x2','r x3','r lr')
@@ -260,6 +264,10 @@ foreach ($scenario in $scenarios) {
     [IO.File]::WriteAllLines($startCommands,([string[]](@('r @$t9 = ' + $scenario.Marker) + $startLines)))
     $arguments = @('-o','-G','-y',"srv*$symbols*https://msdl.microsoft.com/download/symbols",
         '-cf',$startCommands) + $scenario.Command
+    if ($scenario.Timing) {
+        # Keep the debugger's transcript even if the target stops responding.
+        $arguments = @('-logo',(Join-Path $EvidenceDirectory 'msys2-timing.cdb.log')) + $arguments
+    }
     $result = Invoke-TestProcess (New-TestProcessInfo $debugger $arguments $state) 90000
     Save-TestOutput $result $EvidenceDirectory ("arm64-loader-" + $scenario.Name)
     Write-Output ("Loader trace $($scenario.Name) exit=$($result.ExitCode)")
@@ -270,7 +278,8 @@ foreach ($scenario in $scenarios) {
         $result.Output -notmatch '(?m)^LOADER_TRACE_INITIALIZE_PROCESS\s*$') {
         $missing += $scenario.Name
     } elseif ($scenario.Timing) {
-        $milestones = @('CALL_SLOT_SET','RETURN_SLOT_READY','FIRST_EMULATOR_CALL','RUNTIME_DLL_MAPPED','RUNTIME_DIRECTORY_IPC')
+        $milestones = @('EMULATOR_DLL_MAPPED','FIRST_EMULATOR_CALL','FIRST_EMULATOR_RETURN',
+                        'RUNTIME_DLL_MAPPED','RUNTIME_DIRECTORY_IPC')
         $observed = foreach ($match in [regex]::Matches($result.Output,'(?m)^LOADER_TIMING_([A-Z_]+)\r?$')) {
             $match.Groups[1].Value
         }
