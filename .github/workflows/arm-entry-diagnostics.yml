@@ -11,7 +11,7 @@ on:
       probe:
         type: choice
         description: Entry probe to run
-        options: [startup, runtime-route]
+        options: [startup, runtime-route, arm64-planner]
         default: startup
 
 permissions:
@@ -28,9 +28,9 @@ jobs:
       - name: Inspect the three executable ABIs
         shell: pwsh
         env:
-          ENTRY_PROBE: ${{ inputs.probe || 'runtime-route' }}
+          ENTRY_PROBE: ${{ inputs.probe || 'arm64-planner' }}
         run: |
-          ./unused/ci/v0.2.0/entry-diagnostics/run.ps1 -Root C:/abi-entries -RuntimeRoute:($env:ENTRY_PROBE -eq 'runtime-route')
+          ./unused/ci/v0.2.0/entry-diagnostics/run.ps1 -Root C:/abi-entries -Probe $env:ENTRY_PROBE
       - uses: actions/upload-artifact@v7
         if: always()
         with:

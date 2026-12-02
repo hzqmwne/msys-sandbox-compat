@@ -1,5 +1,6 @@
 #requires -Version 5.1
-param([Parameter(Mandatory)][string]$Root, [switch]$RuntimeRoute)
+param([Parameter(Mandatory)][string]$Root,
+      [ValidateSet('startup','runtime-route','arm64-planner')][string]$Probe = 'startup')
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../../../tests/common.ps1')
@@ -9,14 +10,29 @@ $evidence = Join-Path $Root 'evidence'
 $work = Join-Path $Root 'work'
 New-Item -ItemType Directory -Force $evidence,$work,(Join-Path $work 'tmp'),(Join-Path $work 'home') | Out-Null
 $platforms = [ordered]@{x64='x64'; arm64='ARM64'; arm64ec='ARM64EC'}
+$planner = $Probe -eq 'arm64-planner'
+$targetName = if ($planner) { 'arm64-planner-probe' } else { 'entry-probe' }
+if ($planner) { $platforms.Remove('x64') }
 $executables = @{}
 foreach ($abi in $platforms.Keys) {
     $build = Join-Path $Root $abi
-    & cmake.exe -S $PSScriptRoot -B $build -A $platforms[$abi]
+    & cmake.exe -S $PSScriptRoot -B $build -A $platforms[$abi] "-DENTRY_TEST_PLANNER=$([int]$planner)"
     if ($LASTEXITCODE) { throw "Could not configure $abi fixture" }
-    & cmake.exe --build $build --config Release
+    & cmake.exe --build $build --config Release --target $targetName
     if ($LASTEXITCODE) { throw "Could not build $abi fixture" }
-    $executables[$abi] = Join-Path $build 'Release/entry-probe.exe'
+    $executables[$abi] = Join-Path $build "Release/$targetName.exe"
+}
+
+if ($planner) {
+    foreach ($abi in $platforms.Keys) {
+        $result = Invoke-TestProcess (New-TestProcessInfo $executables[$abi] @() $work)
+        Save-TestOutput $result $evidence "$abi-planner"
+        Write-Output $result.Output
+        if ($result.ExitCode -or $result.Output -notmatch "(?m)^PLANNER-PASS abi=$abi\b") {
+            throw "Planner execution failed for $abi (exit $($result.ExitCode)): $($result.Error)"
+        }
+    }
+    return
 }
 
 $debugger = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Debuggers/arm64/cdb.exe'
@@ -31,7 +47,7 @@ foreach ($parent in $platforms.Keys) {
     $selfEntries[$parent] = $self.Output
 }
 
-if ($RuntimeRoute) {
+if ($Probe -eq 'runtime-route') {
     $rows = @('| EXE ABI | Linked ntdll import | GetProcAddress |', '| --- | --- | --- |')
     $commands = Join-Path $work 'map-route.cdb'
     foreach ($abi in $platforms.Keys) {
