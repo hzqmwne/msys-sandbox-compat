@@ -1,0 +1,152 @@
+name: Windows compatibility
+
+on:
+  push:
+    branches: [main, codex/v0.2.0-three-architectures]
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        description: Test suites
+        options: [all, compatibility, arm64-loader, upstream-msys2, launchers, versions]
+        default: all
+
+permissions:
+  contents: read
+
+concurrency:
+  group: compatibility-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and test x64
+        shell: pwsh
+        run: |
+          .\build.ps1 -Configuration Release -Tests -Tools
+          . .\tools\msvc-env.ps1
+          & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build --output-on-failure --no-tests=error -R '^(identify|object-security|inline-hook|stream-write|conpty-input|ordinary\.startup)$'
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Package the x64 Runtime once
+        id: package
+        shell: pwsh
+        run: |
+          . .\tools\msvc-env.ps1
+          & $cmake --install build --prefix build/ci-package --component Runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          Compress-Archive -Path build/ci-package/* -DestinationPath build/ci-package.zip
+          $sha256 = (Get-FileHash -LiteralPath build/ci-package.zip -Algorithm SHA256).Hash
+          "sha256=$sha256" >> $env:GITHUB_OUTPUT
+          "x64 Runtime ZIP SHA-256 $sha256" >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compatibility-build
+          path: |
+            build/ci-package.zip
+            build/bin/msys-sandbox-compat.exe
+            build/bin/msys-sandbox-compat-agent.dll
+            build/tests/bin/native-probe.exe
+            build/tests/bin/native-bridge.exe
+            build/tests/bin/restricted-run.exe
+            build/tests/bin/appcontainer-run.exe
+            build/tests/bin/loader-remap.exe
+            build/tests/bin/import-name/import-name-fixed.exe
+            build/tests/bin/import-name/msys-2.0.dll
+          if-no-files-found: error
+
+  compatibility:
+    if: github.event_name == 'push' || inputs.suite == 'all' || inputs.suite == 'compatibility' || inputs.suite == 'launchers'
+    needs: build
+    uses: ./.github/workflows/compatibility-hosts.yml
+    with:
+      artifact: compatibility-build
+      archive: ci-package.zip
+      sha256: ${{ needs.build.outputs.sha256 }}
+      core: ${{ inputs.suite != 'launchers' }}
+      x64_only: ${{ github.event_name == 'push' }}
+      launchers: ${{ inputs.suite == 'all' || inputs.suite == 'launchers' }}
+
+  upstream-msys2:
+    if: inputs.suite == 'all' || inputs.suite == 'upstream-msys2' || inputs.suite == 'versions'
+    needs: build
+    uses: ./.github/workflows/upstream-msys2.yml
+    with:
+      sha256: ${{ needs.build.outputs.sha256 }}
+      versions-only: ${{ inputs.suite == 'versions' }}
+
+  arm64-loader:
+    if: github.event_name == 'push' || inputs.suite == 'all' || inputs.suite == 'arm64-loader'
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-build
+          path: C:/arm64-loader/build
+      - name: Verify and unpack the same x64 Runtime ZIP
+        shell: pwsh
+        env:
+          EXPECTED_SHA256: ${{ needs.build.outputs.sha256 }}
+        run: |
+          $archive = 'C:/arm64-loader/build/ci-package.zip'
+          $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($sha256 -cne $env:EXPECTED_SHA256) { throw "Unexpected x64 ZIP SHA-256 $sha256" }
+          New-Item -ItemType Directory -Force C:/arm64-loader/evidence | Out-Null
+          Set-Content -LiteralPath C:/arm64-loader/evidence/x64-zip-sha256.txt -Value $sha256 -Encoding ascii
+          Expand-Archive -LiteralPath $archive -DestinationPath C:/arm64-loader/package
+      - name: Inspect the actual ARM64EC loader path and x64 image relocation
+        shell: pwsh
+        run: |
+          $root = 'C:/arm64-loader'
+          ./unused/ci/v0.2.0/inspect-arm64-loader.ps1 -PackageDirectory "$root/package" -FixtureDirectory "$root/build/tests/bin" `
+            -WorkDirectory "$root/work" -EvidenceDirectory "$root/evidence"
+      - name: Build native ARM64 psec-run
+        if: ${{ !cancelled() }}
+        id: arm64_psec
+        shell: pwsh
+        run: |
+          . .\tools\msvc-env.ps1 -MsvcTarget arm64
+          & $cmake -S . -B build/psec-arm64 -G 'NMake Makefiles' -DCMAKE_BUILD_TYPE=Release -DMSYS_SANDBOX_COMPAT_TOOLS_ONLY=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $cmake --build build/psec-arm64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $cmake --install build/psec-arm64 --prefix C:/arm64-loader/native --component Runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $launcher = 'C:/arm64-loader/native/bin/psec-run.exe'
+          $headers = & dumpbin.exe /headers $launcher
+          if ($LASTEXITCODE -or ($headers -join "`n") -notmatch '(?im)^\s+AA64 machine \(ARM64\)\s*$') {
+            throw 'Expected a pure ARM64 psec-run executable'
+          }
+          & $launcher --version
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run PSEC 1.0 and 1.1 access controls with native psec-run
+        if: ${{ !cancelled() && steps.arm64_psec.outcome == 'success' }}
+        shell: pwsh
+        run: |
+          $root = 'C:/arm64-loader'
+          ./unused/ci/v0.2.0/test-psec.ps1 -PackageDirectory "$root/package" -FixtureDirectory "$root/build/tests/bin" `
+            -Launcher "$root/native/bin/psec-run.exe" -WorkDirectory "$root/work" -EvidenceDirectory "$root/evidence"
+      - uses: actions/upload-artifact@v7
+        if: ${{ !cancelled() && steps.arm64_psec.outcome == 'success' }}
+        with:
+          name: windows-arm64-psec-run
+          path: C:/arm64-loader/native/bin/psec-run.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm64-loader-evidence
+          path: C:/arm64-loader/evidence/
+          if-no-files-found: error

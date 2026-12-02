@@ -1,0 +1,175 @@
+name: Official MSYS2 tests
+
+on:
+  workflow_call:
+    inputs:
+      sha256:
+        type: string
+        required: true
+      versions-only:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REF: 226d005ca5821c577e4a9c1c4dd167a69a1e6cb4
+
+jobs:
+  matrix:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      include: ${{ steps.matrix.outputs.matrix }}
+      msys: ${{ steps.msys.outputs.entry }}
+      shim: ${{ steps.msys.outputs.shim }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: msys2/msys2-tests
+          ref: ${{ env.UPSTREAM_REF }}
+          persist-credentials: false
+      - id: matrix
+        uses: ./gha-matrix-gen
+      - name: Select official MSYS-gcc entry
+        id: msys
+        shell: python
+        env:
+          MATRIX: ${{ steps.matrix.outputs.matrix }}
+          VERSIONS_ONLY: ${{ inputs.versions-only }}
+        run: |
+          import json, os
+          entries = json.loads(os.environ['MATRIX'])
+          entry, = (item for item in entries if item['name'] == 'MSYS-gcc')
+          shim = [{'host': 'windows-2025', 'mode': 'Token'}]
+          if os.environ['VERSIONS_ONLY'] != 'true':
+              shim.append({'host': 'windows-11-arm', 'mode': 'Psec'})
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              output.write(f'entry={json.dumps(entry)}\n')
+              output.write(f'shim={json.dumps(shim)}\n')
+
+  upstream:
+    if: ${{ !inputs.versions-only }}
+    needs: matrix
+    name: Official / ${{ matrix.name }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.matrix.outputs.include) }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 30
+    env:
+      CC: ${{ matrix.cc }}
+      CXX: ${{ matrix.cxx }}
+      FC: ${{ matrix.fc }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: msys2/msys2-tests
+          ref: ${{ env.UPSTREAM_REF }}
+          persist-credentials: false
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        env:
+          __SETUP_MSYS2_USE_STAGING: 'true'
+        with:
+          msystem: ${{ matrix.msystem }}
+          update: true
+          install: ${{ matrix.packages }}
+      - uses: ./
+
+  shim:
+    needs: matrix
+    name: Shim / MSYS-gcc / ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.matrix.outputs.shim) }}
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 35
+    env:
+      CC: ${{ fromJSON(needs.matrix.outputs.msys).cc }}
+      CXX: ${{ fromJSON(needs.matrix.outputs.msys).cxx }}
+      FC: ${{ fromJSON(needs.matrix.outputs.msys).fc }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        with:
+          repository: msys2/msys2-tests
+          ref: ${{ env.UPSTREAM_REF }}
+          path: build/upstream-msys2-tests
+          persist-credentials: false
+      - name: Allocate NTFS workspace
+        id: dirs
+        shell: pwsh
+        run: |
+          if ([IO.DriveInfo]::new($env:SystemDrive).DriveFormat -ne 'NTFS') { throw 'Expected NTFS' }
+          $root = Join-Path "$env:SystemDrive\" "shim-upstream-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-build
+          path: ${{ steps.dirs.outputs.root }}/build
+      - name: Extract the shared x64 package
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          $archive = "$env:CI_ROOT/build/ci-package.zip"
+          $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($sha256 -cne $env:EXPECTED_SHA256) { throw "Unexpected x64 ZIP SHA-256 $sha256" }
+          "x64 Runtime ZIP SHA-256 $sha256" >> $env:GITHUB_STEP_SUMMARY
+          Expand-Archive -LiteralPath $archive -DestinationPath "$env:CI_ROOT/package"
+      - name: Prepare official MSYS-gcc toolchain
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        env:
+          __SETUP_MSYS2_USE_STAGING: 'true'
+        with:
+          msystem: MSYS
+          location: ${{ steps.dirs.outputs.root }}/msys
+          platform-check-severity: warn
+          update: true
+          install: ${{ inputs.versions-only && 'perl' || fromJSON(needs.matrix.outputs.msys).packages }}
+      - name: Run the unmodified official suite through the shim
+        if: ${{ !inputs.versions-only }}
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CI_MODE: ${{ matrix.mode }}
+        run: |
+          ./unused/ci/v0.2.0/run-msys2-tests.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
+            -SuiteDirectory build/upstream-msys2-tests -RuntimeRoot $env:MSYS_ROOT -Mode $env:CI_MODE `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence
+      - name: Run upstream high-entropy fork and spawn regression
+        if: ${{ !cancelled() && !inputs.versions-only && steps.msys2.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CI_MODE: ${{ matrix.mode }}
+        run: |
+          $mode = if ($env:CI_MODE -eq 'Psec') { 'Psec' } else { 'Ordinary' }
+          ./unused/ci/v0.2.0/run-msys2-aslr.ps1 -PackageDirectory "$env:CI_ROOT/package" -RuntimeRoot $env:MSYS_ROOT `
+            -Mode $mode -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence
+      - name: Compare signed MSYS2 runtimes before and after DYNAMIC_BASE
+        if: ${{ !cancelled() && matrix.mode == 'Token' && steps.msys2.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          ./unused/ci/v0.2.0/run-msys2-versions.ps1 -PackageDirectory "$env:CI_ROOT/package" `
+            -BinaryDirectory "$env:CI_ROOT/build/bin" -RuntimeRoot $env:MSYS_ROOT `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence/versions
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: official-msys2-${{ matrix.mode }}-evidence
+          path: build/upstream-evidence/
+          if-no-files-found: ignore

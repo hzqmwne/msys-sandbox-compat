@@ -188,7 +188,8 @@ int wmain(int argc, wchar_t **argv) try {
         check(FALSE, "assign fixture job");
     }
     check(ResumeThread(child.hThread) != DWORD(-1), "resume fixture workload");
-    DWORD waited = WaitForSingleObject(child.hProcess, 90000);
+    // The PowerShell caller enforces the suite-specific timeout and kills the job tree.
+    DWORD waited = WaitForSingleObject(child.hProcess, INFINITE);
     if (waited != WAIT_OBJECT_0)
         TerminateJobObject(job, 4);
     DWORD result = 4;

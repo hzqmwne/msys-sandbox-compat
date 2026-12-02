@@ -6,8 +6,62 @@
 #include <string>
 #include <filesystem>
 
+extern "C" __declspec(dllexport) void WINAPI LoaderExperimentEntry() {
+    constexpr char message[] = "LOADER-EXPERIMENT-AMD64-ENTRY\n";
+    DWORD written = 0;
+    const BOOL ok = WriteFile(GetStdHandle(STD_OUTPUT_HANDLE), message, sizeof(message) - 1,
+                              &written, nullptr);
+    ExitProcess(ok && written == sizeof(message) - 1 ? 37 : 38);
+}
+
 int wmain(int argc, wchar_t **argv) {
-    if (argc == 4 && std::wstring(argv[1]) == L"--file-access") {
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--loader-marker-rva") {
+        const auto base = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
+        printf("%llx\n", static_cast<unsigned long long>(
+            reinterpret_cast<uintptr_t>(&LoaderExperimentEntry) - base));
+        return 0;
+    }
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--startup-entries") {
+        const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+        USHORT process_machine = 0, native_machine = 0;
+        if (!ntdll || !IsWow64Process2(GetCurrentProcess(), &process_machine, &native_machine))
+            return 2;
+        printf("process-machine=%04x native-machine=%04x\n", process_machine, native_machine);
+        for (auto name : {"LdrInitializeThunk", "NtCreateUserProcess", "NtCreateDirectoryObject"}) {
+            const auto entry = reinterpret_cast<const BYTE *>(GetProcAddress(ntdll, name));
+            if (!entry)
+                return 2;
+            const auto rva = reinterpret_cast<uintptr_t>(entry) - reinterpret_cast<uintptr_t>(ntdll);
+            printf("%s-rva=%llx\n", name, static_cast<unsigned long long>(rva));
+            printf("%s=", name);
+            for (size_t i = 0; i < 8; ++i)
+                printf("%02x", entry[i]);
+            puts("");
+        }
+        return 0;
+    }
+    if (argc == 2 && std::wstring_view(argv[1]) == L"--token-kind") {
+        const auto token = GetCurrentProcessToken();
+        DWORD package = 0, bytes = 0;
+        alignas(TOKEN_MANDATORY_LABEL) BYTE integrity[sizeof(TOKEN_MANDATORY_LABEL) + SECURITY_MAX_SID_SIZE]{};
+        if (!GetTokenInformation(token, TokenIsAppContainer, &package, sizeof(package), &bytes) ||
+            !GetTokenInformation(token, TokenIntegrityLevel, integrity, sizeof(integrity), &bytes))
+            return 2;
+        const auto label = reinterpret_cast<TOKEN_MANDATORY_LABEL *>(integrity)->Label.Sid;
+        const auto rid = *GetSidSubAuthority(label, *GetSidSubAuthorityCount(label) - 1);
+        printf("restricted=%d appcontainer=%lu integrity=%lu\n", IsTokenRestricted(token) != FALSE,
+               package, rid);
+        return 0;
+    }
+    if (argc == 4 && (std::wstring_view(argv[1]) == L"--file-access" ||
+                      std::wstring_view(argv[1]) == L"--appcontainer-access")) {
+        if (std::wstring_view(argv[1]) == L"--appcontainer-access") {
+            DWORD enabled = 0, bytes = 0;
+            if (!GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer,
+                                     &enabled, sizeof(enabled), &bytes) || enabled != 1)
+                return 2;
+            puts("appcontainer=1");
+        }
         auto read = [](PCWSTR path) {
             HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                       FILE_ATTRIBUTE_NORMAL, nullptr);

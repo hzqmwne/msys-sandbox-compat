@@ -1,17 +1,18 @@
 param([Alias('RuntimeRoot')][string]$GitRoot='C:\Program Files\Git',[string]$EvidenceDirectory='',
       [string]$BinaryDirectory=(Join-Path (Split-Path $PSScriptRoot -Parent) 'build\bin'),
       [ValidateSet('Psec','WriteRestricted','FullRestricted')][string]$Environment='Psec',
+      [string]$WorkDirectory,
       [switch]$NativeRelay,
       [ValidateRange(1,1000)][int]$ThreadRepetitions=1)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $root = Split-Path $PSScriptRoot -Parent
-$installation = Get-TestRuntime $GitRoot
 $restricted = $Environment -ne 'Psec'
 $suite = if ($restricted) { 'restricted-' + $Environment.ToLowerInvariant() } else { 'process-chain' }
 if ($NativeRelay) { $suite = 'relay-' + $suite }
-if ($installation.Kind -eq 'cygwin') { $suite += '-cygwin' }
-$state = Join-Path $root ('unused\runtime\' + $suite)
+$state = if ($WorkDirectory) { New-TestWorkDirectory $suite $WorkDirectory }
+         else { Join-Path $root ('unused\runtime\' + $suite) }
+$installation = Get-TestRuntime $GitRoot
 $evidence = if ($EvidenceDirectory) { [IO.Path]::GetFullPath($EvidenceDirectory) }
             else { Join-Path $root ('unused\evidence\current\' + $suite) }
 New-Item -ItemType Directory -Force $state,$evidence,(Join-Path $state 'tmp'),(Join-Path $state 'home') | Out-Null
@@ -63,15 +64,15 @@ try {
         Write-TestJson (Join-Path $evidence 'raw-baseline.json') @{
             ExitCode=$raw.ExitCode;WorkloadCompleted=$raw.Output.Contains('RAW-WORKLOAD-PASS')
         }
-        # An ordinary session holds the runtime's global objects throughout both restricted chains.
+        # An ordinary MSYS session holds its global objects throughout both restricted chains.
         $ordinaryInfo = New-TestProcessInfo $bash @('--noprofile','--norc','-c',
-            'echo ORDINARY-RUNTIME-READY; read -r done') $state
+            'echo ORDINARY-MSYS-READY; read -r done') $state
         $ordinaryInfo.RedirectStandardInput = $true
         $ordinary = [Diagnostics.Process]::Start($ordinaryInfo)
         $ordinaryError = $ordinary.StandardError.ReadToEndAsync()
         $ready = $ordinary.StandardOutput.ReadLineAsync()
-        if (!$ready.Wait(10000) -or $ready.GetAwaiter().GetResult() -ne 'ORDINARY-RUNTIME-READY') {
-            throw 'Ordinary runtime coexistence fixture did not start'
+        if (!$ready.Wait(10000) -or $ready.GetAwaiter().GetResult() -ne 'ORDINARY-MSYS-READY') {
+            throw 'Ordinary MSYS coexistence fixture did not start'
         }
     }
     $cases=@(@{Depth=0;Root='native';Explicit=$false},@{Depth=2;Root='native';Explicit=$false})
@@ -146,9 +147,9 @@ try {
         $results.Add([pscustomobject]@{Name='changed-default-dacl';Passed=$passed;ExitCode=$result.ExitCode;NativeBridges=2})
         Write-Output "changed-default-dacl pass=$passed exit=$($result.ExitCode)"
     }
-    if ($restricted -and $ordinary.HasExited) { throw 'Ordinary session exited during the restricted workload' }
+    if ($restricted -and $ordinary.HasExited) { throw 'Ordinary MSYS exited during the restricted workload' }
     Write-TestJson (Join-Path $evidence 'results.json') $results
-    if (@($results | Where-Object {!$_.Passed}).Count) { throw 'Runtime process-chain workload failed' }
+    if (@($results | Where-Object {!$_.Passed}).Count) { throw 'Real MSYS process-chain workload failed' }
     Write-Output 'PROCESS-CHAIN-ALL-PASS'
 } finally {
     if ($null -ne $ordinary) {

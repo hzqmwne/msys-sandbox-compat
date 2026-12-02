@@ -20,7 +20,7 @@ status=$?
 set -e
 test "$status" = 37
 case "$(uname -s)" in
-    MSYS_NT-*|MINGW*_NT-*) ;;
+    MSYS_NT-*|MINGW*_NT-*|CYGWIN_NT-*) ;;
     *) exit 38 ;;
 esac
 awk 'BEGIN { print "awk-ok" }' | grep '^awk-ok$'

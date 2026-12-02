@@ -26,7 +26,14 @@ function Get-TestRuntime([string]$Root) {
     if (!(Test-Path -LiteralPath $dll -PathType Leaf) -or !(Test-Path -LiteralPath $bash -PathType Leaf)) {
         throw "No supported runtime and Bash under $Root"
     }
-    return [pscustomobject]@{Root=$Root; Dll=$dll; Bash=$bash; Kind=$kind}
+    return [pscustomobject]@{Root=$Root; Bin=$bin; Dll=$dll; Bash=$bash; Kind=$kind}
+}
+
+function New-TestWorkDirectory([string]$Suite, [string]$BaseDirectory) {
+    if (!$BaseDirectory) { $BaseDirectory = Join-Path $PSScriptRoot '..\unused\runtime' }
+    $state = Join-Path ([IO.Path]::GetFullPath($BaseDirectory)) ($Suite + '-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $state,(Join-Path $state 'tmp'),(Join-Path $state 'home') | Out-Null
+    return $state
 }
 
 # Shared process setup for the isolation integration suites.

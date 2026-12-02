@@ -1,0 +1,157 @@
+name: Windows compatibility hosts
+
+on:
+  workflow_call:
+    inputs:
+      artifact:
+        type: string
+        required: true
+      archive:
+        type: string
+        required: true
+      sha256:
+        type: string
+        required: true
+      release:
+        type: boolean
+        default: false
+      core:
+        type: boolean
+        default: true
+      launchers:
+        type: boolean
+        default: false
+      x64_only:
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  compatibility:
+    name: ${{ matrix.host }} / ${{ matrix.mode }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include: >-
+          ${{ fromJSON(inputs.x64_only && '[{"host":"windows-2025","mode":"Token"}]' ||
+            '[{"host":"windows-2025","mode":"Token"},{"host":"windows-11-arm","mode":"Psec"}]') }}
+    runs-on: ${{ matrix.host }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Allocate NTFS workspace
+        id: dirs
+        shell: pwsh
+        run: |
+          if ([IO.DriveInfo]::new($env:SystemDrive).DriveFormat -ne 'NTFS') { throw 'Expected NTFS' }
+          $root = Join-Path "$env:SystemDrive\" "shim-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.artifact }}
+          path: ${{ steps.dirs.outputs.root }}/build
+      - uses: actions/download-artifact@v8
+        if: inputs.release
+        with:
+          name: release-fixtures
+          path: ${{ steps.dirs.outputs.root }}/build
+      - name: Extract package
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          CI_ARCHIVE: ${{ inputs.archive }}
+          EXPECTED_SHA256: ${{ inputs.sha256 }}
+        run: |
+          $archive = "$env:CI_ROOT/build/$env:CI_ARCHIVE"
+          $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($sha256 -cne $env:EXPECTED_SHA256) { throw "Unexpected x64 ZIP SHA-256 $sha256" }
+          "x64 Runtime ZIP SHA-256 $sha256" >> $env:GITHUB_STEP_SUMMARY
+          Expand-Archive -LiteralPath $archive -DestinationPath "$env:CI_ROOT/package"
+      - name: Run native PSEC controls
+        if: matrix.mode == 'Psec'
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+        run: |
+          ./unused/ci/v0.2.0/test-psec.ps1 -PackageDirectory "$env:CI_ROOT/package" -FixtureDirectory "$env:CI_ROOT/build/tests/bin" `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence
+      - name: Prepare native ARM64 wxc-exec
+        if: matrix.mode == 'Psec' && inputs.core
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+        run: ./unused/ci/v0.2.0/install-wxc.ps1 -Root "$env:CI_ROOT/mxc"
+      - name: Prepare standalone x64 runtimes
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          CI_CORE: ${{ inputs.core }}
+        run: |
+          $runtimes = if ($env:CI_CORE -eq 'true') { @('GitBash','Cygwin') } else { @('GitBash') }
+          ./unused/ci/v0.2.0/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes $runtimes
+      - name: Prepare MSYS2 x64
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MSYS
+          location: ${{ steps.dirs.outputs.root }}/msys
+          platform-check-severity: warn
+          update: true
+          install: perl
+      - name: Run compatibility tests
+        if: inputs.core
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CI_MODE: ${{ matrix.mode }}
+        run: |
+          $launcher = @{}
+          if ($env:CI_MODE -eq 'Psec') { $launcher.Wxc = "$env:CI_ROOT/mxc/package/bin/arm64/wxc-exec.exe" }
+          ./unused/ci/v0.2.0/run-compat.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
+            -RuntimeDirectory "$env:CI_ROOT/runtimes" -Msys2Root $env:MSYS_ROOT -Mode $env:CI_MODE `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence @launcher
+      - name: Report plain AppContainer compatibility
+        if: ${{ !cancelled() && inputs.core && matrix.mode == 'Token' && steps.msys2.outcome == 'success' }}
+        continue-on-error: true
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          ./unused/ci/v0.2.0/run-compat.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
+            -RuntimeDirectory "$env:CI_ROOT/runtimes" -Msys2Root $env:MSYS_ROOT -Mode AppContainer `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence/appcontainer
+      - name: Run Codex unelevated or Codex MXC launcher
+        if: ${{ !cancelled() && inputs.launchers && steps.msys2.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CI_MODE: ${{ matrix.mode }}
+        run: |
+          $backend = if ($env:CI_MODE -eq 'Psec') { 'Mxc' } else { 'Unelevated' }
+          ./unused/ci/v0.2.0/run-launchers.ps1 -Mode $backend -PackageDirectory "$env:CI_ROOT/package" `
+            -FixtureDirectory "$env:CI_ROOT/build/tests/bin" -GitRoot "$env:CI_ROOT/runtimes/git" -Msys2Root $env:MSYS_ROOT `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence/launchers
+      - name: Run DeepSeek Harness Windows ACL launcher
+        if: ${{ !cancelled() && inputs.launchers && matrix.mode == 'Token' && steps.msys2.outcome == 'success' }}
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.dirs.outputs.root }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          ./unused/ci/v0.2.0/run-launchers.ps1 -Mode DeepSeek -PackageDirectory "$env:CI_ROOT/package" `
+            -FixtureDirectory "$env:CI_ROOT/build/tests/bin" -GitRoot "$env:CI_ROOT/runtimes/git" -Msys2Root $env:MSYS_ROOT `
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence/launchers
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compatibility-${{ matrix.host }}-evidence
+          path: build/ci-evidence/
+          if-no-files-found: ignore
