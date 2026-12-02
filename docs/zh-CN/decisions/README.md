@@ -14,7 +14,7 @@
 | [0006](0006-opt-in-native-relay.md) | 显式选择原生创建 relay，同一安全上下文内自动回入 MSYS | Accepted，默认值和位数范围由 0013 更新，token 核对由 0018 移除 |
 | [0007](0007-production-artifacts.md) | 生产兼容 EXE/DLL 与可选隔离验证工具分开交付 | Accepted |
 | [0008](0008-adapt-requested-object-acls.md) | 基于当次输入适配对象 ACL/默认策略，保留 ntdll 接入与早期依赖约束 | Accepted，默认 DACL 基准和进程创建适配分别由 0016、0017 更新 |
-| [0009](0009-minhook-relocation-backend.md) | MinHook 核心搬迁 ntdll 入口，隔离后端并保留已有 hook 路径 | Accepted |
+| [0009](0009-minhook-relocation-backend.md) | MinHook 核心搬迁 ntdll 入口，隔离后端并保留已有 hook 路径 | 已由 Detours 取代 |
 | [0010](0010-reserve-cygheap-at-creation.md) | 在 Windows 创建进程时预留 MSYS cygheap 原址 | Superseded by 0011 |
 | [0011](0011-release-heap-reservations-before-start.md) | 在 MSYS 执行前释放创建时的临时堆预留 | Accepted |
 | [0012](0012-prefer-dll-image-base-at-map.md) | 在 DLL 映射时按 section 元数据尝试 PE 首选基址 | Accepted |

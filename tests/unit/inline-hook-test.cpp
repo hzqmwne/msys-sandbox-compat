@@ -145,6 +145,35 @@ void planner_cases() {
     request.trampoline = 0x10000000000ULL;
     check(plan_inline_hook(request, plan) == HookPlanError::range, "rip-out-of-range");
     request.trampoline = 0x120000;
+    const BYTE indirect[] = {0xff, 0x25, 0x78, 0x56, 0x34, 0x12};
+    memcpy(source, indirect, sizeof(indirect));
+    result = plan_inline_hook(request, plan);
+    memcpy(&offset, plan.trampoline + 2, 4);
+    check(result == HookPlanError::none && plan.consumed == sizeof(indirect) &&
+              request.trampoline + 6 + offset == request.target + 6 + 0x12345678,
+          "remote-indirect-jump-keeps-pointer-slot");
+
+    const BYTE hinted_branch[] = {0x2e, 0x75, 0x20, 0x90, 0x90};
+    memcpy(source, hinted_branch, sizeof(hinted_branch));
+    result = plan_inline_hook(request, plan);
+    memcpy(&offset, plan.trampoline + 3, 4);
+    check(result == HookPlanError::none && plan.trampoline[0] == 0x2e &&
+              plan.trampoline[1] == 0x0f && plan.trampoline[2] == 0x85 &&
+              request.trampoline + 7 + offset == request.target + 3 + 0x20,
+          "prefixed-short-branch-uses-logical-addresses");
+
+    const BYTE far_call[] = {0xe8, 0x20, 0, 0, 0};
+    memcpy(source, far_call, sizeof(far_call));
+    request.trampoline = 0x10000000000ULL;
+    result = plan_inline_hook(request, plan);
+    uintptr_t address = 0;
+    memcpy(&offset, plan.trampoline + 2, sizeof(offset));
+    if (offset >= 0 && static_cast<size_t>(offset) <= hook_trampoline_bytes - 6 - sizeof(address))
+        memcpy(&address, plan.trampoline + 6 + offset, sizeof(address));
+    check(result == HookPlanError::none && plan.trampoline[0] == 0xff &&
+              plan.trampoline[1] == 0x15 && address == request.target + 5 + 0x20,
+          "remote-call-outside-rel32-uses-absolute-target");
+    request.trampoline = 0x120000;
     request.handler = 0x10000000000ULL;
     check(plan_inline_hook(request, plan) == HookPlanError::range, "entry-out-of-range");
     request.handler = 0x110000;
@@ -157,7 +186,10 @@ void planner_cases() {
     check(plan_inline_hook(request, plan) == HookPlanError::branch, "branch-into-instruction");
     const BYTE backward[] = {0x75, 0x20, 0xeb, 0xfc, 0x90};
     memcpy(source, backward, sizeof(backward));
-    check(plan_inline_hook(request, plan) == HookPlanError::branch, "branch-back-over-expansion");
+    result = plan_inline_hook(request, plan);
+    memcpy(&offset, plan.trampoline + 7, sizeof(offset));
+    check(result == HookPlanError::none && plan.trampoline[6] == 0xe9 && offset == -11,
+          "branch-back-over-expansion");
     const BYTE loop[] = {0xe2, 0x20, 0x90, 0x90, 0x90};
     memcpy(source, loop, sizeof(loop));
     check(plan_inline_hook(request, plan) == HookPlanError::branch, "external-loop-rejected");
@@ -199,7 +231,9 @@ int handler() {
     return predecessor() + 1;
 }
 void chained_entries() {
-    for (int shape = 0; shape < 5; ++shape) {
+    const char *names[] = {"chain-e9", "chain-eb", "chain-ff25", "chain-mov-jmp",
+                           "endbr-entry", "chain-eb-multi-nop"};
+    for (int shape = 0; shape < 6; ++shape) {
         auto page = static_cast<BYTE *>(
             VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
         memset(page, 0x90, 4096);
@@ -210,9 +244,13 @@ void chained_entries() {
             page[0] = 0xe9;
             int32_t offset = 123;
             memcpy(page + 1, &offset, 4);
-        } else if (shape == 1) {
+        } else if (shape == 1 || shape == 5) {
             page[0] = 0xeb;
             page[1] = 126;
+            if (shape == 5) {
+                const BYTE nop[] = {0x0f, 0x1f, 0x00};
+                memcpy(page + 2, nop, sizeof(nop));
+            }
         } else if (shape == 2) {
             const BYTE jump[] = {0xff, 0x25, 26, 0, 0, 0};
             memcpy(page, jump, sizeof(jump));
@@ -246,9 +284,15 @@ void chained_entries() {
             FlushInstructionCache(GetCurrentProcess(), page, 4096);
             visits = 0;
             pass = pass && reinterpret_cast<Function>(page)() == 42 && visits == 1;
+            if (shape == 2) {
+                BYTE *second = page + 160;
+                const BYTE second_handler[] = {0xb8, 50, 0, 0, 0, 0xc3};
+                memcpy(second, second_handler, sizeof(second_handler));
+                memcpy(page + 32, &second, sizeof(second));
+                FlushInstructionCache(GetCurrentProcess(), second, sizeof(second_handler));
+                pass = pass && reinterpret_cast<Function>(page)() == 51 && visits == 2;
+            }
         }
-        const char *names[] = {"chain-e9", "chain-eb", "chain-ff25", "chain-mov-jmp",
-                               "endbr-entry"};
         check(pass, names[shape]);
         VirtualFree(page, 0, MEM_RELEASE);
     }
@@ -259,7 +303,9 @@ ArgumentFunction argument_predecessor = nullptr;
 int argument_handler(int value) { return argument_predecessor(value) + 1; }
 
 void relocated_operations() {
-    for (int operation = 0; operation < 3; ++operation) {
+    const char *names[] = {"execute-rip-load", "execute-relative-call", "execute-conditional-branch",
+                           "execute-internal-backward-branch"};
+    for (int operation = 0; operation < 4; ++operation) {
         auto page = static_cast<BYTE *>(
             VirtualAlloc(nullptr, 4096, MEM_RESERVE | MEM_COMMIT, PAGE_EXECUTE_READWRITE));
         memset(page, 0x90, 4096);
@@ -273,14 +319,18 @@ void relocated_operations() {
         } else if (operation == 1) {
             const BYTE call[] = {0xe8, 123, 0, 0, 0, 0xc3};
             memcpy(page, call, sizeof(call));
-        } else {
+        } else if (operation == 2) {
             const BYTE conditional[] = {0x85, 0xc9, 0x74, 124, 0x90, 0xb8, 40, 0, 0, 0, 0xc3};
             memcpy(page, conditional, sizeof(conditional));
+        } else {
+            // dec ecx; jnz to the relocated dec; nop; return 41.
+            const BYTE loop[] = {0xff, 0xc9, 0x75, 0xfc, 0x90, 0xb8, 41, 0, 0, 0, 0xc3};
+            memcpy(page, loop, sizeof(loop));
         }
         const BYTE jump[] = {0xff, 0x25, 0, 0, 0, 0};
         memcpy(page + 512, jump, sizeof(jump));
-        const auto handler_address = operation == 2 ? reinterpret_cast<uintptr_t>(&argument_handler)
-                                                    : reinterpret_cast<uintptr_t>(&handler);
+        const auto handler_address = operation >= 2 ? reinterpret_cast<uintptr_t>(&argument_handler)
+                                                     : reinterpret_cast<uintptr_t>(&handler);
         memcpy(page + 518, &handler_address, sizeof(handler_address));
         HookRequest request{reinterpret_cast<uintptr_t>(page),
                             reinterpret_cast<uintptr_t>(page + 512),
@@ -291,18 +341,18 @@ void relocated_operations() {
             memcpy(page + 256, plan.trampoline, sizeof(plan.trampoline));
             memcpy(page, plan.patch, sizeof(plan.patch));
             FlushInstructionCache(GetCurrentProcess(), page, 4096);
-            if (operation == 2) {
+            if (operation >= 2) {
                 argument_predecessor = reinterpret_cast<ArgumentFunction>(page + 256);
                 auto entry = reinterpret_cast<ArgumentFunction>(page);
-                pass = entry(0) == 42 && entry(1) == 41 && argument_predecessor(0) == 41 &&
-                       argument_predecessor(1) == 40;
+                pass = operation == 2
+                           ? entry(0) == 42 && entry(1) == 41 && argument_predecessor(0) == 41 &&
+                                 argument_predecessor(1) == 40
+                           : entry(2) == 42 && argument_predecessor(3) == 41;
             } else {
                 predecessor = reinterpret_cast<Function>(page + 256);
                 pass = reinterpret_cast<Function>(page)() == 42 && predecessor() == 41;
             }
         }
-        const char *names[] = {"execute-rip-load", "execute-relative-call",
-                               "execute-conditional-branch"};
         check(pass, names[operation]);
         VirtualFree(page, 0, MEM_RELEASE);
     }

@@ -17,14 +17,12 @@ add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/ut
 # Shared sources are compiled separately under each target's CRT/stack rules.
 function(add_compat_hook_backend target)
   # Select a relocation backend here; its types/dependencies stay out of callers.
-  target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src/core/hook_minhook.cpp"
-    "${PROJECT_SOURCE_DIR}/third_party/minhook/hde/hde64.c")
+  set(detours_disasm "${PROJECT_SOURCE_DIR}/third_party/detours/disasm.cpp")
+  target_sources(${target} PRIVATE "${PROJECT_SOURCE_DIR}/src/core/hook_detours.cpp"
+    "${detours_disasm}")
   target_include_directories(${target} PRIVATE "${PROJECT_SOURCE_DIR}/third_party")
-  # The unchanged C source also compiles as C++ under each caller's CRT rules.
-  # HDE's prefix loop always assigns c on its first iteration (x starts at 16);
-  # MSVC's optimized analysis loses that fact after the switch/goto paths.
-  set_source_files_properties("${PROJECT_SOURCE_DIR}/third_party/minhook/hde/hde64.c"
-    PROPERTIES LANGUAGE CXX COMPILE_OPTIONS /wd4701)
+  set_source_files_properties("${detours_disasm}" PROPERTIES
+    COMPILE_DEFINITIONS "DETOURS_X64_OFFLINE_LIBRARY;MSYS_COMPAT_DETOURS_X64")
 endfunction()
 set(compat_core src/core/identify.cpp src/core/process.cpp src/core/image_layout.cpp)
 add_library(msys-sandbox-compat-agent SHARED ${compat_core}
@@ -100,5 +98,6 @@ install(FILES LICENSE DESTINATION . COMPONENT Runtime)
 install(FILES README.md README.zh-CN.md CHANGELOG.md CHANGELOG.zh-CN.md
   DESTINATION share/msys-sandbox-compat)
 install(DIRECTORY docs/ DESTINATION share/msys-sandbox-compat/docs FILES_MATCHING PATTERN "*.md")
-install(FILES third_party/LICENSE.nlohmann third_party/LICENSE.mxc third_party/LICENSE.flatbuffers third_party/LICENSE.minhook
+install(FILES third_party/LICENSE.nlohmann third_party/LICENSE.mxc third_party/LICENSE.flatbuffers
+  third_party/LICENSE.detours
   DESTINATION share/msys-sandbox-compat/licenses COMPONENT Runtime)

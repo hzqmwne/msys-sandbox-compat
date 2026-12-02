@@ -12,7 +12,7 @@
 
 兼容层参照合理的受限环境版运行时行为，分别处理对象授权、fork 布局、创建传播和终端会话。残余影响、hook/进程数量及不改默认值均是取舍维度，由维护者结合功能和维护成本决定。保留 ntdll hook 通用接入，不限定 MSYS 模块/IAT/内部 RVA；当前识别和注入范围不因此扩大。
 
-发布产物为内嵌 agent DLL 的单文件 EXE。开发构建也保留独立的 EXE 和 DLL。宿主静态链接 CRT；早期 agent 无 CRT、普通/延迟导入、TLS、全局构造或 DllMain 依赖。当前采用 MinHook v1.3.4 的 HDE64 与适配的搬迁核心，不引入其完整运行时管理器。后端与安装器以独立的有界字节/逻辑地址/搬迁计划接口分开，CMake 集中选择后端。见 [ADR-0009](decisions/0009-minhook-relocation-backend.md)。
+发布产物为内嵌 agent DLL 的单文件 EXE。开发构建也保留独立的 EXE 和 DLL。宿主静态链接 CRT。早期 agent 无 CRT、普通或延迟导入、TLS、全局构造或 `DllMain` 依赖。x64 后端用 Detours 解码和搬迁指令，输入为有界的本地字节和目标进程地址。搬迁后端生成计划，安装器负责在挂起的子进程中写入补丁。见 [ADR-0009](decisions/0009-minhook-relocation-backend.md)。
 
 构建 launcher 前使用同一 PE 读取器校验已链接的 agent DLL，检查入口点、导入、TLS、所需导出、数据与执行节和 unwind 目录。校验器不随产品安装。部署时 launcher 继续验证从磁盘读取的 DLL、同构建 ABI，以及后续实际访问的 PE 文件与映像范围。冷启动与继承 relay 使用同一映像大小上限。
 

@@ -21,7 +21,7 @@ if ((@(Get-ChildItem -LiteralPath $bin -Force).Name | Sort-Object) -join ' ' -ne
     throw 'Expected exactly the two standalone programs in bin'
 }
 $runtimeFiles = @('bin/msys-sandbox-compat-shim.exe','bin/psec-run.exe','LICENSE',
-    'share/msys-sandbox-compat/licenses/LICENSE.minhook','share/msys-sandbox-compat/licenses/LICENSE.mxc',
+    'share/msys-sandbox-compat/licenses/LICENSE.detours','share/msys-sandbox-compat/licenses/LICENSE.mxc',
     'share/msys-sandbox-compat/licenses/LICENSE.flatbuffers','share/msys-sandbox-compat/licenses/LICENSE.nlohmann')
 foreach ($file in $runtimeFiles) {
     if (!(Test-Path -LiteralPath (Join-Path $package $file) -PathType Leaf)) { throw "Missing $file" }

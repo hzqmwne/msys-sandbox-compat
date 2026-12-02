@@ -1,6 +1,6 @@
 # ADR-0009 — Use MinHook's relocation core for ntdll entry points
 
-Status: Accepted
+Status: Superseded by the Detours relocation backend
 Date: 2026-10-26
 
 Continues the early-runtime constraints in [ADR-0008](0008-adapt-requested-object-acls.md).
@@ -21,6 +21,10 @@ The agent has no CRT initialization, normal or delay imports, TLS, global constr
 
 ## Consequences
 
-The backend checks decode and buffer limits, displacement reach, and internal branches. Unsupported input returns an error. Instruction coverage and upstream changes are documented in the source tree's `third_party/minhook/README.md`.
+The backend checks decode and buffer limits, displacement reach, and internal branches. Unsupported input returns an error.
 
 Synthetic tests exercise chaining and execution. Compatibility with specific security software requires its own validation. [Testing](../testing.md)
+
+## Detours replacement
+
+The x64 backend now adapts the offline disassembler and `DetourAttachEx` trampoline layout from Detours revision `cb7bae55bcb2cf734ca77547602bfbe239d033e8`. The planner uses bounded input and target-process addresses, and the existing suspended-process installer applies the result. The Detours source and adapter changes are documented in `third_party/detours/README.md`.
