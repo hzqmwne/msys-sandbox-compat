@@ -259,7 +259,7 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
                                       &module, sizeof(module)) && rva < module.SizeOfImage,
               "test loader entry range");
         startup_entry = native + rva;
-        host_log(LogLevel::info, "[launcher] experimental loader RVA=%lx\n", rva);
+        host_log(LogLevel::info, "[loader-experiment] experimental loader RVA=%lx\n", rva);
     }
 #endif
     check(startup_entry != 0, "loader startup entry");
