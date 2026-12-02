@@ -239,8 +239,16 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
         GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "LdrInitializeThunk"));
 #ifdef MSYS_SANDBOX_COMPAT_TEST_LOADER
     wchar_t startup_rva[16]{};
-    const auto rva_chars = GetEnvironmentVariableW(L"MSYS_SANDBOX_COMPAT_TEST_LOADER_RVA",
-                                                   startup_rva, _countof(startup_rva));
+    auto rva_chars = GetEnvironmentVariableW(L"MSYS_SANDBOX_COMPAT_TEST_LOADER_RVA",
+                                             startup_rva, _countof(startup_rva));
+#ifdef MSYS_SANDBOX_COMPAT_TEST_LOADER_DEFAULT_RVA
+    if (!rva_chars) {
+        constexpr wchar_t default_rva[] = MSYS_SANDBOX_COMPAT_TEST_LOADER_DEFAULT_RVA;
+        static_assert(_countof(default_rva) <= _countof(startup_rva));
+        memcpy(startup_rva, default_rva, sizeof(default_rva));
+        rva_chars = _countof(default_rva) - 1;
+    }
+#endif
     if (rva_chars) {
         check(rva_chars < _countof(startup_rva), "test loader entry value");
         wchar_t *end = nullptr;

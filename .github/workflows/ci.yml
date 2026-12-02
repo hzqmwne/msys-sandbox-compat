@@ -54,7 +54,9 @@ jobs:
     if: >-
       inputs.suite != 'upstream-msys2' && inputs.suite != 'versions' &&
       !(github.ref_name == 'codex/ci-compat-matrix' &&
-        (contains(github.event.head_commit.message, '[versions]') || contains(github.event.head_commit.message, '[psec-loader]')))
+        (contains(github.event.head_commit.message, '[versions]') ||
+         contains(github.event.head_commit.message, '[psec-loader]') ||
+         contains(github.event.head_commit.message, '[psec-loader-full]')))
     needs: build
     uses: ./.github/workflows/compatibility-hosts.yml
     with:
@@ -76,6 +78,69 @@ jobs:
       versions-only: >-
         ${{ inputs.suite == 'versions' ||
           (github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[versions]')) }}
+
+  x64-loader-full:
+    if: github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[psec-loader-full]')
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build both x64 startup variants
+        shell: pwsh
+        run: |
+          .\build.ps1 -Configuration Release -Tests -Tools
+          . .\tools\msvc-env.ps1
+          & $cmake --install build --prefix build/loader-baseline --component Runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          New-Item -ItemType Directory -Force build/loader-baseline-build/tests | Out-Null
+          Copy-Item -LiteralPath build/bin -Destination build/loader-baseline-build -Recurse
+          Copy-Item -LiteralPath build/tests/bin -Destination build/loader-baseline-build/tests -Recurse
+          $rva = .\tests\ci\experiment-x64-loader.ps1 -BuildDirectory build -EvidenceDirectory build/loader-full-evidence/symbols -ResolveOnly
+          if ($rva -notmatch '^[a-f0-9]+$') { throw 'Invalid loader RVA' }
+          "Direct x64 loader RVA=$rva"
+          & $cmake -S . -B build "-DMSYS_SANDBOX_COMPAT_TEST_LOADER_DEFAULT_RVA=$rva"
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $cmake --build build --target msys-sandbox-compat msys-sandbox-compat-shim
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          & $cmake --install build --prefix build/loader-delayed --component Runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Prepare the x64 runtimes
+        shell: pwsh
+        run: .\tests\ci\install-runtimes.ps1 -Root C:/loader-full-runtimes
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        id: msys2
+        with:
+          msystem: MSYS
+          location: C:/loader-full-runtimes/msys
+          update: true
+          install: perl
+      - name: Compare ordinary and RestrictedToken workloads
+        shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $failed = @()
+          foreach ($variant in 'baseline','delayed') {
+            $evidence = "build/loader-full-evidence/$variant"
+            $binaries = if ($variant -eq 'baseline') { 'build/loader-baseline-build/bin' } else { 'build/bin' }
+            try {
+              .\tests\ci\run-compat.ps1 -PackageDirectory "build/loader-$variant" -BinaryDirectory $binaries `
+                -RuntimeDirectory C:/loader-full-runtimes -Msys2Root $env:MSYS_ROOT -Mode Token `
+                -WorkDirectory "C:/loader-full-work/$variant" -EvidenceDirectory $evidence
+            } catch {
+              Write-Output ($_ | Out-String)
+              $failed += $variant
+            }
+          }
+          if ($failed) { throw "Runtime matrix failed: $($failed -join ', ')" }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: x64-loader-full-evidence
+          path: build/loader-full-evidence/
+          if-no-files-found: ignore
 
   x64-loader:
     if: github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[psec-loader]')

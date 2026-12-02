@@ -1,7 +1,8 @@
 #requires -Version 5.1
 param([Parameter(Mandatory)][string]$BuildDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory,
-      [string]$SymbolPath)
+      [string]$SymbolPath,
+      [switch]$ResolveOnly)
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
@@ -38,6 +39,10 @@ if ($symbols.ExitCode -ne 0 -or !$base.Success -or !$foundContinue -or $beforeCo
 $callee = $beforeContinue[0]
 $rva = ([Convert]::ToUInt64($callee.Groups[2].Value.Replace('`',''),16) -
     [Convert]::ToUInt64($base.Groups[1].Value.Replace('`',''),16)).ToString('x')
+if ($ResolveOnly) {
+    Write-Output $rva
+    return
+}
 Write-Output "Direct x64 thunk callee=$($callee.Groups[1].Value) RVA=$rva"
 
 $layoutOnly = @('--no-conpty','--trace','--disable-module','dll-placement',

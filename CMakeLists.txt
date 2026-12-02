@@ -90,6 +90,17 @@ endif()
 
 include(CTest)
 if(BUILD_TESTING)
+  set(MSYS_SANDBOX_COMPAT_TEST_LOADER_DEFAULT_RVA "" CACHE STRING
+    "Test-only startup RVA for a separate x64 regression build")
+  if(MSYS_SANDBOX_COMPAT_TEST_LOADER_DEFAULT_RVA)
+    if(NOT MSYS_SANDBOX_COMPAT_TEST_LOADER_DEFAULT_RVA MATCHES "^[0-9A-Fa-f]+$")
+      message(FATAL_ERROR "The test loader RVA must be hexadecimal")
+    endif()
+    foreach(target msys-sandbox-compat msys-sandbox-compat-shim)
+      target_compile_definitions(${target} PRIVATE MSYS_SANDBOX_COMPAT_TEST_LOADER
+        MSYS_SANDBOX_COMPAT_TEST_LOADER_DEFAULT_RVA=L"${MSYS_SANDBOX_COMPAT_TEST_LOADER_DEFAULT_RVA}")
+    endforeach()
+  endif()
   add_compat_host(msys-sandbox-compat-loader-experiment)
   set_target_properties(msys-sandbox-compat-loader-experiment PROPERTIES EXCLUDE_FROM_ALL TRUE)
   target_compile_definitions(msys-sandbox-compat-loader-experiment PRIVATE MSYS_SANDBOX_COMPAT_TEST_LOADER)
