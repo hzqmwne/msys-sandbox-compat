@@ -1,6 +1,7 @@
 #pragma once
 
 #include "msys_sandbox_compat/agent.h"
+#include "msys_sandbox_compat/pe_view.h"
 #include <array>
 #include <filesystem>
 #include <vector>
@@ -19,6 +20,8 @@ struct AgentImage {
     void relocate(uintptr_t base);
 };
 
-AgentImage load_agent_image(const std::filesystem::path &path, uint32_t required_hooks);
-AgentImage load_agent_image(const BYTE *bytes, size_t size, uint32_t required_hooks);
+AgentImage load_agent_image(const std::filesystem::path &path, uint32_t required_hooks,
+                            ImageAbi abi = ImageAbi::x64);
+AgentImage load_agent_image(const BYTE *bytes, size_t size, uint32_t required_hooks,
+                            ImageAbi abi = ImageAbi::x64);
 } // namespace msys_sandbox_compat

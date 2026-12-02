@@ -1,4 +1,5 @@
 #include "host.h"
+#include "target_image.h"
 #include <cstdarg>
 #include <cstdio>
 #include <fcntl.h>
@@ -84,12 +85,14 @@ void check_nt(NTSTATUS status, const char *operation) {
         throw std::runtime_error(std::string(operation) + detail);
     }
 }
-NativeApi resolve_api(const AgentState &state) {
+namespace {
+template <typename Entry>
+NativeApi resolve_api_entries(const AgentState &state, Entry entry) {
     NativeApi api{};
-    auto module = GetModuleHandleW(L"ntdll.dll");
 #define RESOLVE(field, name)                                                                       \
-    api.field = reinterpret_cast<decltype(api.field)>(GetProcAddress(module, name));               \
-    check(api.field != nullptr, name)
+    api.field = reinterpret_cast<decltype(api.field)>(entry(name));                                \
+    if (!api.field)                                                                               \
+        throw std::runtime_error("could not resolve " name)
     RESOLVE(allocate, "NtAllocateVirtualMemory");
     RESOLVE(free, "NtFreeVirtualMemory");
     RESOLVE(read, "NtReadVirtualMemory");
@@ -147,6 +150,27 @@ NativeApi resolve_api(const AgentState &state) {
         RESOLVE(add_function_table, "RtlAddFunctionTable");
     }
 #undef RESOLVE
+    return api;
+}
+}
+
+NativeApi resolve_api(const AgentState &state) {
+    const auto module = GetModuleHandleW(L"ntdll.dll");
+    return resolve_api_entries(state, [module](const char *name) { return GetProcAddress(module, name); });
+}
+
+NativeApi resolve_target_api(const AgentState &state, const TargetNtdll &target) {
+    auto api = resolve_api_entries(state, [&](const char *name) { return target.entry(name); });
+    if (state.trace) {
+        api.write_file = reinterpret_cast<WriteFile>(target.entry("NtWriteFile"));
+        if (!api.write_file)
+            throw std::runtime_error("could not resolve target NtWriteFile");
+        if (state.trace_file) {
+            api.duplicate_object = reinterpret_cast<DuplicateObject>(target.entry("NtDuplicateObject"));
+            if (!api.duplicate_object)
+                throw std::runtime_error("could not resolve target NtDuplicateObject");
+        }
+    }
     return api;
 }
 } // namespace msys_sandbox_compat

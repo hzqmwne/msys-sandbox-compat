@@ -18,6 +18,8 @@ void check(bool success, const char *operation);
 void check_nt(NTSTATUS status, const char *operation);
 void redirect_host_stderr(HANDLE handle);
 NativeApi resolve_api(const AgentState &state);
+class TargetNtdll;
+NativeApi resolve_target_api(const AgentState &state, const TargetNtdll &target);
 AgentState *inherited_agent();
 HANDLE prepare_ipc_directory(AgentState &state);
 BOOL create_root(PCWSTR executable, PWSTR command, STARTUPINFOEXW &startup, bool conpty,

@@ -12,7 +12,7 @@ void require(bool condition, const char *message) {
 }
 } // namespace
 
-AgentImage load_agent_image(const std::filesystem::path &path, uint32_t required_hooks) {
+AgentImage load_agent_image(const std::filesystem::path &path, uint32_t required_hooks, ImageAbi abi) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     require(input.good(), "open agent DLL");
     const auto bytes = static_cast<std::streamoff>(input.tellg());
@@ -21,16 +21,15 @@ AgentImage load_agent_image(const std::filesystem::path &path, uint32_t required
     input.seekg(0);
     require(static_cast<bool>(input.read(reinterpret_cast<char *>(raw.data()), bytes)),
             "read agent DLL");
-    return load_agent_image(raw.data(), raw.size(), required_hooks);
+    return load_agent_image(raw.data(), raw.size(), required_hooks, abi);
 }
 
-AgentImage load_agent_image(const BYTE *raw, size_t raw_size, uint32_t required_hooks) {
+AgentImage load_agent_image(const BYTE *raw, size_t raw_size, uint32_t required_hooks, ImageAbi abi) {
     const PeView file(raw, raw_size);
     const auto pe = file.headers();
-    require(pe && pe->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
-                (pe->FileHeader.Characteristics & IMAGE_FILE_DLL) &&
+    require(pe && (pe->FileHeader.Characteristics & IMAGE_FILE_DLL) &&
                 pe->OptionalHeader.NumberOfRvaAndSizes >= IMAGE_NUMBEROF_DIRECTORY_ENTRIES,
-            "agent must be an AMD64 PE DLL");
+            "agent must be a supported PE DLL");
     const auto &header = pe->OptionalHeader;
     const auto &directories = header.DataDirectory;
     require(!header.AddressOfEntryPoint && !directories[IMAGE_DIRECTORY_ENTRY_IMPORT].Size &&
@@ -62,9 +61,10 @@ AgentImage load_agent_image(const BYTE *raw, size_t raw_size, uint32_t required_
     }
 
     const PeView image(result.mapped.data(), result.mapped.size());
+    require(abi != ImageAbi::unknown && image.abi() == abi, "agent DLL ABI does not match the target");
     const auto abi_rva = image.exported_rva("g_agent_abi");
-    const auto abi = abi_rva ? image.at<uint32_t>(abi_rva) : nullptr;
-    require(abi && *abi == agent_abi, "agent state version");
+    const auto state_abi = abi_rva ? image.at<uint32_t>(abi_rva) : nullptr;
+    require(state_abi && *state_abi == agent_abi, "agent state version");
     result.state = image.exported_rva("g_agent_state");
     result.thunks = image.exported_rva("g_agent_thunks");
     result.stack_probe = image.exported_rva("g_native_chkstk");
@@ -77,13 +77,13 @@ AgentImage load_agent_image(const BYTE *raw, size_t raw_size, uint32_t required_
     NativeApi unused{};
     visit_hooks(unused, [&](HookId id, const char *name, const auto &) {
         if (required_hooks & bit(id)) {
-            const auto rva = image.exported_rva(name);
+            const auto rva = image.entry_rva(name, header.ImageBase, abi);
             require(rva != 0, "agent DLL missing required hook export");
             result.entries[static_cast<size_t>(id)] = rva;
         }
     });
     auto &startup = result.entries[static_cast<size_t>(HookId::startup)];
-    startup = image.exported_rva("start_agent");
+    startup = image.entry_rva("start_agent", header.ImageBase, abi);
     require(startup != 0, "agent DLL missing startup export");
     return result;
 }
