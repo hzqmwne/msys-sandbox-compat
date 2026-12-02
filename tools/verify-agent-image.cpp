@@ -8,7 +8,12 @@ using namespace msys_sandbox_compat;
 int wmain(int argc, wchar_t **argv) try {
     if (argc != 2)
         throw std::runtime_error("expected one agent DLL path");
-    auto agent = load_agent_image(argv[1], UINT32_MAX);
+#if defined(_M_ARM64) && !defined(_M_ARM64EC)
+    constexpr auto abi = ImageAbi::arm64;
+#else
+    constexpr auto abi = ImageAbi::x64;
+#endif
+    auto agent = load_agent_image(argv[1], UINT32_MAX, abi);
     const PeView image(agent.mapped.data(), agent.mapped.size());
     const auto &pe = *image.headers();
     const auto sections = image.sections(pe);

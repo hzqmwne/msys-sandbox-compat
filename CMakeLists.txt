@@ -36,10 +36,26 @@ if(MSYS_SANDBOX_COMPAT_TOOLS_ONLY)
   return()
 endif()
 
-if(NOT CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
-  message(FATAL_ERROR "The shim and agent currently require an AMD64 target")
+if(CMAKE_GENERATOR_PLATFORM MATCHES "^ARM64EC($|,)" OR
+   CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64EC")
+  message(FATAL_ERROR "The ARM64EC no-CRT agent startup is not available yet")
+elseif(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
+  if(CMAKE_VERSION VERSION_LESS "3.26")
+    message(FATAL_ERROR "The native ARM64 build requires CMake 3.26 or later for ASM_MARMASM")
+  endif()
+  if(BUILD_TESTING)
+    message(FATAL_ERROR "The current CTest fixtures require an AMD64 target")
+  endif()
+  enable_language(ASM_MARMASM)
+  set(stack_probe src/agent/stack_probe_arm64.asm)
+  set(agent_resource_id 102)
+elseif(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
+  enable_language(ASM_MASM)
+  set(stack_probe src/agent/stack_probe.asm)
+  set(agent_resource_id 101)
+else()
+  message(FATAL_ERROR "The shim and agent require AMD64 or native ARM64")
 endif()
-enable_language(ASM_MASM)
 
 # Shared sources are compiled separately under each target's CRT/stack rules.
 function(add_compat_hook_backend target)
@@ -56,7 +72,7 @@ set(compat_core src/core/identify.cpp src/core/process.cpp src/core/image_layout
 add_library(msys-sandbox-compat-agent SHARED ${compat_core}
   src/core/security_context.cpp src/core/object_security.cpp
   src/agent/hooks.cpp src/agent/ipc_hooks.cpp src/agent/image_hooks.cpp
-  src/agent/security_hooks.cpp src/agent/startup.cpp src/agent/memory.cpp src/agent/stack_probe.asm)
+  src/agent/security_hooks.cpp src/agent/startup.cpp src/agent/memory.cpp ${stack_probe})
 add_compat_hook_backend(msys-sandbox-compat-agent)
 target_include_directories(msys-sandbox-compat-agent PRIVATE include)
 target_compile_options(msys-sandbox-compat-agent PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GS-> $<$<COMPILE_LANGUAGE:CXX>:/GR-> $<$<COMPILE_LANGUAGE:CXX>:/Zl> $<$<COMPILE_LANGUAGE:CXX>:/Oi-> $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->)
@@ -91,7 +107,7 @@ enable_language(RC)
 set(agent_resource_template "${CMAKE_CURRENT_BINARY_DIR}/agent-resource-$<CONFIG>.rc.in")
 set(agent_resource "${CMAKE_CURRENT_BINARY_DIR}/agent-resource-$<CONFIG>.rc")
 file(GENERATE OUTPUT "${agent_resource_template}" CONTENT
-  "101 RCDATA \"$<TARGET_FILE:msys-sandbox-compat-agent>\"\n")
+  "${agent_resource_id} RCDATA \"$<TARGET_FILE:msys-sandbox-compat-agent>\"\n")
 add_custom_command(OUTPUT "${agent_resource}"
   COMMAND "${CMAKE_COMMAND}" -E copy "${agent_resource_template}" "${agent_resource}"
   COMMAND "${CMAKE_COMMAND}" -E touch "${agent_resource}"

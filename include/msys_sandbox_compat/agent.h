@@ -117,7 +117,7 @@ struct AgentState {
     }
 };
 
-static_assert(sizeof(void *) == 8, "The agent supports AMD64 only");
+static_assert(sizeof(void *) == 8, "The agent requires a 64-bit target");
 static_assert(hook_count > 0 && hook_count <= sizeof(uint32_t) * CHAR_BIT);
 static_assert(std::is_trivially_copyable_v<AgentState> && std::is_standard_layout_v<AgentState>);
 static_assert(std::is_trivially_copyable_v<ParentStartData> &&
