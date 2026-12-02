@@ -4,6 +4,14 @@
 
 [兼容矩阵](docs/zh-CN/compatibility.md)记录了实际验收的环境。
 
+## 0.1.2
+
+- 支持直接导入 `cygwin1.dll` 的 Cygwin x64 可执行文件。shim 会识别该运行时，按 Cygwin 处理进程启动、fork 地址布局和 IPC 兼容。 [兼容矩阵](docs/zh-CN/compatibility.md)
+- `psec-run` 默认静默。用 `--log-level` 启用诊断，用 `--log-file` 将诊断与目标进程的标准流分开，并可用 `--psec-trace=FILE` 在目标退出后收集原生 PSEC Learning Mode ETL。 [PSEC 启动器选项](docs/zh-CN/getting-started.md#低层入口)
+- 两个发布程序均支持 `-V` 和 `--version`。
+- 适配 MSYS PTY 事件的显式 DACL，使相应的受限进程可以打开这些事件。agent 在进程堆可用后再注册展开表。
+- 精简的 Windows x64 Runtime ZIP 包含内嵌 agent 的 shim、独立的 `psec-run` 和许可声明。开发构建还会生成 `msys-sandbox-compat-agent.dll`。
+
 ## 0.1.1
 
 - 将 MSYS 创建时的临时预留从 `[24,64)` 扩大到 `[8,64)` GiB，使早期 Windows 分配避开受影响 DLL 的低位首选地址。创建者在交还子线程前释放预留。 [设计决定](docs/zh-CN/decisions/0011-release-heap-reservations-before-start.md)

@@ -4,6 +4,14 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 The [compatibility matrix](docs/compatibility.md) records where the changes have been tested.
 
+## 0.1.2
+
+- Support x64 Cygwin executables that directly import `cygwin1.dll`. The shim selects the Cygwin runtime for process startup, fork layout, and IPC compatibility. [Compatibility matrix](docs/compatibility.md#msys-and-windows-versions)
+- Make `psec-run` quiet by default. Use `--log-level` to enable diagnostics, `--log-file` to write them separately from the target's streams, and `--psec-trace=FILE` to collect a native PSEC Learning Mode ETL after the target exits. [PSEC launcher options](docs/getting-started.md#command-line-reference)
+- Both release executables accept `-V` and `--version`.
+- Adapt explicit DACLs on MSYS PTY events so the relevant restricted process can open them. Defer agent unwind registration until the process heap is available.
+- Ship a compact Windows x64 Runtime ZIP with the self-contained shim, standalone `psec-run`, and license notices. Development builds also produce `msys-sandbox-compat-agent.dll`.
+
 ## 0.1.1
 
 - Extend the temporary MSYS process-creation reservation from `[24,64)` to `[8,64)` GiB. This keeps early Windows allocations out of the low preferred addresses used by the affected MSYS DLLs. The creator releases the reservation before handing off the child thread. [Design decision](docs/decisions/0011-release-heap-reservations-before-start.md)
