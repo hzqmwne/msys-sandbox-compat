@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <winternl.h>
 #include <psapi.h>
 #include <algorithm>
 #include <array>
@@ -8,6 +9,9 @@
 #include <cstring>
 #include <cwchar>
 #include <vector>
+
+extern "C" NTSYSAPI NTSTATUS NTAPI NtMapViewOfSection(HANDLE, HANDLE, PVOID *, ULONG_PTR, SIZE_T,
+                                                     PLARGE_INTEGER, PSIZE_T, ULONG, ULONG, ULONG);
 
 namespace {
 #if defined(_M_ARM64EC)
@@ -233,6 +237,28 @@ bool inspect_child(const PROCESS_INFORMATION &child, const wchar_t *file) {
         print_entry(ntdll, hybrid, name, ntdll.exported(name));
     return ntdll.exported("LdrInitializeThunk") != 0;
 }
+
+int trace_map_entry() {
+    const auto module = GetModuleHandleW(L"ntdll.dll");
+    const auto lookup = reinterpret_cast<decltype(&NtMapViewOfSection)>(
+        GetProcAddress(module, "NtMapViewOfSection"));
+    if (!lookup)
+        return 2;
+    // An invalid section handle exercises the entry without mapping a view.
+    PVOID address = nullptr;
+    SIZE_T size = 0;
+    std::puts("ROUTE_BEGIN import");
+    std::fflush(stdout);
+    const auto imported = NtMapViewOfSection(nullptr, GetCurrentProcess(), &address, 0, 0, nullptr,
+                                             &size, 2, 0, PAGE_READONLY);
+    std::printf("ROUTE_END import status=%08lx\n", static_cast<unsigned long>(imported));
+    std::puts("ROUTE_BEGIN lookup");
+    std::fflush(stdout);
+    const auto resolved = lookup(nullptr, GetCurrentProcess(), &address, 0, 0, nullptr,
+                                 &size, 2, 0, PAGE_READONLY);
+    std::printf("ROUTE_END lookup status=%08lx\n", static_cast<unsigned long>(resolved));
+    return imported < 0 && imported == resolved ? 0 : 2;
+}
 }
 
 int wmain(int argc, wchar_t **argv) {
@@ -253,6 +279,8 @@ int wmain(int argc, wchar_t **argv) {
     }
     if (argc != 2)
         return 2;
+    if (std::wcscmp(argv[1], L"--runtime-route") == 0)
+        return trace_map_entry();
     STARTUPINFOW startup{};
     startup.cb = sizeof(startup);
     PROCESS_INFORMATION child{};

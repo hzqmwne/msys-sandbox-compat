@@ -7,6 +7,12 @@ on:
       - '.github/workflows/arm-entry-diagnostics.yml'
       - 'unused/ci/v0.2.0/entry-diagnostics/**'
   workflow_dispatch:
+    inputs:
+      probe:
+        type: choice
+        description: Entry probe to run
+        options: [startup, runtime-route]
+        default: startup
 
 permissions:
   contents: read
@@ -21,7 +27,10 @@ jobs:
           persist-credentials: false
       - name: Inspect the three executable ABIs
         shell: pwsh
-        run: ./unused/ci/v0.2.0/entry-diagnostics/run.ps1 -Root C:/abi-entries
+        env:
+          ENTRY_PROBE: ${{ inputs.probe || 'runtime-route' }}
+        run: |
+          ./unused/ci/v0.2.0/entry-diagnostics/run.ps1 -Root C:/abi-entries -RuntimeRoute:($env:ENTRY_PROBE -eq 'runtime-route')
       - uses: actions/upload-artifact@v7
         if: always()
         with:
