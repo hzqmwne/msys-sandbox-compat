@@ -28,7 +28,7 @@ Build the development tools and fixtures with Windows PowerShell 5.1 or PowerShe
 
 | Suite | Checks |
 |---|---|
-| `inline-hook-test` | MinHook relocation plans, logical addresses and RIP displacements, instruction and page boundaries, chaining, batch installation, relay scope, and page protection restoration |
+| `inline-hook-test` | Detours relocation plans, logical addresses and RIP displacements, instruction and page boundaries, chaining, batch installation, relay scope, and page protection restoration |
 | `identify-test` | Direct and transitive imports, PE headers across read boundaries, and recognition results on preparation failure. Verifies that disabling EXE placement skips path queries and file reopen, and that preflight opens only the target EXE |
 | `object-security-test` | Minimum ACE additions, enabled groups, empty and NULL ACLs, unchanged input, and owner/group/SACL/control preservation in both descriptor formats |
 | `stream-write-test` | Consecutive short writes, zero progress, and write failure in the ConPTY forwarding loop |

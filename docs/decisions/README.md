@@ -14,7 +14,7 @@ These records describe the decisions in effect at the time. For current behavior
 | [0006](0006-opt-in-native-relay.md) | Opt-in native creation relay | Accepted. Default and architecture scope were updated by 0013, token comparison removed by 0018 |
 | [0007](0007-production-artifacts.md) | Separate the shim from the PSEC test tool | Accepted |
 | [0008](0008-adapt-requested-object-acls.md) | Adapt the current object ACL | Accepted. The baseline and creation DACL behavior were updated by 0016 and 0017 |
-| [0009](0009-minhook-relocation-backend.md) | MinHook relocation for ntdll entry points | Accepted |
+| [0009](0009-minhook-relocation-backend.md) | MinHook relocation for ntdll entry points | Superseded by Detours |
 | [0010](0010-reserve-cygheap-at-creation.md) | Reserve cygheap at its original address during creation | Superseded by 0011 |
 | [0011](0011-release-heap-reservations-before-start.md) | Release temporary reservations before MSYS starts | Accepted |
 | [0012](0012-prefer-dll-image-base-at-map.md) | Prefer the PE base for eligible DLL mappings | Accepted |

@@ -29,9 +29,7 @@ enum class HookPlanError { none, input, instruction, branch, range, capacity };
 
 // Pure planning boundary. The installer owns remote reads, verification,
 // protection, writes and instruction-cache flush. The caller terminates the
-// suspended new process on failure. The entry patch is
-// always E9 rel32 to handler; a future Detours backend can replace this
-// implementation without changing callers or state.
+// suspended new process on failure. The x64 entry patch is E9 rel32 to handler.
 HookPlanError plan_inline_hook(const HookRequest &request, HookPlan &plan);
 
 } // namespace msys_sandbox_compat

@@ -145,6 +145,33 @@ void planner_cases() {
     request.trampoline = 0x10000000000ULL;
     check(plan_inline_hook(request, plan) == HookPlanError::range, "rip-out-of-range");
     request.trampoline = 0x120000;
+    const BYTE indirect[] = {0xff, 0x25, 0x78, 0x56, 0x34, 0x12};
+    memcpy(source, indirect, sizeof(indirect));
+    result = plan_inline_hook(request, plan);
+    memcpy(&offset, plan.trampoline + 2, 4);
+    check(result == HookPlanError::none && plan.consumed == sizeof(indirect) &&
+              request.trampoline + 6 + offset == request.target + 6 + 0x12345678,
+          "remote-indirect-jump-keeps-pointer-slot");
+
+    const BYTE hinted_branch[] = {0x2e, 0x75, 0x20, 0x90, 0x90};
+    memcpy(source, hinted_branch, sizeof(hinted_branch));
+    result = plan_inline_hook(request, plan);
+    memcpy(&offset, plan.trampoline + 3, 4);
+    check(result == HookPlanError::none && plan.trampoline[0] == 0x2e &&
+              plan.trampoline[1] == 0x0f && plan.trampoline[2] == 0x85 &&
+              request.trampoline + 7 + offset == request.target + 3 + 0x20,
+          "prefixed-short-branch-uses-logical-addresses");
+
+    const BYTE far_call[] = {0xe8, 0x20, 0, 0, 0};
+    memcpy(source, far_call, sizeof(far_call));
+    request.trampoline = 0x10000000000ULL;
+    result = plan_inline_hook(request, plan);
+    uintptr_t address = 0;
+    memcpy(&address, plan.trampoline + 8, sizeof(address));
+    check(result == HookPlanError::none && plan.trampoline[0] == 0xff &&
+              plan.trampoline[1] == 0x15 && address == request.target + 5 + 0x20,
+          "remote-call-outside-rel32-uses-absolute-target");
+    request.trampoline = 0x120000;
     request.handler = 0x10000000000ULL;
     check(plan_inline_hook(request, plan) == HookPlanError::range, "entry-out-of-range");
     request.handler = 0x110000;

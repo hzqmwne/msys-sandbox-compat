@@ -1,6 +1,6 @@
 # ADR-0009：以 MinHook 核心搬迁 ntdll 入口，隔离后端接口
 
-状态：Accepted，2026-10-26。接续 [ADR-0008](0008-adapt-requested-object-acls.md) 的早期运行依赖约束。
+状态已由 Detours 搬迁后端取代。原决定于 2026-10-26 接续 [ADR-0008](0008-adapt-requested-object-acls.md) 的早期运行依赖约束。
 
 ## 背景
 
@@ -20,6 +20,10 @@ agent 继续无 CRT 初始化、普通/延迟导入、TLS、全局构造、DllMa
 
 ## 后果
 
-指令与缓冲边界、相对地址可达性及内部跳转正确性属于后端必要检查。不支持的输入明确失败；具体指令覆盖与上游适配差异集中在源码的 `third_party/minhook/README.md`。
+指令与缓冲边界、相对地址可达性及内部跳转正确性属于后端必要检查。不支持的输入明确失败。
 
 已有 hook 的合成执行测试不等于特定安全产品的兼容承诺。验收入口见 [测试说明](../testing.md)，不将缓冲大小、内部字段及测试数量固化为架构约定。
+
+## Detours 替换
+
+x64 后端改用 Detours `cb7bae55bcb2cf734ca77547602bfbe239d033e8` 的离线解码器，适配有界输入和目标进程地址。搬迁计划和挂起进程的安装器沿用原有接口。指令块和跳转串接策略仍有 MinHook 衍生代码，因此随包保留原许可证。Detours 源码和适配记录见 `third_party/detours/README.md`。
