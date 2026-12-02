@@ -18,6 +18,9 @@ on:
       launchers:
         type: boolean
         default: false
+      x64_only:
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -28,11 +31,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - host: windows-2025
-            mode: Token
-          - host: windows-11-arm
-            mode: Psec
+        include: >-
+          ${{ fromJSON(inputs.x64_only && '[{"host":"windows-2025","mode":"Token"}]' ||
+            '[{"host":"windows-2025","mode":"Token"},{"host":"windows-11-arm","mode":"Psec"}]') }}
     runs-on: ${{ matrix.host }}
     timeout-minutes: 40
     steps:

@@ -63,6 +63,9 @@ jobs:
       artifact: compatibility-build
       archive: ci-package.zip
       core: ${{ inputs.suite != 'launchers' }}
+      x64_only: >-
+        ${{ github.ref_name == 'codex/ci-compat-matrix' &&
+          contains(github.event.head_commit.message, '[detours-x64]') }}
       launchers: >-
         ${{ inputs.suite == 'all' || inputs.suite == 'launchers' ||
           (github.ref_name == 'codex/ci-compat-matrix' && contains(github.event.head_commit.message, '[launchers]')) }}
