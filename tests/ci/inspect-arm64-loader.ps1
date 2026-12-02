@@ -208,11 +208,10 @@ foreach ($scenario in $scenarios) {
         $result.Output -notmatch '(?m)^NtCreateUserProcess=[a-f0-9]+\s*$')) {
         $missing += $scenario.Name
     } elseif ($scenario.Marker) {
-        if ($result.Output -notmatch '(?m)^LOADER_CONTEXT_MARKER_SELECTED\s*$') {
-            $missing += $scenario.Name
-        }
-        Write-Output ('Context result {0} entered-amd64-marker={1}' -f $scenario.Name,
-            ($result.Output -match '(?m)^LOADER-EXPERIMENT-AMD64-ENTRY\s*$'))
+        $entered = $result.Output -match '(?m)^LOADER-EXPERIMENT-AMD64-ENTRY\s*$'
+        if ($result.ExitCode -ne 37 -or !$entered -or
+            $result.Output -notmatch '(?m)^LOADER_CONTEXT_MARKER_SELECTED\s*$') { $missing += $scenario.Name }
+        Write-Output ('Context result {0} entered-amd64-marker={1}' -f $scenario.Name,$entered)
     }
 }
 if ($missing) { throw "Missing loader trace milestones: $($missing -join ', ')" }

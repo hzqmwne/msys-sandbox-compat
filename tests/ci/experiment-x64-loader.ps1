@@ -9,25 +9,36 @@ $build = (Resolve-Path -LiteralPath $BuildDirectory).Path
 $evidence = (New-Item -ItemType Directory -Force $EvidenceDirectory).FullName
 $state = New-TestWorkDirectory 'loader-experiment' $build
 if (!$SymbolPath) {
-    $SymbolPath = "srv*$state/symbols*https://msdl.microsoft.com/download/symbols"
+    $SymbolPath = 'srv*' + (Join-Path $state 'symbols') + '*https://msdl.microsoft.com/download/symbols'
 }
 $cdb = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Debuggers/x64/cdb.exe'
 $probe = Join-Path $build 'tests/bin/native-probe.exe'
 $fixed = Join-Path $build 'tests/bin/import-name/import-name-fixed.exe'
 $shim = Join-Path $build 'bin/msys-sandbox-compat-loader-experiment.exe'
 $commands = Join-Path $state 'symbols.cdb'
-[IO.File]::WriteAllLines($commands,@('.reload /f ntdll.dll','lm m ntdll','x ntdll!*LdrpInitialize*','q'))
+[IO.File]::WriteAllLines($commands,@('.reload /f ntdll.dll','lm m ntdll',
+    'x ntdll!*LdrpInitialize*','u ntdll!LdrInitializeThunk L10','q'))
 $symbols = Invoke-TestProcess (New-TestProcessInfo $cdb @('-G','-y',$SymbolPath,'-cf',$commands,$probe) $state) 90000
 Save-TestOutput $symbols $evidence 'x64-loader-symbols'
 $base = [regex]::Match($symbols.Output,'(?m)^([a-f0-9]+`[a-f0-9]+)[ \t]+[a-f0-9]+`[a-f0-9]+[ \t]+ntdll[ \t]')
-$entry = [regex]::Match($symbols.Output,'(?m)^([a-f0-9]+`[a-f0-9]+)[ \t]+ntdll!LdrpInitialize[ \t]+\(')
-if ($symbols.ExitCode -ne 0 -or !$base.Success -or !$entry.Success) {
+# A hotpatched image can have more than one symbol with this name. The direct
+# call in the exported thunk is the candidate, even with only export symbols.
+$directCallPattern = '(?m)^[a-f0-9`]+[ \t]+e8[a-f0-9]{8}[ \t]+call[ \t]+([^\r\n]+?)[ \t]+\(([a-f0-9`]+)\)'
+$beforeContinue = @()
+$foundContinue = $false
+foreach ($call in [regex]::Matches($symbols.Output,$directCallPattern)) {
+    if ($call.Groups[1].Value -eq 'ntdll!NtContinue') { $foundContinue = $true; break }
+    $beforeContinue += $call
+}
+if ($symbols.ExitCode -ne 0 -or !$base.Success -or !$foundContinue -or $beforeContinue.Count -ne 1) {
     Write-Output $symbols.Output
     Write-Output $symbols.Error
-    throw 'Missing exact x64 LdrpInitialize symbol'
+    throw 'Could not identify a unique x64 startup call before NtContinue'
 }
-$rva = ([Convert]::ToUInt64($entry.Groups[1].Value.Replace('`',''),16) -
+$callee = $beforeContinue[0]
+$rva = ([Convert]::ToUInt64($callee.Groups[2].Value.Replace('`',''),16) -
     [Convert]::ToUInt64($base.Groups[1].Value.Replace('`',''),16)).ToString('x')
+Write-Output "Direct x64 thunk callee=$($callee.Groups[1].Value) RVA=$rva"
 
 $layoutOnly = @('--no-conpty','--trace','--disable-module','dll-placement',
     '--disable-module','propagation','--disable-module','ipc','--disable-module','process-dacl',
