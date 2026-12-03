@@ -233,8 +233,8 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
     auto &api = state.api;
     const auto startup_entry = target.entry("LdrInitializeThunk");
     check(startup_entry != 0, "loader startup entry");
-    const auto stack_probe = target.entry("__chkstk");
-    check(stack_probe != 0, "ntdll stack probe");
+    const auto stack_probe = abi == ImageAbi::arm64ec ? 0 : target.entry("__chkstk");
+    check(abi == ImageAbi::arm64ec || stack_probe != 0, "ntdll stack probe");
     auto remote = allocate_agent(process, originals, target, mapped.size());
     check(remote != nullptr, "allocate agent near ntdll");
     state.self_base = reinterpret_cast<uintptr_t>(remote);
@@ -251,6 +251,15 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
     const auto startup = static_cast<size_t>(HookId::startup);
     state.hooks[startup] = {startup_entry, state.self_base + image.entries[startup],
                            state.self_base + image.thunks + startup * hook_trampoline_bytes, instructions};
+    if (image.native_calls) {
+        AgentNativeCalls calls{};
+        calls.trampolines = state.self_base + image.thunks;
+        calls.trampoline_end = calls.trampolines + hook_count * hook_trampoline_bytes;
+        calls.count = AgentNativeCalls::api_count + 1;
+        memcpy(calls.entries, &api, sizeof(api));
+        calls.entries[AgentNativeCalls::api_count] = startup_entry;
+        memcpy(mapped.data() + image.native_calls, &calls, sizeof(calls));
+    }
     memcpy(mapped.data() + image.state, &state, sizeof(state));
     check_nt(originals.write(process, remote, mapped.data(), mapped.size(), nullptr),
              "write agent");

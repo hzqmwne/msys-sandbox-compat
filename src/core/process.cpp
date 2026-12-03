@@ -227,6 +227,12 @@ NTSTATUS stage_startup(const NativeApi &api, HANDLE process, const AgentState &s
 }
 
 NTSTATUS clone_agent(HANDLE process, AgentState &source) {
+#if defined(_M_ARM64EC)
+    // ARM64EC descendants need EC reservations and their own target bindings.
+    (void)process;
+    (void)source;
+    return status_not_supported;
+#else
     auto &api = source.api;
     PVOID remote = reinterpret_cast<void *>(source.self_base);
     SIZE_T size = source.self_size;
@@ -243,6 +249,7 @@ NTSTATUS clone_agent(HANDLE process, AgentState &source) {
     if (status < 0)
         return status;
     return protect_agent(api, process, reinterpret_cast<void *>(source.self_base), source);
+#endif
 }
 
 void agent_log(const AgentState &state, const char *event, ULONG_PTR number) {

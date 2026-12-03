@@ -81,6 +81,21 @@ struct HookSlot {
     HookInstructionSet instructions = HookInstructionSet::x64;
 };
 
+// ARM64EC agents enter before the system's indirect-call dispatcher is ready.
+// The installer fills this read-only section with validated native targets
+// for the agent's own indirect calls.
+struct AgentNativeCalls {
+    static constexpr size_t api_count = sizeof(NativeApi) / sizeof(uintptr_t);
+    uintptr_t trampolines;
+    uintptr_t trampoline_end;
+    size_t count;
+    uintptr_t entries[api_count + 1];
+};
+static_assert(sizeof(NativeApi) % sizeof(uintptr_t) == 0);
+static_assert(offsetof(AgentNativeCalls, count) == 16 && offsetof(AgentNativeCalls, entries) == 24);
+static_assert(AgentNativeCalls::api_count == 31);
+static_assert(hook_trampoline_bytes == 64);
+
 struct ParentStartData {
     uintptr_t image_base;
     wchar_t image_path[image_path_chars];

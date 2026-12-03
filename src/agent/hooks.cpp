@@ -10,6 +10,9 @@ extern "C" {
 __declspec(dllexport) AgentState g_agent_state{};
 extern __declspec(dllexport) const uint32_t g_agent_abi = agent_abi;
 __declspec(dllexport) uintptr_t g_native_chkstk = 0;
+#if defined(_M_ARM64EC)
+extern __declspec(dllexport) const AgentNativeCalls g_agent_native_calls{};
+#endif
 #pragma section(".thunks", read, execute)
 alignas(4) __declspec(allocate(".thunks"))
 __declspec(dllexport) BYTE g_agent_thunks[hook_count][hook_trampoline_bytes] = {{0x90}};
@@ -53,11 +56,21 @@ void register_unwind() {
     if (_InterlockedCompareExchange(&registration, registering, pending) != pending)
         return;
 
-    auto pe = PeView(reinterpret_cast<void *>(state.self_base), state.self_size).headers();
-    auto &table = pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    const PeView image(reinterpret_cast<void *>(state.self_base), state.self_size);
+#if defined(_M_ARM64EC)
+    const auto table = image.arm64ec_unwind(state.self_base);
+    const auto count = table.Size / sizeof(ARM64_RUNTIME_FUNCTION);
+    PVOID handle = nullptr;
+    const auto added = count && state.api.add_growable_function_table(
+        &handle, reinterpret_cast<PRUNTIME_FUNCTION>(state.self_base + table.VirtualAddress),
+        static_cast<DWORD>(count), static_cast<DWORD>(count), state.self_base,
+        state.self_base + state.self_size) == 0;
+#else
+    const auto &table = image.headers()->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
     const auto added = state.api.add_function_table(
         reinterpret_cast<PRUNTIME_FUNCTION>(state.self_base + table.VirtualAddress),
         table.Size / sizeof(RUNTIME_FUNCTION), state.self_base);
+#endif
     _InterlockedExchange(&registration, added ? registered : pending);
 }
 

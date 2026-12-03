@@ -87,7 +87,7 @@ void check_nt(NTSTATUS status, const char *operation) {
 }
 namespace {
 template <typename Entry>
-NativeApi resolve_api_entries(const AgentState &state, Entry entry) {
+NativeApi resolve_api_entries(const AgentState &state, ImageAbi abi, Entry entry) {
     NativeApi api{};
 #define RESOLVE(field, name)                                                                       \
     api.field = reinterpret_cast<decltype(api.field)>(entry(name));                                \
@@ -146,7 +146,9 @@ NativeApi resolve_api_entries(const AgentState &state, Entry entry) {
     if (hooks || state.enabled(Module::exe_placement)) {
         RESOLVE(terminate, "NtTerminateProcess");
     }
-    if (hooks) {
+    if (hooks && abi == ImageAbi::arm64ec) {
+        RESOLVE(add_growable_function_table, "RtlAddGrowableFunctionTable");
+    } else if (hooks) {
         RESOLVE(add_function_table, "RtlAddFunctionTable");
     }
 #undef RESOLVE
@@ -156,11 +158,12 @@ NativeApi resolve_api_entries(const AgentState &state, Entry entry) {
 
 NativeApi resolve_api(const AgentState &state) {
     const auto module = GetModuleHandleW(L"ntdll.dll");
-    return resolve_api_entries(state, [module](const char *name) { return GetProcAddress(module, name); });
+    return resolve_api_entries(state, ImageAbi::x64,
+                               [module](const char *name) { return GetProcAddress(module, name); });
 }
 
 NativeApi resolve_target_api(const AgentState &state, const TargetNtdll &target) {
-    auto api = resolve_api_entries(state, [&](const char *name) { return target.entry(name); });
+    auto api = resolve_api_entries(state, target.abi(), [&](const char *name) { return target.entry(name); });
     if (state.trace) {
         api.write_file = reinterpret_cast<WriteFile>(target.entry("NtWriteFile"));
         if (!api.write_file)

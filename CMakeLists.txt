@@ -38,7 +38,14 @@ endif()
 
 if(CMAKE_GENERATOR_PLATFORM MATCHES "^ARM64EC($|,)" OR
    CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64EC")
-  message(FATAL_ERROR "The ARM64EC no-CRT agent startup is not available yet")
+  if(CMAKE_VERSION VERSION_LESS "3.26")
+    message(FATAL_ERROR "The ARM64EC build requires CMake 3.26 or later for ASM_MARMASM")
+  endif()
+  enable_language(ASM_MARMASM)
+  set(agent_asm src/agent/freestanding_arm64.asm src/agent/freestanding_arm64ec.cpp)
+  set_source_files_properties(src/agent/freestanding_arm64.asm PROPERTIES
+    COMPILE_OPTIONS "-predefine;MSYS_ARM64EC SETL {TRUE}")
+  set(agent_resource_id 103)
 elseif(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
   if(CMAKE_VERSION VERSION_LESS "3.26")
     message(FATAL_ERROR "The native ARM64 build requires CMake 3.26 or later for ASM_MARMASM")
@@ -51,7 +58,7 @@ elseif(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
   set(agent_asm src/agent/stack_probe.asm)
   set(agent_resource_id 101)
 else()
-  message(FATAL_ERROR "The shim and agent require AMD64 or native ARM64")
+  message(FATAL_ERROR "The shim and agent require AMD64, ARM64 or ARM64EC")
 endif()
 
 # Shared sources are compiled separately under each target's CRT/stack rules.

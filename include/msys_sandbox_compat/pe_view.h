@@ -156,12 +156,22 @@ class PeView {
         return 0;
     }
 
+    IMAGE_DATA_DIRECTORY arm64ec_unwind(uintptr_t address) const {
+        const auto pe = headers();
+        const auto data = pe ? hybrid(*pe, address) : nullptr;
+        if (!data || !data->unwind_rva || !data->unwind_size ||
+            !at<unsigned char>(data->unwind_rva, data->unwind_size))
+            return {};
+        return {data->unwind_rva, data->unwind_size};
+    }
+
   private:
     // Layout from llvm/Object/COFF.h, chpe_metadata and associated entries.
     struct HybridMetadata {
         DWORD version, code_map, code_count, entry_points, redirects;
         DWORD dispatch_fields[7];
         DWORD entry_count, redirect_count;
+        DWORD get_x64_information, set_x64_information, unwind_rva, unwind_size;
     };
     struct CodeRange { DWORD start_and_type, size; };
     struct Redirection { DWORD source, destination; };

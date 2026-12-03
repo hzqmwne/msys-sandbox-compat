@@ -16,6 +16,7 @@ struct AgentImage {
     uint32_t state = 0;
     uint32_t thunks = 0;
     uint32_t stack_probe = 0;
+    uint32_t native_calls = 0;
 
     void relocate(uintptr_t base);
 };

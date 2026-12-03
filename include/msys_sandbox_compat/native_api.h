@@ -93,7 +93,10 @@ struct NativeApi {
     CreateEventObject create_event;
     CreateSymbolicLink create_link;
     CreatePipe create_pipe;
-    decltype(&RtlAddFunctionTable) add_function_table;
+    union {
+        decltype(&RtlAddFunctionTable) add_function_table;
+        decltype(&RtlAddGrowableFunctionTable) add_growable_function_table;
+    };
 };
 
 } // namespace msys_sandbox_compat

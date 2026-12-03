@@ -73,6 +73,12 @@ AgentImage load_agent_image(const BYTE *raw, size_t raw_size, uint32_t required_
                 image.at<BYTE>(result.thunks, hook_count * hook_trampoline_bytes) &&
                 result.stack_probe >= header.SizeOfHeaders && image.at<uintptr_t>(result.stack_probe),
             "agent DLL data export ranges");
+    if (abi == ImageAbi::arm64ec) {
+        result.native_calls = image.exported_rva("g_agent_native_calls");
+        require(result.native_calls >= header.SizeOfHeaders &&
+                    image.at<AgentNativeCalls>(result.native_calls),
+                "agent DLL native call targets");
+    }
 
     NativeApi unused{};
     visit_hooks(unused, [&](HookId id, const char *name, const auto &) {

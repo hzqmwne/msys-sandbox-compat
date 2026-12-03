@@ -8,7 +8,9 @@ using namespace msys_sandbox_compat;
 int wmain(int argc, wchar_t **argv) try {
     if (argc != 2)
         throw std::runtime_error("expected one agent DLL path");
-#if defined(_M_ARM64) && !defined(_M_ARM64EC)
+#if defined(_M_ARM64EC)
+    constexpr auto abi = ImageAbi::arm64ec;
+#elif defined(_M_ARM64)
     constexpr auto abi = ImageAbi::arm64;
 #else
     constexpr auto abi = ImageAbi::x64;
@@ -35,10 +37,18 @@ int wmain(int argc, wchar_t **argv) try {
         !in_section(agent.state, sizeof(AgentState), IMAGE_SCN_MEM_WRITE) ||
         !in_section(agent.stack_probe, sizeof(uintptr_t), IMAGE_SCN_MEM_WRITE))
         throw std::runtime_error("agent state, stack probe or trampoline section layout");
-    const auto &exception = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
-    if (!exception.Size || exception.Size % sizeof(RUNTIME_FUNCTION) ||
+    const auto exception = abi == ImageAbi::arm64ec
+                               ? image.arm64ec_unwind(pe.OptionalHeader.ImageBase)
+                               : pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    const auto function_size = abi == ImageAbi::arm64ec ? sizeof(IMAGE_ARM64_RUNTIME_FUNCTION_ENTRY)
+                                                        : sizeof(RUNTIME_FUNCTION);
+    if (!exception.Size || exception.Size % function_size ||
         !in_section(exception.VirtualAddress, exception.Size, IMAGE_SCN_MEM_READ))
         throw std::runtime_error("agent unwind directory section layout");
+    if (agent.native_calls &&
+        (!in_section(agent.native_calls, sizeof(AgentNativeCalls), IMAGE_SCN_MEM_READ) ||
+         in_section(agent.native_calls, sizeof(AgentNativeCalls), IMAGE_SCN_MEM_WRITE)))
+        throw std::runtime_error("agent native call targets must be read-only");
 
     agent.relocate(pe.OptionalHeader.ImageBase);
     puts("Agent DLL verified");
