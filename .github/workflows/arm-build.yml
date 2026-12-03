@@ -12,6 +12,7 @@ on:
       - 'tools/verify-agent-image.cpp'
       - 'tests/CMakeLists.txt'
       - 'tests/fixtures/native-bridge.cpp'
+      - 'unused/ci/v0.2.0/run-mixed-arm.ps1'
 
 permissions:
   contents: read
@@ -19,91 +20,73 @@ permissions:
 jobs:
   native-arm:
     runs-on: windows-11-arm
-    timeout-minutes: 10
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build and install the ARM64 shim
+      - name: Build three agents once and embed the shared set in each shim
         shell: pwsh
         run: |
-          cmake -S . -B build/arm64 -A ARM64 -DBUILD_TESTING=ON
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build/arm64 --config Release --target msys-sandbox-compat-shim native-bridge
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --install build/arm64 --config Release --prefix build/arm64-runtime --component Runtime
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Verify the installed shim activates the ARM64 agent
+          $ErrorActionPreference = 'Stop'
+          $platforms = [ordered]@{ x64 = 'x64'; arm64 = 'ARM64'; arm64ec = 'ARM64EC' }
+          $set = (New-Item -ItemType Directory -Path build/agent-set -Force).FullName
+          foreach ($abi in $platforms.Keys) {
+            cmake -S . -B "build/$abi" -A $platforms[$abi] -DBUILD_TESTING=ON
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake --build "build/$abi" --config Release --target msys-sandbox-compat-agent native-bridge
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            Copy-Item -LiteralPath "build/$abi/bin/msys-sandbox-compat-agent.dll" -Destination "$set/agent-$abi.dll"
+          }
+          $manifestHashes = foreach ($abi in $platforms.Keys) {
+            cmake -S . -B "build/$abi" "-DMSYS_SANDBOX_COMPAT_AGENT_SET=$set" | Out-Host
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake --build "build/$abi" --config Release --target msys-sandbox-compat-shim | Out-Host
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake --install "build/$abi" --config Release --prefix "build/$abi-install" --component Runtime | Out-Host
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $zip = "build/$abi-runtime.zip"
+            Compress-Archive -Path "build/$abi-install/*" -DestinationPath $zip
+            Write-Host "$abi Runtime ZIP SHA-256 $((Get-FileHash $zip -Algorithm SHA256).Hash)"
+            Expand-Archive -LiteralPath $zip -DestinationPath "build/$abi-runtime"
+            (Get-FileHash "build/$abi/agent-manifest.tsv" -Algorithm SHA256).Hash
+          }
+          if (@($manifestHashes | Select-Object -Unique).Count -ne 1) {
+            throw 'The shims were built with different agent manifests'
+          }
+      - name: Verify the selected native hook and suspended relay
         shell: pwsh
         run: |
-          cmake -S unused/ci/v0.2.0/entry-diagnostics -B build/arm64-fixture -A ARM64
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build/arm64-fixture --config Release --target entry-probe
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $shim = (Resolve-Path build/arm64-runtime/bin/msys-sandbox-compat-shim.exe).Path
-          $fixture = (Resolve-Path build/arm64-fixture/Release/entry-probe.exe).Path
-          $log = Join-Path (Get-Location) 'build/arm64-shim.log'
-          $output = & $shim --native-relay=on --terminal=inherit --log-level=trace "--log-file=$log" -- $fixture
-          $exit = $LASTEXITCODE
-          if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
-          $output
-          if ($exit -or ($output -join "`n") -notmatch '(?m)^probe-main abi=arm64\b') {
-            throw "The native fixture did not complete (exit $exit)"
-          }
-          $entry = [regex]::Match(($output -join "`n"), '(?m)^entry NtCreateUserProcess .* bytes=([a-f0-9]{8})')
-          if (!$entry.Success -or ([Convert]::ToUInt32($entry.Groups[1].Value.Substring(6,2),16) -band 0xfc) -ne 0x14) {
-            throw 'NtCreateUserProcess does not have an ARM64 branch installed'
-          }
-          $bridge = (Resolve-Path build/arm64/tests/bin/native-bridge.exe).Path
-          $relayLog = Join-Path (Get-Location) 'build/arm64-relay.log'
-          $relay = & $shim --native-relay=on --terminal=inherit --log-level=trace "--log-file=$relayLog" `
-            -- $bridge --relay --suspended 1 $fixture 2>&1
-          $relayExit = $LASTEXITCODE
-          if (Test-Path -LiteralPath $relayLog) { Get-Content -LiteralPath $relayLog }
-          $relay
-          $text = $relay -join "`n"
-          if ($relayExit -or $text -notmatch '(?m)^probe-main abi=arm64\b' -or
-              [regex]::Matches($text,'(?m)^\[bridge-mode\] relay=1 hooks=1$').Count -ne 2 -or
-              [regex]::Matches($text,'(?m)^\[bridge-mode\] suspended-preserved=1$').Count -ne 2) {
-            throw "ARM64 relay did not preserve the child suspension and activate both bridges (exit $relayExit)"
-          }
-      - name: Verify the installed ARM64EC shim starts x64 and ARM64EC targets
-        shell: pwsh
-        run: |
-          cmake -S . -B build/arm64ec -A ARM64EC -DBUILD_TESTING=ON
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build/arm64ec --config Release --target msys-sandbox-compat-shim native-bridge
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --install build/arm64ec --config Release --prefix build/arm64ec-runtime --component Runtime
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $shim = (Resolve-Path build/arm64ec-runtime/bin/msys-sandbox-compat-shim.exe).Path
-          cmake -S . -B build/x64 -A x64 -DBUILD_TESTING=ON
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build/x64 --config Release --target native-bridge
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          foreach ($arch in 'x64', 'arm64ec') {
-            $fixture = (Resolve-Path "build/$arch/tests/bin/native-bridge.exe").Path
-            $log = Join-Path (Get-Location) "build/arm64ec-shim-$arch.log"
-            & $shim --native-relay=on --terminal=inherit --log-level=trace "--log-file=$log" `
-              -- $fixture --check-arm-process-hook
-            $exit = $LASTEXITCODE
+          $cases = @(
+            @{ Shim = 'arm64'; Root = 'arm64'; Leaf = 'arm64' }
+            @{ Shim = 'arm64ec'; Root = 'x64'; Leaf = 'arm64ec' }
+            @{ Shim = 'x64'; Root = 'arm64'; Leaf = 'x64' }
+          )
+          foreach ($case in $cases) {
+            $shim = (Resolve-Path "build/$($case.Shim)-runtime/bin/msys-sandbox-compat-shim.exe").Path
+            $bridge = (Resolve-Path "build/$($case.Root)/tests/bin/native-bridge.exe").Path
+            $fixture = (Resolve-Path "build/$($case.Leaf)/tests/bin/native-bridge.exe").Path
+            $log = Join-Path (Get-Location) "build/$($case.Shim)-relay.log"
+            $relay = & $shim --native-relay=on --terminal=inherit --log-level=trace "--log-file=$log" `
+              -- $bridge --relay --suspended 1 $fixture --check-arm-process-hook 2>&1
+            $code = $LASTEXITCODE
             if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
-            if ($exit) { throw "$arch fixture could not verify the native hook (exit $exit)" }
+            $relay
+            $suspensions = [regex]::Matches(($relay -join "`n"), '(?m)^\[bridge-mode\] suspended-preserved=1$')
+            if ($code -or $suspensions.Count -ne 2) {
+              throw "$($case.Shim) relay failed to preserve both suspensions (exit $code)"
+            }
           }
-          $bridge = (Resolve-Path build/x64/tests/bin/native-bridge.exe).Path
-          $terminalFixture = (Resolve-Path build/arm64ec/tests/bin/native-bridge.exe).Path
-          $log = Join-Path (Get-Location) 'build/arm64ec-relay.log'
-          $relay = & $shim --native-relay=on --terminal=inherit --log-level=trace "--log-file=$log" `
-            -- $bridge --relay --suspended 1 $terminalFixture --check-arm-process-hook 2>&1
-          $exit = $LASTEXITCODE
-          if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
-          $relay
-          if ($exit -or [regex]::Matches(($relay -join "`n"), '(?m)^\[bridge-mode\] suspended-preserved=1$').Count -ne 2) {
-            throw "ARM64EC relay did not preserve both suspensions (exit $exit)"
-          }
+      - name: Verify AMD64 Bash through a pure ARM64 relay
+        shell: pwsh
+        run: |
+          ./unused/ci/v0.2.0/install-runtimes.ps1 -Root build/arm-runtime -Runtimes GitBash
+          ./unused/ci/v0.2.0/run-mixed-arm.ps1 -BuildRoot build
       - uses: actions/upload-artifact@v7
         if: failure()
         with:
-          name: arm64ec-agent-link-output
-          path: build/arm64ec/bin/msys-sandbox-compat-agent.dll
+          name: arm-build-failure
+          path: |
+            build/*-relay.log
+            build/arm-runtime/evidence
           if-no-files-found: ignore
