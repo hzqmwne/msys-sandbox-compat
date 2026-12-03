@@ -1,7 +1,6 @@
 #pragma once
 
-#include "msys_sandbox_compat/pe_view.h"
-#include <vector>
+#include "msys_sandbox_compat/process_ntdll.h"
 
 namespace msys_sandbox_compat {
 
@@ -17,7 +16,8 @@ class TargetNtdll {
     HMODULE local_;
     uintptr_t base_;
     ImageAbi abi_ = ImageAbi::x64;
-    std::vector<BYTE> mapped_;
+    NativeApi native_{};
+    ProcessNtdll mapped_{native_};
 };
 
 } // namespace msys_sandbox_compat

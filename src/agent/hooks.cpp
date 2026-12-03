@@ -1,4 +1,5 @@
 #include "agent_runtime.h"
+#include "msys_sandbox_compat/agent_payload.h"
 
 #include "msys_sandbox_compat/object_security.h"
 #include "msys_sandbox_compat/pe_view.h"
@@ -152,7 +153,7 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
             prepared = status_success;
     }
     const bool related = image.runtime != RuntimeKind::native;
-    if (clone_machine && (related || state.native_relay) && prepared >= 0 &&
+    if (clone_machine && !state.ntdll_base && (related || state.native_relay) && prepared >= 0 &&
         image.machine != clone_machine)
         prepared = status_not_supported;
     if (owns_reservation && prepared >= 0 && !related)
@@ -163,7 +164,8 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
         agent_log(state, "child classification unavailable; left uninstrumented",
                   static_cast<ULONG>(prepared));
     } else if (related || state.native_relay) {
-        prepared = clone_agent(*process, state);
+        prepared = state.ntdll_base ? install_arm_descendant(*process, state, image.machine)
+                                    : clone_agent(*process, state);
         if (prepared < 0)
             goto failed;
         agent_log(state, image.runtime == RuntimeKind::cygwin ? "injected Cygwin child"

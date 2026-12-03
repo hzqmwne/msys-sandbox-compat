@@ -18,6 +18,8 @@ add_compile_options($<$<COMPILE_LANGUAGE:CXX>:/W4> $<$<COMPILE_LANGUAGE:CXX>:/ut
 option(BUILD_TESTING "Build regression suites and fixtures" OFF)
 option(MSYS_SANDBOX_COMPAT_BUILD_TOOLS "Build and install the standalone PSEC launcher" OFF)
 option(MSYS_SANDBOX_COMPAT_TOOLS_ONLY "Build the PSEC launcher without the shim or agent" OFF)
+set(MSYS_SANDBOX_COMPAT_AGENT_SET "" CACHE PATH
+    "Directory containing verified agent-x64.dll, agent-arm64.dll and agent-arm64ec.dll")
 if(MSYS_SANDBOX_COMPAT_BUILD_TOOLS OR MSYS_SANDBOX_COMPAT_TOOLS_ONLY OR BUILD_TESTING)
   add_executable(psec-run tools/psec-run/main.cpp)
   target_include_directories(psec-run PRIVATE include third_party)
@@ -70,7 +72,8 @@ function(add_compat_hook_backend target)
   set_source_files_properties("${detours_disasm}" PROPERTIES
     COMPILE_DEFINITIONS "DETOURS_X64_OFFLINE_LIBRARY;MSYS_COMPAT_DETOURS_X64")
 endfunction()
-set(compat_core src/core/identify.cpp src/core/process.cpp src/core/image_layout.cpp)
+set(compat_core src/core/identify.cpp src/core/process.cpp src/core/image_layout.cpp
+  src/core/agent_payload.cpp src/core/agent_install.cpp src/core/process_ntdll.cpp)
 add_library(msys-sandbox-compat-agent SHARED ${compat_core}
   src/core/security_context.cpp src/core/object_security.cpp
   src/agent/hooks.cpp src/agent/ipc_hooks.cpp src/agent/image_hooks.cpp
@@ -82,15 +85,46 @@ target_link_options(msys-sandbox-compat-agent PRIVATE /NODEFAULTLIB /NOENTRY /IN
 # Keep the normal probe threshold: do not call __chkstk in every small hook
 # frame on MSYS-managed secondary-thread stacks.
 target_compile_options(msys-sandbox-compat-agent PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/Gs4096>)
-add_executable(verify-agent-image EXCLUDE_FROM_ALL tools/verify-agent-image.cpp src/host/agent_image.cpp)
+add_executable(verify-agent-image EXCLUDE_FROM_ALL tools/verify-agent-image.cpp
+  src/host/agent_image.cpp src/core/agent_payload.cpp)
 target_include_directories(verify-agent-image PRIVATE include src/host)
 target_compile_options(verify-agent-image PRIVATE /EHsc)
 set(agent_validation_stamp "${CMAKE_CURRENT_BINARY_DIR}/agent-verified-$<CONFIG>.stamp")
+if(MSYS_SANDBOX_COMPAT_AGENT_SET)
+  set(agent_set)
+  set(verify_agents)
+  set(agent_manifest "ABI\tBytes\tSHA-256\n")
+  set(agent_resources "")
+  set(resource_id 101)
+  cmake_path(ABSOLUTE_PATH MSYS_SANDBOX_COMPAT_AGENT_SET OUTPUT_VARIABLE agent_dir)
+  foreach(abi x64 arm64 arm64ec)
+    set(dll "${agent_dir}/agent-${abi}.dll")
+    if(NOT EXISTS "${dll}")
+      message(FATAL_ERROR "Missing prebuilt agent: ${dll}")
+    endif()
+    set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "${dll}")
+    file(SHA256 "${dll}" sha)
+    file(SIZE "${dll}" bytes)
+    string(APPEND agent_manifest "${abi}\t${bytes}\t${sha}\n")
+    string(APPEND agent_resources "${resource_id} RCDATA \"${dll}\"\n")
+    math(EXPR resource_id "${resource_id} + 1")
+    list(APPEND agent_set "${dll}")
+    list(APPEND verify_agents COMMAND "$<TARGET_FILE:verify-agent-image>" "${dll}" "${abi}")
+  endforeach()
+  set(manifest "${CMAKE_CURRENT_BINARY_DIR}/agent-manifest.tsv")
+  file(GENERATE OUTPUT "${manifest}" CONTENT "${agent_manifest}")
+  string(APPEND agent_resources "104 RCDATA \"${manifest}\"\n")
+  set_target_properties(msys-sandbox-compat-agent PROPERTIES EXCLUDE_FROM_ALL TRUE)
+else()
+  set(agent_set msys-sandbox-compat-agent)
+  set(verify_agents COMMAND "$<TARGET_FILE:verify-agent-image>" "$<TARGET_FILE:msys-sandbox-compat-agent>")
+  set(agent_resources "${agent_resource_id} RCDATA \"$<TARGET_FILE:msys-sandbox-compat-agent>\"\n")
+endif()
 add_custom_command(OUTPUT "${agent_validation_stamp}"
-  COMMAND "$<TARGET_FILE:verify-agent-image>" "$<TARGET_FILE:msys-sandbox-compat-agent>"
+  ${verify_agents}
   COMMAND "${CMAKE_COMMAND}" -E touch "${agent_validation_stamp}"
-  DEPENDS verify-agent-image msys-sandbox-compat-agent
-  COMMENT "Checking the linked agent DLL" VERBATIM)
+  DEPENDS verify-agent-image ${agent_set}
+  COMMENT "Checking the agent DLLs" VERBATIM)
 add_custom_target(check-agent-image DEPENDS "${agent_validation_stamp}")
 
 function(add_compat_host target)
@@ -108,8 +142,7 @@ add_compat_host(msys-sandbox-compat)
 enable_language(RC)
 set(agent_resource_template "${CMAKE_CURRENT_BINARY_DIR}/agent-resource-$<CONFIG>.rc.in")
 set(agent_resource "${CMAKE_CURRENT_BINARY_DIR}/agent-resource-$<CONFIG>.rc")
-file(GENERATE OUTPUT "${agent_resource_template}" CONTENT
-  "${agent_resource_id} RCDATA \"$<TARGET_FILE:msys-sandbox-compat-agent>\"\n")
+file(GENERATE OUTPUT "${agent_resource_template}" CONTENT "${agent_resources}")
 add_custom_command(OUTPUT "${agent_resource}"
   COMMAND "${CMAKE_COMMAND}" -E copy "${agent_resource_template}" "${agent_resource}"
   COMMAND "${CMAKE_COMMAND}" -E touch "${agent_resource}"

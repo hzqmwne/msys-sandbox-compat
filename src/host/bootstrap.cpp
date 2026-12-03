@@ -3,7 +3,6 @@
 #include "target_image.h"
 #include "msys_sandbox_compat/agent.h"
 #include "msys_sandbox_compat/pe_view.h"
-#include <memoryapi.h>
 #include <psapi.h>
 
 namespace msys_sandbox_compat {
@@ -15,32 +14,6 @@ struct RootCreation {
 
 thread_local RootCreation *root_creation;
 CreateUserProcess original_root_create;
-
-PVOID allocate_agent(HANDLE process, const NativeApi &api, const TargetNtdll &target, SIZE_T bytes) {
-    const auto base = target.base();
-    const auto limit = target.abi() == ImageAbi::x64 ? 0x70000000u : 0x5000000u;
-    for (uintptr_t distance = 0x1000000; distance < limit && distance < base; distance += 0x10000) {
-        auto address = reinterpret_cast<void *>((base - distance) & ~uintptr_t(0xffff));
-        if (target.abi() == ImageAbi::arm64ec) {
-            MEM_EXTENDED_PARAMETER ec{};
-            ec.Type = MemExtendedParameterAttributeFlags;
-            ec.ULong64 = MEM_EXTENDED_PARAMETER_EC_CODE;
-            auto reserved = VirtualAlloc2(process, address, bytes, MEM_RESERVE,
-                                          PAGE_EXECUTE_READ | PAGE_TARGETS_INVALID, &ec, 1);
-            if (reserved) {
-                if (VirtualAllocEx(process, reserved, bytes, MEM_COMMIT, PAGE_READWRITE))
-                    return reserved;
-                check(VirtualFreeEx(process, reserved, 0, MEM_RELEASE) != FALSE,
-                      "release unusable ARM64EC reservation");
-            }
-        } else {
-            SIZE_T size = bytes;
-            if (api.allocate(process, &address, 0, &size, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE) >= 0)
-                return address;
-        }
-    }
-    return nullptr;
-}
 
 NTSTATUS NTAPI reserve_root_heaps(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access,
                                     ACCESS_MASK thread_access, POBJECT_ATTRIBUTES process_attrs,
@@ -204,7 +177,6 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
                  const std::filesystem::path &agent) {
     const TargetNtdll target(process);
     const auto abi = target.abi();
-    const auto instructions = abi == ImageAbi::x64 ? HookInstructionSet::x64 : HookInstructionSet::arm64;
     auto payload = std::make_unique<AgentState>(host_state);
     auto &state = *payload;
     const auto possible = state.enabled(Module::propagation)
@@ -212,62 +184,48 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
                               : installed;
 #ifdef MSYS_SANDBOX_COMPAT_EMBEDDED
     (void)agent;
-    const WORD resource_id = abi == ImageAbi::x64 ? 101 : abi == ImageAbi::arm64 ? 102 : 103;
-    const auto resource = FindResourceW(nullptr, MAKEINTRESOURCEW(resource_id), RT_RCDATA);
-    check(resource != nullptr, "find embedded agent DLL");
-    const auto data = LoadResource(nullptr, resource);
-    check(data != nullptr, "load embedded agent DLL");
-    const auto bytes = static_cast<const BYTE *>(LockResource(data));
-    const auto resource_size = SizeofResource(nullptr, resource);
-    if (!bytes || !resource_size)
-        throw std::runtime_error("empty embedded agent DLL");
-    auto image = load_agent_image(bytes, resource_size, possible, abi);
+    AgentPayloads resources{};
+    for (const auto kind : {ImageAbi::x64, ImageAbi::arm64, ImageAbi::arm64ec}) {
+        if (kind != abi && (abi == ImageAbi::x64 || !state.enabled(Module::propagation)))
+            continue;
+        const auto resource = FindResourceW(nullptr, MAKEINTRESOURCEW(payload_resource_id(kind)),
+                                            RT_RCDATA);
+        if (!resource)
+            continue;
+        const auto handle = LoadResource(nullptr, resource);
+        check(handle != nullptr, "load embedded agent DLL");
+        auto &image = resources[payload_index(kind)];
+        image = {static_cast<const BYTE *>(LockResource(handle)), SizeofResource(nullptr, resource)};
+        if (!image.bytes || !image.size)
+            throw std::runtime_error("empty embedded agent DLL");
+    }
+    const auto &selected = resources[payload_index(abi)];
+    if (!selected.size)
+        throw std::runtime_error("no embedded agent DLL for the child ABI");
+    auto image = load_agent_image(selected.bytes, selected.size, possible, abi);
 #else
     auto image = load_agent_image(agent, possible, abi);
 #endif
-    auto &mapped = image.mapped;
-    // The installer uses the parent ABI; the staged state uses the target ABI.
+
+    // Installation calls use the parent ABI. The serialized state uses the child ABI.
     const NativeApi &originals = host_state.api;
     if (abi != ImageAbi::x64)
         state.api = resolve_target_api(state, target);
-    auto &api = state.api;
-    const auto startup_entry = target.entry("LdrInitializeThunk");
-    check(startup_entry != 0, "loader startup entry");
+    const auto startup = target.entry("LdrInitializeThunk");
     const auto stack_probe = abi == ImageAbi::arm64ec ? 0 : target.entry("__chkstk");
+    check(startup != 0, "loader startup entry");
     check(abi == ImageAbi::arm64ec || stack_probe != 0, "ntdll stack probe");
-    auto remote = allocate_agent(process, originals, target, mapped.size());
-    check(remote != nullptr, "allocate agent near ntdll");
-    state.self_base = reinterpret_cast<uintptr_t>(remote);
-    state.self_size = static_cast<uint32_t>(mapped.size());
-    image.relocate(state.self_base);
-    memcpy(mapped.data() + image.stack_probe, &stack_probe, sizeof(stack_probe));
-    visit_hooks(api, [&](HookId id, const char *, auto &entry) {
-        const auto index = static_cast<size_t>(id);
-        if (const auto handler = image.entries[index])
-            state.hooks[index] = {reinterpret_cast<uintptr_t>(entry), state.self_base + handler,
-                                  state.self_base + image.thunks + index * hook_trampoline_bytes,
-                                  instructions};
-    });
-    const auto startup = static_cast<size_t>(HookId::startup);
-    state.hooks[startup] = {startup_entry, state.self_base + image.entries[startup],
-                           state.self_base + image.thunks + startup * hook_trampoline_bytes, instructions};
-    if (image.native_calls) {
-        AgentNativeCalls calls{};
-        calls.trampolines = state.self_base + image.thunks;
-        calls.trampoline_end = calls.trampolines + hook_count * hook_trampoline_bytes;
-        calls.count = AgentNativeCalls::api_count + 1;
-        memcpy(calls.entries, &api, sizeof(api));
-        calls.entries[AgentNativeCalls::api_count] = startup_entry;
-        memcpy(mapped.data() + image.native_calls, &calls, sizeof(calls));
+    state.self_base = allocate_agent_near(originals, process, abi, target.base(), image.mapped.size());
+    check(state.self_base != 0, "allocate agent near ntdll");
+    state.self_size = static_cast<uint32_t>(image.mapped.size());
+#ifdef MSYS_SANDBOX_COMPAT_EMBEDDED
+    if (resources[payload_index(ImageAbi::arm64)].size && resources[payload_index(ImageAbi::arm64ec)].size) {
+        state.ntdll_base = target.base();
+        check_nt(copy_agent_payloads(originals, process, resources, state.payloads),
+                 "retain the agent DLLs for descendants");
     }
-    memcpy(mapped.data() + image.state, &state, sizeof(state));
-    check_nt(originals.write(process, remote, mapped.data(), mapped.size(), nullptr),
-             "write agent");
-    auto remote_state = reinterpret_cast<AgentState *>(state.self_base + image.state);
-    // A standalone launcher starts a new image. Only a live MSYS parent can
-    // supply the image data used by a subsequent fork.
-    check_nt(stage_startup(originals, process, state, remote_state, {}),
-             "stage root initialization");
-    check_nt(protect_agent(originals, process, mapped.data(), state), "agent section protection");
+#endif
+    check_nt(install_agent_image(originals, process, abi, state, image, image.mapped.data(),
+                                 startup, stack_probe, {}), "stage root initialization");
 }
 } // namespace msys_sandbox_compat

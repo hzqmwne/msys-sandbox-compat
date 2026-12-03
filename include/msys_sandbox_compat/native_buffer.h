@@ -6,10 +6,19 @@ namespace msys_sandbox_compat {
 // Uses original NT entry points, requires no CRT heap, and is never shared.
 class NativeBuffer {
   public:
-    NativeBuffer(const NativeApi &api, SIZE_T bytes) : api_(api) {
-        if (bytes && api_.allocate(current_process(), &data_, 0, &bytes, MEM_COMMIT | MEM_RESERVE,
-                                   PAGE_READWRITE) < 0)
-            data_ = nullptr;
+    explicit NativeBuffer(const NativeApi &api, SIZE_T bytes = 0) : api_(api) {
+        if (bytes)
+            allocate(bytes);
+    }
+    bool allocate(SIZE_T bytes) {
+        if (data_ || !bytes)
+            return false;
+        PVOID data = nullptr;
+        if (api_.allocate(current_process(), &data, 0, &bytes, MEM_COMMIT | MEM_RESERVE,
+                          PAGE_READWRITE) < 0)
+            return false;
+        data_ = data;
+        return data_ != nullptr;
     }
     ~NativeBuffer() {
         if (!data_)

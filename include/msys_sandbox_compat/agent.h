@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 11;
+constexpr uint32_t agent_abi = 12;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -108,12 +108,21 @@ struct ProcessState {
     ParentStartData image;
 };
 
+struct AgentPayload {
+    const BYTE *bytes;
+    size_t size;
+};
+constexpr size_t agent_payload_count = 3;
+using AgentPayloads = AgentPayload[agent_payload_count];
+
 struct AgentState {
     uint32_t trace;
     uint32_t native_relay;
     uintptr_t self_base;
     uint32_t self_size;
+    uintptr_t ntdll_base;
     NativeApi api;
+    AgentPayloads payloads;
     wchar_t object_root[object_root_chars];
     uint32_t root_chars;
     HookSlot hooks[hook_count];

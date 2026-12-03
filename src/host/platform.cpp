@@ -1,5 +1,6 @@
 #include "host.h"
 #include "target_image.h"
+#include "msys_sandbox_compat/bind_agent_api.h"
 #include <cstdarg>
 #include <cstdio>
 #include <fcntl.h>
@@ -85,98 +86,25 @@ void check_nt(NTSTATUS status, const char *operation) {
         throw std::runtime_error(std::string(operation) + detail);
     }
 }
-namespace {
-template <typename Entry>
-NativeApi resolve_api_entries(const AgentState &state, ImageAbi abi, Entry entry) {
-    NativeApi api{};
-#define RESOLVE(field, name)                                                                       \
-    api.field = reinterpret_cast<decltype(api.field)>(entry(name));                                \
-    if (!api.field)                                                                               \
-        throw std::runtime_error("could not resolve " name)
-    RESOLVE(allocate, "NtAllocateVirtualMemory");
-    RESOLVE(free, "NtFreeVirtualMemory");
-    RESOLVE(read, "NtReadVirtualMemory");
-    RESOLVE(write, "NtWriteVirtualMemory");
-    RESOLVE(protect, "NtProtectVirtualMemory");
-    RESOLVE(query_memory, "NtQueryVirtualMemory");
-    RESOLVE(query_process, "NtQueryInformationProcess");
-    RESOLVE(flush_code, "NtFlushInstructionCache");
-    RESOLVE(close, "NtClose");
-    const auto modules = state.modules();
-    const auto file_images = bit(Module::heap_window) | bit(Module::exe_placement);
-    if (modules & file_images) {
-        RESOLVE(open_file, "NtOpenFile");
-        RESOLVE(unmap_section, "NtUnmapViewOfSection");
-    }
-    if (modules & (file_images | bit(Module::ipc))) {
-        RESOLVE(create_section, "NtCreateSection");
-    }
-    if (modules & (file_images | bit(Module::dll_placement))) {
-        RESOLVE(map_section, "NtMapViewOfSection");
-    }
-    if (modules & (bit(Module::dll_placement) | bit(Module::exe_placement))) {
-        RESOLVE(query_section, "NtQuerySection");
-    }
-    if (state.enabled(Module::ipc)) {
-        RESOLVE(query_object, "NtQueryObject");
-        RESOLVE(create_directory, "NtCreateDirectoryObject");
-        RESOLVE(create_mutant, "NtCreateMutant");
-        RESOLVE(create_event, "NtCreateEvent");
-        RESOLVE(create_link, "NtCreateSymbolicLinkObject");
-        RESOLVE(create_pipe, "NtCreateNamedPipeFile");
-    }
-    if (state.enabled(Module::process_dacl)) {
-        RESOLVE(set_security, "NtSetSecurityObject");
-    }
-    if (state.enabled(Module::token_dacl)) {
-        RESOLVE(compare_objects, "NtCompareObjects");
-        RESOLVE(set_token, "NtSetInformationToken");
-    }
-    if (modules & acl_modules) {
-        RESOLVE(query_token, "NtQueryInformationToken");
-    }
-    if (state.enabled(Module::token_dacl)) {
-        RESOLVE(open_token, "NtOpenProcessToken");
-    }
-    if (state.enabled(Module::propagation)) {
-        RESOLVE(resume, "NtResumeThread");
-        RESOLVE(create_process, "NtCreateUserProcess");
-        if (abi == ImageAbi::arm64ec) {
-            RESOLVE(allocate_ex, "NtAllocateVirtualMemoryEx");
-        }
-    }
-    const auto hooks = selected_hooks(modules);
-    if (hooks || state.enabled(Module::exe_placement)) {
-        RESOLVE(terminate, "NtTerminateProcess");
-    }
-    if (hooks && abi == ImageAbi::arm64ec) {
-        RESOLVE(add_growable_function_table, "RtlAddGrowableFunctionTable");
-    } else if (hooks) {
-        RESOLVE(add_function_table, "RtlAddFunctionTable");
-    }
-#undef RESOLVE
-    return api;
-}
-}
-
 NativeApi resolve_api(const AgentState &state) {
     const auto module = GetModuleHandleW(L"ntdll.dll");
-    return resolve_api_entries(state, ImageAbi::x64,
-                               [module](const char *name) { return GetProcAddress(module, name); });
+    NativeApi api{};
+    const auto error = bind_agent_api(state, ImageAbi::x64, false,
+                                     [module](const char *name) { return GetProcAddress(module, name); },
+                                     api);
+    if (error)
+        throw std::runtime_error(std::string("could not resolve ") + error);
+    api.allocate_ex = reinterpret_cast<AllocateMemoryEx>(
+        GetProcAddress(module, "NtAllocateVirtualMemoryEx"));
+    return api;
 }
 
 NativeApi resolve_target_api(const AgentState &state, const TargetNtdll &target) {
-    auto api = resolve_api_entries(state, target.abi(), [&](const char *name) { return target.entry(name); });
-    if (state.trace) {
-        api.write_file = reinterpret_cast<WriteFile>(target.entry("NtWriteFile"));
-        if (!api.write_file)
-            throw std::runtime_error("could not resolve target NtWriteFile");
-        if (state.trace_file) {
-            api.duplicate_object = reinterpret_cast<DuplicateObject>(target.entry("NtDuplicateObject"));
-            if (!api.duplicate_object)
-                throw std::runtime_error("could not resolve target NtDuplicateObject");
-        }
-    }
+    NativeApi api{};
+    const auto error = bind_agent_api(state, target.abi(), state.trace != 0,
+                                     [&](const char *name) { return target.entry(name); }, api);
+    if (error)
+        throw std::runtime_error(std::string("could not resolve target ") + error);
     return api;
 }
 } // namespace msys_sandbox_compat
