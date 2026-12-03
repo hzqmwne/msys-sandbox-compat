@@ -1,12 +1,42 @@
 #include "msys_sandbox_compat/command_line.h"
+#include "msys_sandbox_compat/pe_view.h"
 using msys_sandbox_compat::quote;
 #include <windows.h>
+#include <psapi.h>
 #include <sddl.h>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
+
+using msys_sandbox_compat::ImageAbi;
+using msys_sandbox_compat::PeView;
+
+static const BYTE *native_entry(HMODULE ntdll, const char *name, ImageAbi &abi) {
+    MODULEINFO info{};
+    if (!ntdll || !K32GetModuleInformation(GetCurrentProcess(), ntdll, &info, sizeof(info)))
+        return nullptr;
+    const PeView image(ntdll, info.SizeOfImage);
+    abi = image.abi();
+    const auto rva = image.entry_rva(name, reinterpret_cast<uintptr_t>(ntdll), abi);
+    return rva ? image.at<BYTE>(rva, sizeof(uint32_t)) : nullptr;
+}
+
+static bool expected_entry(const BYTE *code, bool patched) {
+    if (!code)
+        return false;
+#if defined(_M_ARM64) && !defined(_M_ARM64EC)
+    uint32_t first = 0;
+    memcpy(&first, code, sizeof(first));
+    return patched ? (first & 0xfc000000u) == 0x14000000u
+                   : (first & 0xffe0001fu) == 0xd4000001u;
+#else
+    return patched ? code[0] == 0xe9
+                   : code[0] == 0x4c && code[1] == 0x8b && code[2] == 0xd1 && code[3] == 0xb8;
+#endif
+}
 
 static std::wstring default_dacl_text(PACL acl) {
     SECURITY_DESCRIPTOR descriptor{};
@@ -22,6 +52,18 @@ static std::wstring default_dacl_text(PACL acl) {
 }
 
 int wmain(int argc, wchar_t **argv) {
+    auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    if (argc == 2 && std::wcscmp(argv[1], L"--check-arm-process-hook") == 0) {
+        ImageAbi abi = ImageAbi::unknown;
+        const auto entry = native_entry(ntdll, "NtCreateUserProcess", abi);
+        if (!entry || (abi != ImageAbi::arm64 && abi != ImageAbi::arm64ec))
+            return 3;
+        uint32_t branch = 0;
+        memcpy(&branch, entry, sizeof(branch));
+        fprintf(stderr, "[bridge] native NtCreateUserProcess address=%p instruction=%08x\n",
+                static_cast<const void *>(entry), branch);
+        return (branch & 0xfc000000u) == 0x14000000u ? 0 : 3;
+    }
     int first = 1;
     bool relay = first < argc && std::wstring(argv[first]) == L"--relay";
     if (relay)
@@ -38,7 +80,8 @@ int wmain(int argc, wchar_t **argv) {
     unsigned long depth = wcstoul(argv[first], &end, 10);
     if (!end || *end || depth > 8)
         return 2;
-    auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    ImageAbi abi = ImageAbi::unknown;
+    const BYTE *process_entry = native_entry(ntdll, "NtCreateUserProcess", abi);
     for (const char *name :
          {"NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
           "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtMapViewOfSection",
@@ -46,10 +89,14 @@ int wmain(int argc, wchar_t **argv) {
           "NtSetSecurityObject"}) {
         auto code = reinterpret_cast<const BYTE *>(GetProcAddress(ntdll, name));
         bool create = std::string(name) == "NtCreateUserProcess";
-        bool expected = code && (relay && create ? code[0] == 0xe9
-                                                 : code[0] == 0x4c && code[1] == 0x8b &&
-                                                       code[2] == 0xd1 && code[3] == 0xb8);
-        if (!expected)
+        if (abi == ImageAbi::arm64ec && create) {
+            uint32_t opcode = 0;
+            if (!process_entry)
+                return 3;
+            memcpy(&opcode, process_entry, sizeof(opcode));
+            if (relay != ((opcode & 0xfc000000u) == 0x14000000u))
+                return 3;
+        } else if (!expected_entry(code, relay && create))
             return 3;
     }
     using Query = LONG(NTAPI *)(HANDLE, ULONG, void *, ULONG, ULONG *);
