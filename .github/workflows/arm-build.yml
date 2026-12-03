@@ -13,6 +13,9 @@ on:
       - 'tests/CMakeLists.txt'
       - 'tests/fixtures/native-bridge.cpp'
       - 'unused/ci/v0.2.0/run-mixed-arm.ps1'
+      - '.github/workflows/compatibility-hosts.yml'
+      - 'tests/release.ps1'
+      - 'unused/ci/v0.2.0/run-compat.ps1'
 
 permissions:
   contents: read
@@ -21,11 +24,14 @@ jobs:
   native-arm:
     runs-on: windows-11-arm
     timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.package.outputs.sha256 }}
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
       - name: Build three agents once and embed the shared set in each shim
+        id: package
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
@@ -38,12 +44,25 @@ jobs:
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             Copy-Item -LiteralPath "build/$abi/bin/msys-sandbox-compat-agent.dll" -Destination "$set/agent-$abi.dll"
           }
+          foreach ($hostAbi in 'x64', 'arm64') {
+            cmake -S . -B "build/tools-$hostAbi" -A $platforms[$hostAbi] -DMSYS_SANDBOX_COMPAT_TOOLS_ONLY=ON
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            cmake --build "build/tools-$hostAbi" --config Release --target psec-run
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            & "build/tools-$hostAbi/tools/psec-run.exe" --version
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          cmake --build build/x64 --config Release --target native-probe restricted-run appcontainer-run
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $manifestHashes = foreach ($abi in $platforms.Keys) {
             cmake -S . -B "build/$abi" "-DMSYS_SANDBOX_COMPAT_AGENT_SET=$set" | Out-Host
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             cmake --build "build/$abi" --config Release --target msys-sandbox-compat-shim | Out-Host
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             cmake --install "build/$abi" --config Release --prefix "build/$abi-install" --component Runtime | Out-Host
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+            $hostAbi = if ($abi -eq 'x64') { 'x64' } else { 'arm64' }
+            cmake --install "build/tools-$hostAbi" --config Release --prefix "build/$abi-install" --component Runtime | Out-Host
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
             $zip = "build/$abi-runtime.zip"
             Compress-Archive -Path "build/$abi-install/*" -DestinationPath $zip
@@ -53,6 +72,17 @@ jobs:
           }
           if (@($manifestHashes | Select-Object -Unique).Count -ne 1) {
             throw 'The shims were built with different agent manifests'
+          }
+          $archive = 'build/x64-runtime.zip'
+          $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          "sha256=$sha256" >> $env:GITHUB_OUTPUT
+          "x64 Runtime ZIP SHA-256 $sha256" >> $env:GITHUB_STEP_SUMMARY
+          $fixtures = (New-Item -ItemType Directory -Path build/compatibility-build/tests/bin -Force).FullName
+          $native = (New-Item -ItemType Directory -Path build/compatibility-build/native/bin -Force).FullName
+          Copy-Item -LiteralPath $archive -Destination build/compatibility-build
+          Copy-Item -LiteralPath build/tools-arm64/tools/psec-run.exe -Destination $native
+          foreach ($name in 'native-probe', 'native-bridge', 'restricted-run', 'appcontainer-run') {
+            Copy-Item -LiteralPath "build/x64/tests/bin/$name.exe" -Destination $fixtures
           }
       - name: Verify the selected native hook and suspended relay
         shell: pwsh
@@ -83,6 +113,16 @@ jobs:
           ./unused/ci/v0.2.0/install-runtimes.ps1 -Root build/arm-runtime -Runtimes GitBash
           ./unused/ci/v0.2.0/run-mixed-arm.ps1 -BuildRoot build
       - uses: actions/upload-artifact@v7
+        with:
+          name: v020-compatibility-build
+          path: build/compatibility-build/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: v020-runtime-candidates
+          path: build/*-runtime.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
         if: failure()
         with:
           name: arm-build-failure
@@ -90,3 +130,11 @@ jobs:
             build/*-relay.log
             build/arm-runtime/evidence
           if-no-files-found: ignore
+  compatibility:
+    needs: native-arm
+    uses: ./.github/workflows/compatibility-hosts.yml
+    with:
+      artifact: v020-compatibility-build
+      archive: x64-runtime.zip
+      sha256: ${{ needs.native-arm.outputs.sha256 }}
+      psec_launcher: native/bin/psec-run.exe

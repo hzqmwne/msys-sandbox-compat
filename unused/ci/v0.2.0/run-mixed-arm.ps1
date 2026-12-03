@@ -1,10 +1,12 @@
 #requires -Version 5.1
-param([Parameter(Mandatory)][string]$BuildRoot)
+param([Parameter(Mandatory)][string]$BuildRoot,
+      [string]$GitRoot)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../../tests/common.ps1')
 
 $BuildRoot = (Resolve-Path $BuildRoot).Path
-$runtime = Get-TestRuntime (Join-Path $BuildRoot 'arm-runtime/git')
+if (!$GitRoot) { $GitRoot = Join-Path $BuildRoot 'arm-runtime/git' }
+$runtime = Get-TestRuntime $GitRoot
 $shim = Join-Path $BuildRoot 'x64-runtime/bin/msys-sandbox-compat-shim.exe'
 $bridge = Join-Path $BuildRoot 'arm64/tests/bin/native-bridge.exe'
 $homeRoot = Join-Path $BuildRoot 'arm-runtime'

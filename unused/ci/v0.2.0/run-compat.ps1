@@ -6,6 +6,7 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$WorkDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory,
       [string]$Wxc,
+      [string]$PsecLauncher,
       [ValidateSet('Token','Psec','AppContainer')][string]$Mode = 'Token')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../../tests/common.ps1')
@@ -80,6 +81,7 @@ foreach ($name in $runtimes.Keys) {
                 -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-appcontainer")
         }
     } else {
+        $releaseArgs.PsecLauncher = $PsecLauncher
         foreach ($contract in '1.0','1.1') {
             Invoke-Case "$name / psec-run / PSEC $contract / direct" {
                 & (Join-Path $tests 'release.ps1') @releaseArgs -Direct -Psec -PsecVersion $contract `

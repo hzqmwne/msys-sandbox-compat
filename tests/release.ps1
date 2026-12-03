@@ -11,6 +11,7 @@ param(
     [string]$NativeBridge,
     [switch]$Direct,
     [string]$Wxc,
+    [string]$PsecLauncher,
     [switch]$Psec,
     [switch]$Fork,
     [switch]$RuntimeOnly
@@ -134,6 +135,7 @@ if ($Psec -or $Wxc) {
         $wxcLog = Join-Path $state 'wxc.log'
         $options = @('--config',$policy,'--log-file',$wxcLog)
     } else {
+        if ($PsecLauncher) { $launcher = (Resolve-Path -LiteralPath $PsecLauncher).Path }
         $options = @("--policy=$policy","--psec-version=$PsecVersion",'--log-level=info')
     }
     Write-TestJson $policy $config

@@ -24,6 +24,9 @@ on:
       x64_only:
         type: boolean
         default: false
+      psec_launcher:
+        type: string
+        default: ''
 
 permissions:
   contents: read
@@ -72,16 +75,20 @@ jobs:
           if ($sha256 -cne $env:EXPECTED_SHA256) { throw "Unexpected x64 ZIP SHA-256 $sha256" }
           "x64 Runtime ZIP SHA-256 $sha256" >> $env:GITHUB_STEP_SUMMARY
           Expand-Archive -LiteralPath $archive -DestinationPath "$env:CI_ROOT/package"
+          New-Item -ItemType Directory -Force "$env:CI_ROOT/build/bin" | Out-Null
       - name: Run native PSEC controls
         if: matrix.mode == 'Psec'
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
+          PSEC_LAUNCHER: ${{ inputs.psec_launcher }}
         run: |
+          $tools = @{}
+          if ($env:PSEC_LAUNCHER) { $tools.Launcher = "$env:CI_ROOT/build/$env:PSEC_LAUNCHER" }
           ./unused/ci/v0.2.0/test-psec.ps1 -PackageDirectory "$env:CI_ROOT/package" -FixtureDirectory "$env:CI_ROOT/build/tests/bin" `
-            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence @tools
       - name: Prepare native ARM64 wxc-exec
-        if: matrix.mode == 'Psec' && inputs.core
+        if: matrix.mode == 'Psec' && inputs.core && inputs.psec_launcher == ''
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
@@ -110,9 +117,16 @@ jobs:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
           MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
           CI_MODE: ${{ matrix.mode }}
+          PSEC_LAUNCHER: ${{ inputs.psec_launcher }}
         run: |
           $launcher = @{}
-          if ($env:CI_MODE -eq 'Psec') { $launcher.Wxc = "$env:CI_ROOT/mxc/package/bin/arm64/wxc-exec.exe" }
+          if ($env:CI_MODE -eq 'Psec') {
+            if ($env:PSEC_LAUNCHER) {
+              $launcher.PsecLauncher = "$env:CI_ROOT/build/$env:PSEC_LAUNCHER"
+            } else {
+              $launcher.Wxc = "$env:CI_ROOT/mxc/package/bin/arm64/wxc-exec.exe"
+            }
+          }
           ./unused/ci/v0.2.0/run-compat.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
             -RuntimeDirectory "$env:CI_ROOT/runtimes" -Msys2Root $env:MSYS_ROOT -Mode $env:CI_MODE `
             -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/ci-evidence @launcher

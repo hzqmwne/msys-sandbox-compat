@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.25)
-project(msys_sandbox_compat VERSION 0.1.2 LANGUAGES CXX)
+project(msys_sandbox_compat VERSION 0.2.0 LANGUAGES CXX)
 if(NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
   message(FATAL_ERROR "64-bit MSVC is required")
 endif()
