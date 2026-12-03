@@ -1,0 +1,54 @@
+name: Native Arm build
+
+on:
+  push:
+    branches: [codex/v0.2.0-three-architectures]
+    paths:
+      - '.github/workflows/arm-build.yml'
+      - 'CMakeLists.txt'
+      - 'include/msys_sandbox_compat/**'
+      - 'src/**'
+      - 'third_party/detours/**'
+      - 'tools/verify-agent-image.cpp'
+
+permissions:
+  contents: read
+
+jobs:
+  native-arm:
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and install the ARM64 shim
+        shell: pwsh
+        run: |
+          cmake -S . -B build/arm64 -A ARM64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/arm64 --config Release --target msys-sandbox-compat-shim
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --install build/arm64 --config Release --prefix build/arm64-runtime --component Runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Verify the installed shim activates the ARM64 agent
+        shell: pwsh
+        run: |
+          cmake -S unused/ci/v0.2.0/entry-diagnostics -B build/arm64-fixture -A ARM64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/arm64-fixture --config Release --target entry-probe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $shim = (Resolve-Path build/arm64-runtime/bin/msys-sandbox-compat-shim.exe).Path
+          $fixture = (Resolve-Path build/arm64-fixture/Release/entry-probe.exe).Path
+          $log = Join-Path (Get-Location) 'build/arm64-shim.log'
+          $output = & $shim --native-relay=on --terminal=inherit --log-level=trace "--log-file=$log" -- $fixture
+          $exit = $LASTEXITCODE
+          if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+          $output
+          if ($exit -or ($output -join "`n") -notmatch '(?m)^probe-main abi=arm64\b') {
+            throw "The native fixture did not complete (exit $exit)"
+          }
+          $entry = [regex]::Match(($output -join "`n"), '(?m)^entry NtCreateUserProcess .* bytes=([a-f0-9]{8})')
+          if (!$entry.Success -or ([Convert]::ToUInt32($entry.Groups[1].Value.Substring(6,2),16) -band 0xfc) -ne 0x14) {
+            throw 'NtCreateUserProcess does not have an ARM64 branch installed'
+          }
