@@ -141,6 +141,9 @@ NativeApi resolve_api_entries(const AgentState &state, ImageAbi abi, Entry entry
     if (state.enabled(Module::propagation)) {
         RESOLVE(resume, "NtResumeThread");
         RESOLVE(create_process, "NtCreateUserProcess");
+        if (abi == ImageAbi::arm64ec) {
+            RESOLVE(allocate_ex, "NtAllocateVirtualMemoryEx");
+        }
     }
     const auto hooks = selected_hooks(modules);
     if (hooks || state.enabled(Module::exe_placement)) {

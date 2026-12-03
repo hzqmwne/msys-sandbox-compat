@@ -11,6 +11,19 @@ using msys_sandbox_compat::quote;
 #include <string>
 #include <vector>
 
+using msys_sandbox_compat::ImageAbi;
+using msys_sandbox_compat::PeView;
+
+static const BYTE *native_entry(HMODULE ntdll, const char *name, ImageAbi &abi) {
+    MODULEINFO info{};
+    if (!ntdll || !K32GetModuleInformation(GetCurrentProcess(), ntdll, &info, sizeof(info)))
+        return nullptr;
+    const PeView image(ntdll, info.SizeOfImage);
+    abi = image.abi();
+    const auto rva = image.entry_rva(name, reinterpret_cast<uintptr_t>(ntdll), abi);
+    return rva ? image.at<BYTE>(rva, sizeof(uint32_t)) : nullptr;
+}
+
 static bool expected_entry(const BYTE *code, bool patched) {
     if (!code)
         return false;
@@ -39,23 +52,16 @@ static std::wstring default_dacl_text(PACL acl) {
 }
 
 int wmain(int argc, wchar_t **argv) {
+    auto ntdll = GetModuleHandleW(L"ntdll.dll");
     if (argc == 2 && std::wcscmp(argv[1], L"--check-arm-process-hook") == 0) {
-        using namespace msys_sandbox_compat;
-        auto ntdll = GetModuleHandleW(L"ntdll.dll");
-        MODULEINFO info{};
-        if (!ntdll || !K32GetModuleInformation(GetCurrentProcess(), ntdll, &info, sizeof(info)))
+        ImageAbi abi = ImageAbi::unknown;
+        const auto entry = native_entry(ntdll, "NtCreateUserProcess", abi);
+        if (!entry || (abi != ImageAbi::arm64 && abi != ImageAbi::arm64ec))
             return 3;
-        const auto base = reinterpret_cast<uintptr_t>(ntdll);
-        const PeView image(ntdll, info.SizeOfImage);
-        const auto abi = image.abi();
-        if (abi != ImageAbi::arm64 && abi != ImageAbi::arm64ec)
-            return 3;
-        const auto entry = image.entry_rva("NtCreateUserProcess", base, abi);
         uint32_t branch = 0;
-        if (const auto bytes = image.at<BYTE>(entry, sizeof(branch)); entry && bytes)
-            memcpy(&branch, bytes, sizeof(branch));
-        fprintf(stderr, "[bridge] native NtCreateUserProcess RVA=%08x instruction=%08x\n",
-                entry, branch);
+        memcpy(&branch, entry, sizeof(branch));
+        fprintf(stderr, "[bridge] native NtCreateUserProcess address=%p instruction=%08x\n",
+                static_cast<const void *>(entry), branch);
         return (branch & 0xfc000000u) == 0x14000000u ? 0 : 3;
     }
     int first = 1;
@@ -74,7 +80,8 @@ int wmain(int argc, wchar_t **argv) {
     unsigned long depth = wcstoul(argv[first], &end, 10);
     if (!end || *end || depth > 8)
         return 2;
-    auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    ImageAbi abi = ImageAbi::unknown;
+    const BYTE *process_entry = native_entry(ntdll, "NtCreateUserProcess", abi);
     for (const char *name :
          {"NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
           "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtMapViewOfSection",
@@ -82,7 +89,14 @@ int wmain(int argc, wchar_t **argv) {
           "NtSetSecurityObject"}) {
         auto code = reinterpret_cast<const BYTE *>(GetProcAddress(ntdll, name));
         bool create = std::string(name) == "NtCreateUserProcess";
-        if (!expected_entry(code, relay && create))
+        if (abi == ImageAbi::arm64ec && create) {
+            uint32_t opcode = 0;
+            if (!process_entry)
+                return 3;
+            memcpy(&opcode, process_entry, sizeof(opcode));
+            if (relay != ((opcode & 0xfc000000u) == 0x14000000u))
+                return 3;
+        } else if (!expected_entry(code, relay && create))
             return 3;
     }
     using Query = LONG(NTAPI *)(HANDLE, ULONG, void *, ULONG, ULONG *);

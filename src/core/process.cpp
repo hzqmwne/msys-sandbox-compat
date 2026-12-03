@@ -227,16 +227,26 @@ NTSTATUS stage_startup(const NativeApi &api, HANDLE process, const AgentState &s
 }
 
 NTSTATUS clone_agent(HANDLE process, AgentState &source) {
-#if defined(_M_ARM64EC)
-    // ARM64EC descendants need EC reservations and their own target bindings.
-    (void)process;
-    (void)source;
-    return status_not_supported;
-#else
     auto &api = source.api;
     PVOID remote = reinterpret_cast<void *>(source.self_base);
     SIZE_T size = source.self_size;
-    auto status = api.allocate(process, &remote, 0, &size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    NTSTATUS status;
+#if defined(_M_ARM64EC)
+    if (!api.allocate_ex)
+        return status_not_supported;
+    MEM_EXTENDED_PARAMETER ec{};
+    ec.Type = MemExtendedParameterAttributeFlags;
+    ec.ULong64 = MEM_EXTENDED_PARAMETER_EC_CODE;
+    status = api.allocate_ex(process, &remote, &size, MEM_RESERVE,
+                             PAGE_EXECUTE_READ | PAGE_TARGETS_INVALID, &ec, 1);
+    if (status >= 0) {
+        if (reinterpret_cast<uintptr_t>(remote) != source.self_base)
+            return status_unsuccessful;
+        status = api.allocate(process, &remote, 0, &size, MEM_COMMIT, PAGE_READWRITE);
+    }
+#else
+    status = api.allocate(process, &remote, 0, &size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+#endif
     if (status < 0 || reinterpret_cast<uintptr_t>(remote) != source.self_base)
         return status < 0 ? status : status_unsuccessful;
     // Preserve the agent's relocated addresses. The child rebuilds its own
@@ -249,7 +259,6 @@ NTSTATUS clone_agent(HANDLE process, AgentState &source) {
     if (status < 0)
         return status;
     return protect_agent(api, process, reinterpret_cast<void *>(source.self_base), source);
-#endif
 }
 
 void agent_log(const AgentState &state, const char *event, ULONG_PTR number) {

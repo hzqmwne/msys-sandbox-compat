@@ -90,6 +90,17 @@ jobs:
             if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
             if ($exit) { throw "$arch fixture could not verify the native hook (exit $exit)" }
           }
+          $bridge = (Resolve-Path build/x64/tests/bin/native-bridge.exe).Path
+          $terminalFixture = (Resolve-Path build/arm64ec/tests/bin/native-bridge.exe).Path
+          $log = Join-Path (Get-Location) 'build/arm64ec-relay.log'
+          $relay = & $shim --native-relay=on --terminal=inherit --log-level=trace "--log-file=$log" `
+            -- $bridge --relay --suspended 1 $terminalFixture --check-arm-process-hook 2>&1
+          $exit = $LASTEXITCODE
+          if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+          $relay
+          if ($exit -or [regex]::Matches(($relay -join "`n"), '(?m)^\[bridge-mode\] suspended-preserved=1$').Count -ne 2) {
+            throw "ARM64EC relay did not preserve both suspensions (exit $exit)"
+          }
       - uses: actions/upload-artifact@v7
         if: failure()
         with:

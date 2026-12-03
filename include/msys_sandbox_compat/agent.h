@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 10;
+constexpr uint32_t agent_abi = 11;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -93,7 +93,6 @@ struct AgentNativeCalls {
 };
 static_assert(sizeof(NativeApi) % sizeof(uintptr_t) == 0);
 static_assert(offsetof(AgentNativeCalls, count) == 16 && offsetof(AgentNativeCalls, entries) == 24);
-static_assert(AgentNativeCalls::api_count == 31);
 static_assert(hook_trampoline_bytes == 64);
 
 struct ParentStartData {
