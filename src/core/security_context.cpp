@@ -2,6 +2,10 @@
 #include <intrin.h>
 #include <string.h>
 
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+#pragma intrinsic(_InterlockedCompareExchangePointer)
+#endif
+
 namespace msys_sandbox_compat {
 namespace {
 ObjectSecurityContext ordinary_context{};

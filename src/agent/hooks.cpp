@@ -4,6 +4,12 @@
 #include "msys_sandbox_compat/pe_view.h"
 #include <intrin.h>
 
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+// The agent is built with /Oi- and cannot import out-of-line atomics.
+#pragma intrinsic(_InterlockedCompareExchange)
+#pragma intrinsic(_InterlockedExchange)
+#endif
+
 using namespace msys_sandbox_compat;
 
 extern "C" {
