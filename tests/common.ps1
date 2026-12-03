@@ -12,6 +12,18 @@ function Get-PsecLauncher([string]$BinaryDirectory) {
     return Join-Path (Split-Path $BinaryDirectory -Parent) 'tools\psec-run.exe'
 }
 
+function Get-TestShimOptions([string]$Runtime, [bool]$Relay, [switch]$Packaged, [switch]$Trace) {
+    if ($Packaged) {
+        $mode = if ($Relay) { 'on' } else { 'off' }
+        $options = @("--native-relay=$mode", '--terminal=inherit')
+        if ($Trace) { $options += '--log-level=trace' }
+        return $options + '--'
+    }
+    [string[]]$options = if ($Relay) { '--native-relay' } else { '--no-native-relay' }
+    if ($Trace) { $options += '--trace' }
+    return $options + @('--runtime', $Runtime)
+}
+
 function Get-TestRuntime([string]$Root) {
     $Root = (Resolve-Path -LiteralPath $Root).Path
     $bin = Join-Path $Root 'bin'

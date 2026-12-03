@@ -89,21 +89,20 @@ try {
         $nativeArgs+=@($depth)
         if (!$NativeRelay -or $case.Explicit) {
             $nativeArgs+=@($compat.Replace('\','/'))
-            if ($NativeRelay) {$nativeArgs+='--trace'}
-            else {$nativeArgs+='--no-native-relay'}
-            $nativeArgs+=@('--runtime',$runtime.Replace('\','/'))
+            $nativeArgs+=Get-TestShimOptions $runtime.Replace('\','/') ([bool]$NativeRelay) `
+                -Trace:$NativeRelay -Packaged:([bool]$PackagedShim)
         }
         $inner = Shell-Command ($nativeArgs+@($bash.Replace('\','/'),'--noprofile','--norc','-c',$payload))
         $outer = 'export MSYS2_ARG_CONV_EXCL="*"; ' + $inner
         # The first native bridge records the original runner ACL, before MSYS has run.
         $expectedBridges=$depth+2
         $arguments = if ($NativeRelay) {
-            $target=@($compat,'--native-relay','--runtime',$runtime)
+            $target=@($compat)+(Get-TestShimOptions $runtime $true -Packaged:([bool]$PackagedShim))
             if ($case.Root -eq 'native') {$target+=@($bridge,'--relay',0)}
             else {$expectedBridges--}
             $prefix+$target+@($bash,'--noprofile','--norc','-c',$outer)
         } else {
-            $prefix+@($bridge,0,$compat,'--no-native-relay','--runtime',$runtime,$bash,
+            $prefix+@($bridge,0,$compat)+(Get-TestShimOptions $runtime $false -Packaged:([bool]$PackagedShim))+@($bash,
                 '--noprofile','--norc','-c',$outer)
         }
         $info = New-TestProcessInfo $launcher $arguments $state
@@ -133,7 +132,8 @@ try {
         Write-Output "$name pass=$passed exit=$($result.ExitCode) bridges=$($acls.Count)"
     }
     if ($NativeRelay) {
-        $arguments=$prefix+@($compat,'--trace','--native-relay','--runtime',$runtime,$bridge,'--relay',
+        $options = Get-TestShimOptions $runtime $true -Trace -Packaged:([bool]$PackagedShim)
+        $arguments=$prefix+@($compat)+$options+@($bridge,'--relay',
             '--change-default',1,$bash,'--noprofile','--norc','-c','echo RELAY-DEFAULT-DACL-PASS; exit 37')
         $result=Invoke-TestProcess (New-TestProcessInfo $launcher $arguments $state) 30000
         Save-TestOutput $result $evidence 'changed-default-dacl'

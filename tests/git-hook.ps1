@@ -66,7 +66,8 @@ function Invoke-FixtureGit([string]$Label, [string[]]$GitArguments, [switch]$Iso
             $lines += ('set "{0}={1}"' -f $item.Key, $item.Value.Replace('%', '%%'))
         }
         $lines += $Setup
-        $command = @($compat, '--native-relay', '--runtime', $runtime, $git) + $GitArguments
+        $options = Get-TestShimOptions $runtime $true -Packaged:([bool]$PackagedShim)
+        $command = @($compat) + $options + @($git) + $GitArguments
         $lines += ($command.ForEach({ '"' + $_.Replace('%', '%%') + '"' }) -join ' ')
         $lines += 'exit /b %errorlevel%'
         Set-Content -LiteralPath $entry -Value $lines -Encoding oem
