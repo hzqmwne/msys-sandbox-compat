@@ -1,6 +1,8 @@
 #include "msys_sandbox_compat/command_line.h"
+#include "msys_sandbox_compat/pe_view.h"
 using msys_sandbox_compat::quote;
 #include <windows.h>
+#include <psapi.h>
 #include <sddl.h>
 #include <cstddef>
 #include <cstdint>
@@ -37,6 +39,25 @@ static std::wstring default_dacl_text(PACL acl) {
 }
 
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 2 && std::wcscmp(argv[1], L"--check-arm-process-hook") == 0) {
+        using namespace msys_sandbox_compat;
+        auto ntdll = GetModuleHandleW(L"ntdll.dll");
+        MODULEINFO info{};
+        if (!ntdll || !K32GetModuleInformation(GetCurrentProcess(), ntdll, &info, sizeof(info)))
+            return 3;
+        const auto base = reinterpret_cast<uintptr_t>(ntdll);
+        const PeView image(ntdll, info.SizeOfImage);
+        const auto abi = image.abi();
+        if (abi != ImageAbi::arm64 && abi != ImageAbi::arm64ec)
+            return 3;
+        const auto entry = image.entry_rva("NtCreateUserProcess", base, abi);
+        uint32_t branch = 0;
+        if (const auto bytes = image.at<BYTE>(entry, sizeof(branch)); entry && bytes)
+            memcpy(&branch, bytes, sizeof(branch));
+        fprintf(stderr, "[bridge] native NtCreateUserProcess RVA=%08x instruction=%08x\n",
+                entry, branch);
+        return (branch & 0xfc000000u) == 0x14000000u ? 0 : 3;
+    }
     int first = 1;
     bool relay = first < argc && std::wstring(argv[first]) == L"--relay";
     if (relay)

@@ -67,3 +67,26 @@ jobs:
               [regex]::Matches($text,'(?m)^\[bridge-mode\] suspended-preserved=1$').Count -ne 2) {
             throw "ARM64 relay did not preserve the child suspension and activate both bridges (exit $relayExit)"
           }
+      - name: Verify the installed ARM64EC shim starts x64 and ARM64EC targets
+        shell: pwsh
+        run: |
+          cmake -S . -B build/arm64ec -A ARM64EC -DBUILD_TESTING=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/arm64ec --config Release --target msys-sandbox-compat-shim native-bridge
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --install build/arm64ec --config Release --prefix build/arm64ec-runtime --component Runtime
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $shim = (Resolve-Path build/arm64ec-runtime/bin/msys-sandbox-compat-shim.exe).Path
+          cmake -S . -B build/x64 -A x64 -DBUILD_TESTING=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/x64 --config Release --target native-bridge
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          foreach ($arch in 'x64', 'arm64ec') {
+            $fixture = (Resolve-Path "build/$arch/tests/bin/native-bridge.exe").Path
+            $log = Join-Path (Get-Location) "build/arm64ec-shim-$arch.log"
+            & $shim --native-relay=on --terminal=inherit --log-level=trace "--log-file=$log" `
+              -- $fixture --check-arm-process-hook
+            $exit = $LASTEXITCODE
+            if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+            if ($exit) { throw "$arch fixture could not verify the native hook (exit $exit)" }
+          }

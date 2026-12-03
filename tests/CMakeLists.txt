@@ -8,7 +8,7 @@ target_link_libraries(native-bridge PRIVATE advapi32)
 target_include_directories(native-bridge PRIVATE ../include)
 target_compile_options(native-bridge PRIVATE /EHsc)
 # The native relay fixture does not require the x64 POSIX test images.
-if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
+if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^ARM64(EC)?$")
   return()
 endif()
 add_executable(native-probe fixtures/native-probe.cpp)
