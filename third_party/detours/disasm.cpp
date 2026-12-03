@@ -3842,6 +3842,10 @@ PVOID WINAPI DetourCopyInstruction(_In_opt_ PVOID pDst,
 
 #ifdef DETOURS_ARM64
 
+#ifdef MSYS_COMPAT_DETOURS_ARM64
+#include "remote_disasm.h"
+#endif
+
 #define c_LR        30          // The register number for the Link Register
 #define c_SP        31          // The register number for the Stack Pointer
 #define c_NOP       0xd503201f  // A nop instruction
@@ -3882,7 +3886,11 @@ class CDetourDis
     PBYTE   CopyInstruction(PBYTE pDst,
                             PBYTE pSrc,
                             PBYTE *ppTarget,
-                            LONG *plExtra);
+                            LONG *plExtra
+#ifdef MSYS_COMPAT_DETOURS_ARM64
+                            , ULONG_PTR sourcePc = 0, ULONG_PTR destinationPc = 0
+#endif
+                            );
 
   public:
     typedef BYTE (CDetourDis::* COPYFUNC)(PBYTE pbDst, PBYTE pbSrc);
@@ -4176,6 +4184,28 @@ class CDetourDis
   protected:
     PBYTE   m_pbTarget;
     BYTE    m_rbScratchDst[128]; // matches or exceeds rbCode
+#ifdef MSYS_COMPAT_DETOURS_ARM64
+    ULONG_PTR m_sourcePc = 0;
+    ULONG_PTR m_destinationPc = 0;
+#endif
+
+    ULONG_PTR SourcePc(BYTE* source) const
+    {
+#ifdef MSYS_COMPAT_DETOURS_ARM64
+        if (m_sourcePc)
+            return m_sourcePc;
+#endif
+        return (ULONG_PTR)source;
+    }
+
+    ULONG_PTR DestinationPc(BYTE* destination) const
+    {
+#ifdef MSYS_COMPAT_DETOURS_ARM64
+        if (m_destinationPc)
+            return m_destinationPc;
+#endif
+        return (ULONG_PTR)destination;
+    }
 };
 
 BYTE CDetourDis::PureCopy32(BYTE* pSource, BYTE* pDest)
@@ -4194,8 +4224,16 @@ CDetourDis::CDetourDis() :
 PBYTE CDetourDis::CopyInstruction(PBYTE pDst,
                                   PBYTE pSrc,
                                   PBYTE *ppTarget,
-                                  LONG *plExtra)
+                                  LONG *plExtra
+#ifdef MSYS_COMPAT_DETOURS_ARM64
+                                  , ULONG_PTR sourcePc, ULONG_PTR destinationPc
+#endif
+                                  )
 {
+#ifdef MSYS_COMPAT_DETOURS_ARM64
+    m_sourcePc = sourcePc;
+    m_destinationPc = destinationPc;
+#endif
     if (pDst == NULL) {
         pDst = m_rbScratchDst;
     }
@@ -4289,9 +4327,9 @@ BYTE CDetourDis::CopyAdr(BYTE* pSource, BYTE* pDest, ULONG instruction)
     // ADR case
     if (decoded.s.Type == 0)
     {
-        BYTE* pTarget = pSource + decoded.Imm();
-        LONG64 delta = pTarget - pDest;
-        LONG64 deltaPage = ((ULONG_PTR)pTarget >> 12) - ((ULONG_PTR)pDest >> 12);
+        ULONG_PTR target = SourcePc(pSource) + decoded.Imm();
+        LONG64 delta = target - DestinationPc(pDest);
+        LONG64 deltaPage = (target >> 12) - (DestinationPc(pDest) >> 12);
 
         // output as ADR
         if (delta >= -(1 << 20) && delta < (1 << 20))
@@ -4303,21 +4341,21 @@ BYTE CDetourDis::CopyAdr(BYTE* pSource, BYTE* pDest, ULONG instruction)
         else if (deltaPage >= -(1 << 20) && (deltaPage < (1 << 20)))
         {
             EmitInstruction(pDstInst, Adr19::AssembleAdrp(decoded.s.Rd, (LONG)deltaPage));
-            EmitInstruction(pDstInst, AddImm12::AssembleAdd32(decoded.s.Rd, decoded.s.Rd, ((ULONG)(ULONG_PTR)pTarget) & 0xfff, 0));
+            EmitInstruction(pDstInst, AddImm12::AssembleAdd64(decoded.s.Rd, decoded.s.Rd, ((ULONG)target) & 0xfff, 0));
         }
 
         // output as immediate move
         else
         {
-            EmitMovImmediate(pDstInst, decoded.s.Rd, (ULONG_PTR)pTarget);
+            EmitMovImmediate(pDstInst, decoded.s.Rd, target);
         }
     }
 
     // ADRP case
     else
     {
-        BYTE* pTarget = (BYTE*)((((ULONG_PTR)pSource >> 12) + decoded.Imm()) << 12);
-        LONG64 deltaPage = ((ULONG_PTR)pTarget >> 12) - ((ULONG_PTR)pDest >> 12);
+        ULONG_PTR target = ((SourcePc(pSource) >> 12) + decoded.Imm()) << 12;
+        LONG64 deltaPage = (target >> 12) - (DestinationPc(pDest) >> 12);
 
         // output as ADRP
         if (deltaPage >= -(1 << 20) && (deltaPage < (1 << 20)))
@@ -4328,7 +4366,7 @@ BYTE CDetourDis::CopyAdr(BYTE* pSource, BYTE* pDest, ULONG instruction)
         // output as immediate move
         else
         {
-            EmitMovImmediate(pDstInst, decoded.s.Rd, (ULONG_PTR)pTarget);
+            EmitMovImmediate(pDstInst, decoded.s.Rd, target);
         }
     }
 
@@ -4340,10 +4378,10 @@ BYTE CDetourDis::CopyBcc(BYTE* pSource, BYTE* pDest, ULONG instruction)
     Bcc19& decoded = (Bcc19&)(instruction);
     PULONG pDstInst = (PULONG)(pDest);
 
-    BYTE* pTarget = pSource + decoded.Imm();
-    m_pbTarget = pTarget;
-    LONG64 delta = pTarget - pDest;
-    LONG64 delta4 = pTarget - (pDest + 4);
+    const auto target = SourcePc(pSource) + decoded.Imm();
+    m_pbTarget = (PBYTE)target;
+    LONG64 delta = target - DestinationPc(pDest);
+    LONG64 delta4 = delta - 4;
 
     // output as BCC
     if (delta >= -(1 << 20) && delta < (1 << 20))
@@ -4361,7 +4399,7 @@ BYTE CDetourDis::CopyBcc(BYTE* pSource, BYTE* pDest, ULONG instruction)
     // output as MOV x17, Target; BCC <skip>; BR x17 (BIG assumption that x17 isn't being used for anything!!)
     else
     {
-        EmitMovImmediate(pDstInst, 17, (ULONG_PTR)pTarget);
+        EmitMovImmediate(pDstInst, 17, target);
         EmitInstruction(pDstInst, Bcc19::AssembleBcc(decoded.s.Condition ^ 1, 8));
         EmitInstruction(pDstInst, Br::AssembleBr(17));
     }
@@ -4374,9 +4412,9 @@ BYTE CDetourDis::CopyB_or_Bl(BYTE* pSource, BYTE* pDest, ULONG instruction, bool
     Branch26& decoded = (Branch26&)(instruction);
     PULONG pDstInst = (PULONG)(pDest);
 
-    BYTE* pTarget = pSource + decoded.Imm();
-    m_pbTarget = pTarget;
-    LONG64 delta = pTarget - pDest;
+    const auto target = SourcePc(pSource) + decoded.Imm();
+    m_pbTarget = (PBYTE)target;
+    LONG64 delta = target - DestinationPc(pDest);
 
     // output as B or BRL
     if (delta >= -(1 << 27) && (delta < (1 << 27)))
@@ -4387,7 +4425,7 @@ BYTE CDetourDis::CopyB_or_Bl(BYTE* pSource, BYTE* pDest, ULONG instruction, bool
     // output as MOV x17, Target; BR or BRL x17 (BIG assumption that x17 isn't being used for anything!!)
     else
     {
-        EmitMovImmediate(pDstInst, 17, (ULONG_PTR)pTarget);
+        EmitMovImmediate(pDstInst, 17, target);
         EmitInstruction(pDstInst, Br::Assemble(17, link));
     }
 
@@ -4409,10 +4447,10 @@ BYTE CDetourDis::CopyCbz(BYTE* pSource, BYTE* pDest, ULONG instruction)
     Cbz19& decoded = (Cbz19&)(instruction);
     PULONG pDstInst = (PULONG)(pDest);
 
-    BYTE* pTarget = pSource + decoded.Imm();
-    m_pbTarget = pTarget;
-    LONG64 delta = pTarget - pDest;
-    LONG64 delta4 = pTarget - (pDest + 4);
+    const auto target = SourcePc(pSource) + decoded.Imm();
+    m_pbTarget = (PBYTE)target;
+    LONG64 delta = target - DestinationPc(pDest);
+    LONG64 delta4 = delta - 4;
 
     // output as CBZ/NZ
     if (delta >= -(1 << 20) && delta < (1 << 20))
@@ -4430,7 +4468,7 @@ BYTE CDetourDis::CopyCbz(BYTE* pSource, BYTE* pDest, ULONG instruction)
     // output as MOV x17, Target; CBNZ/Z <skip>; BR x17 (BIG assumption that x17 isn't being used for anything!!)
     else
     {
-        EmitMovImmediate(pDstInst, 17, (ULONG_PTR)pTarget);
+        EmitMovImmediate(pDstInst, 17, target);
         EmitInstruction(pDstInst, Cbz19::Assemble(decoded.s.Size, decoded.s.Nz ^ 1, decoded.s.Rt, 8));
         EmitInstruction(pDstInst, Br::AssembleBr(17));
     }
@@ -4443,10 +4481,10 @@ BYTE CDetourDis::CopyTbz(BYTE* pSource, BYTE* pDest, ULONG instruction)
     Tbz14& decoded = (Tbz14&)(instruction);
     PULONG pDstInst = (PULONG)(pDest);
 
-    BYTE* pTarget = pSource + decoded.Imm();
-    m_pbTarget = pTarget;
-    LONG64 delta = pTarget - pDest;
-    LONG64 delta4 = pTarget - (pDest + 4);
+    const auto target = SourcePc(pSource) + decoded.Imm();
+    m_pbTarget = (PBYTE)target;
+    LONG64 delta = target - DestinationPc(pDest);
+    LONG64 delta4 = delta - 4;
 
     // output as TBZ/NZ
     if (delta >= -(1 << 13) && delta < (1 << 13))
@@ -4464,7 +4502,7 @@ BYTE CDetourDis::CopyTbz(BYTE* pSource, BYTE* pDest, ULONG instruction)
     // output as MOV x17, Target; TBNZ/Z <skip>; BR x17 (BIG assumption that x17 isn't being used for anything!!)
     else
     {
-        EmitMovImmediate(pDstInst, 17, (ULONG_PTR)pTarget);
+        EmitMovImmediate(pDstInst, 17, target);
         EmitInstruction(pDstInst, Tbz14::Assemble(decoded.s.Size, decoded.s.Nz ^ 1, decoded.s.Rt, decoded.s.Bit, 8));
         EmitInstruction(pDstInst, Br::AssembleBr(17));
     }
@@ -4477,14 +4515,22 @@ BYTE CDetourDis::CopyLdrLiteral(BYTE* pSource, BYTE* pDest, ULONG instruction)
     LdrLit19& decoded = (LdrLit19&)(instruction);
     PULONG pDstInst = (PULONG)(pDest);
 
-    BYTE* pTarget = pSource + decoded.Imm();
-    LONG64 delta = pTarget - pDest;
+    const auto target = SourcePc(pSource) + decoded.Imm();
+    LONG64 delta = target - DestinationPc(pDest);
 
     // output as LDR
-    if (delta >= -(1 << 21) && delta < (1 << 21))
+    if (delta >= -(1 << 20) && delta < (1 << 20))
     {
         EmitInstruction(pDstInst, LdrLit19::Assemble(decoded.s.Size, decoded.s.FpNeon, decoded.s.Rt, (LONG)delta));
     }
+
+#ifdef MSYS_COMPAT_DETOURS_ARM64
+    // The literal belongs to the target process. Preserve the live reference.
+    else if (m_sourcePc)
+    {
+        return 0;
+    }
+#endif
 
     // output as move immediate
     else if (decoded.s.FpNeon == 0)
@@ -4492,9 +4538,9 @@ BYTE CDetourDis::CopyLdrLiteral(BYTE* pSource, BYTE* pDest, ULONG instruction)
         UINT64 value = 0;
         switch (decoded.s.Size)
         {
-            case 0: value = *(ULONG*)pTarget;       break;
-            case 1: value = *(UINT64*)pTarget;   break;
-            case 2: value = *(LONG*)pTarget;        break;
+            case 0: value = *(ULONG*)target;       break;
+            case 1: value = *(UINT64*)target;   break;
+            case 2: value = *(LONG*)target;        break;
         }
         EmitMovImmediate(pDstInst, decoded.s.Rt, value);
     }
@@ -4502,7 +4548,7 @@ BYTE CDetourDis::CopyLdrLiteral(BYTE* pSource, BYTE* pDest, ULONG instruction)
     // FP/NEON register: compute address in x17 and load from there (BIG assumption that x17 isn't being used for anything!!)
     else
     {
-        EmitMovImmediate(pDstInst, 17, (ULONG_PTR)pTarget);
+        EmitMovImmediate(pDstInst, 17, target);
         EmitInstruction(pDstInst, LdrFpNeonImm9::Assemble(2 + decoded.s.Size, decoded.s.Rt, 17, 0));
     }
 
@@ -4525,9 +4571,26 @@ PVOID WINAPI DetourCopyInstruction(_In_opt_ PVOID pDst,
                                         plExtra);
 }
 
+#ifdef MSYS_COMPAT_DETOURS_ARM64
+namespace msys_sandbox_compat {
+bool relocate_detour_arm64(uint32_t source, uintptr_t source_address,
+                          uintptr_t destination_address, DetourArm64Instruction &result)
+{
+    CDetourDis state;
+    LONG extra = 0;
+    PBYTE branch = nullptr;
+    state.CopyInstruction(reinterpret_cast<PBYTE>(result.words), reinterpret_cast<PBYTE>(&source),
+                          &branch, &extra, source_address, destination_address);
+    result.branch_target = reinterpret_cast<uintptr_t>(branch);
+    result.size = sizeof(source) + extra;
+    return extra >= 0;
+}
+} // namespace msys_sandbox_compat
+#endif
+
 #endif // DETOURS_ARM64
 
-#ifndef MSYS_COMPAT_DETOURS_X64
+#if !defined(MSYS_COMPAT_DETOURS_X64) && !defined(MSYS_COMPAT_DETOURS_ARM64)
 BOOL WINAPI DetourSetCodeModule(_In_ HMODULE hModule,
                                 _In_ BOOL fLimitReferencesToModule)
 {

@@ -25,4 +25,14 @@ struct DetourX64Instruction {
 bool relocate_detour_x64(const unsigned char *source, size_t available, uintptr_t source_address,
                          uintptr_t destination_address, DetourX64Instruction &result);
 
+struct DetourArm64Instruction {
+    // The largest supported expansion is four move instructions, a condition and a branch.
+    uint32_t words[6];
+    size_t size;
+    uintptr_t branch_target;
+};
+
+bool relocate_detour_arm64(uint32_t source, uintptr_t source_address,
+                          uintptr_t destination_address, DetourArm64Instruction &result);
+
 } // namespace msys_sandbox_compat

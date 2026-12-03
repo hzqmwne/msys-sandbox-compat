@@ -1,9 +1,12 @@
 #pragma once
 
 #include <windows.h>
+#include <stddef.h>
 #include <stdint.h>
 
 namespace msys_sandbox_compat {
+
+enum class ImageAbi : uint8_t { unknown, x64, arm64, arm64ec };
 
 inline unsigned char ascii_lower(unsigned char value) {
     return value >= 'A' && value <= 'Z' ? value + ('a' - 'A') : value;
@@ -45,7 +48,8 @@ class PeView {
             return nullptr;
         auto pe = at<IMAGE_NT_HEADERS64>(static_cast<size_t>(dos->e_lfanew));
         if (!pe || pe->Signature != IMAGE_NT_SIGNATURE ||
-            pe->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+            (pe->FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 &&
+             pe->FileHeader.Machine != IMAGE_FILE_MACHINE_ARM64) ||
             pe->OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
             return nullptr;
         return pe;
@@ -77,7 +81,7 @@ class PeView {
 
     uint32_t exported_rva(const char *wanted) const {
         auto pe = headers();
-        if (!pe)
+        if (!pe || pe->OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_EXPORT)
             return 0;
         const auto &directory = pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
         auto exports = at<IMAGE_EXPORT_DIRECTORY>(directory.VirtualAddress);
@@ -102,7 +106,106 @@ class PeView {
         return 0;
     }
 
+    ImageAbi abi() const {
+        const auto pe = headers();
+        if (!pe)
+            return ImageAbi::unknown;
+        if (pe->FileHeader.Machine == IMAGE_FILE_MACHINE_ARM64)
+            return ImageAbi::arm64;
+        return hybrid_pointer(*pe) ? ImageAbi::arm64ec : ImageAbi::x64;
+    }
+
+    ImageAbi code_at(uint32_t rva, uintptr_t address) const {
+        const auto pe = headers();
+        if (!pe || !rva || !at<unsigned char>(rva))
+            return ImageAbi::unknown;
+        const auto data = hybrid(*pe, address);
+        if (!data)
+            return hybrid_pointer(*pe) ? ImageAbi::unknown : abi();
+        const auto ranges = at<CodeRange>(data->code_map, data->code_count);
+        for (DWORD i = 0; ranges && i < data->code_count; ++i) {
+            const DWORD start = ranges[i].start_and_type & ~3u;
+            if (rva >= start && rva - start < ranges[i].size) {
+                constexpr ImageAbi types[] = {ImageAbi::arm64, ImageAbi::arm64ec,
+                                              ImageAbi::x64, ImageAbi::unknown};
+                return types[ranges[i].start_and_type & 3u];
+            }
+        }
+        return ImageAbi::unknown;
+    }
+
+    uint32_t entry_rva(const char *name, uintptr_t address, ImageAbi instructions) const {
+        const auto exported = exported_rva(name);
+        if (!exported || instructions == ImageAbi::unknown)
+            return 0;
+        const auto code = code_at(exported, address);
+        if (code == instructions)
+            return exported;
+        if (code != ImageAbi::x64 || instructions != ImageAbi::arm64ec)
+            return 0;
+        const auto pe = headers();
+        const auto data = hybrid(*pe, address);
+        if (!data)
+            return 0;
+        const auto redirects = at<Redirection>(data->redirects, data->redirect_count);
+        for (DWORD i = 0; redirects && i < data->redirect_count; ++i) {
+            const auto &entry = redirects[i];
+            if (entry.source == exported)
+                return code_at(entry.destination, address) == instructions ? entry.destination : 0;
+        }
+        return 0;
+    }
+
+    IMAGE_DATA_DIRECTORY arm64ec_unwind(uintptr_t address) const {
+        const auto pe = headers();
+        const auto data = pe ? hybrid(*pe, address) : nullptr;
+        if (!data || !data->unwind_rva || !data->unwind_size ||
+            !at<unsigned char>(data->unwind_rva, data->unwind_size))
+            return {};
+        return {data->unwind_rva, data->unwind_size};
+    }
+
   private:
+    // Layout from llvm/Object/COFF.h, chpe_metadata and associated entries.
+    struct HybridMetadata {
+        DWORD version, code_map, code_count, entry_points, redirects;
+        DWORD dispatch_fields[7];
+        DWORD entry_count, redirect_count;
+        DWORD get_x64_information, set_x64_information, unwind_rva, unwind_size;
+    };
+    struct CodeRange { DWORD start_and_type, size; };
+    struct Redirection { DWORD source, destination; };
+
+    uint64_t hybrid_pointer(const IMAGE_NT_HEADERS64 &pe) const {
+        constexpr size_t offset = offsetof(IMAGE_LOAD_CONFIG_DIRECTORY64, CHPEMetadataPointer);
+        if (pe.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG)
+            return 0;
+        const auto &dir = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG];
+        constexpr size_t needed = offset + sizeof(uint64_t);
+        if (!dir.VirtualAddress || dir.Size < needed || !at<unsigned char>(dir.VirtualAddress, needed))
+            return 0;
+        const auto size = at<DWORD>(dir.VirtualAddress);
+        if (!size || *size < needed)
+            return 0;
+        return *at<uint64_t>(static_cast<size_t>(dir.VirtualAddress) + offset);
+    }
+
+    const HybridMetadata *hybrid(const IMAGE_NT_HEADERS64 &pe, uintptr_t address) const {
+        const auto pointer = hybrid_pointer(pe);
+        if (!pointer)
+            return nullptr;
+        const auto preferred = pe.OptionalHeader.ImageBase;
+        auto relative = [&](uint64_t base) -> const HybridMetadata * {
+            if (pointer < base || pointer - base >= extent_)
+                return nullptr;
+            const auto data = at<HybridMetadata>(static_cast<size_t>(pointer - base));
+            return data && data->version ? data : nullptr;
+        };
+        if (const auto data = relative(address))
+            return data;
+        return relative(preferred);
+    }
+
     const unsigned char *base_;
     size_t extent_;
 };
