@@ -19,6 +19,7 @@
 | Git `pre-commit` | 在已初始化的工作区，原生 Git 通过默认 relay 自动启动 MSYS hook。PSEC 和两种固定受限令牌通过提交成功、hook 拒绝提交及文件边界回归 |
 | 非 AppContainer write-restricted 令牌 | 固定夹具通过 Bash/Perl、fork、原生桥接、管道、文件边界及普通 MSYS 共存回归 |
 | 非 AppContainer 完整 restricting SID 检查令牌 | 同一固定夹具通过上述工作负载与边界回归 |
+| 普通 AppContainer | MSYS2 和 Git for Windows 的 MSYS 3.6.12 通过 Bash 启动、fork、exec、文件边界及容器内外共用运行时文件的并行测试。[实测配置](#普通-appcontainer) |
 | 验收依据 | 参照相关配置构造的 PSEC 与两种受限令牌模型；按有效安全策略与进程创建条件判断适用性 |
 | 只复制旁置文件即可自动生效 | 尚未提供可靠通用加载入口 |
 
@@ -28,7 +29,7 @@
 
 EXE 识别覆盖普通导入表中直接导入 `msys-2.0.dll` 或 `cygwin1.dll` 的 AMD64 程序。通过 `LoadLibrary`、延迟导入或中间 DLL 加载运行时，均在预先识别范围外。标准 Cygwin 安装使用 `bin\bash.exe`，Git for Windows 和 MSYS2 使用 `usr\bin\bash.exe`。兼容进程中的 DLL 映射规则适用于任意路径。首选址不可用时由 Windows 按原请求选址，fork 同址重载仍可能失败。见 [DLL 映射范围](design.md#dll-映射范围)。
 
-Cygwin 3.6.12 已在 Windows 11 x64 上通过普通令牌、两种受限令牌测试配方和原生 PSEC 1.0 验证。普通 AppContainer 用例进入 Cygwin 初始化后，在创建信号管道时收到拒绝访问。
+Cygwin 3.6.12 已在 Windows 11 x64 上通过普通令牌、两种受限令牌测试配方和原生 PSEC 1.0 验证。AppContainer 本地管道改动之前，普通 AppContainer 用例曾在创建信号管道时收到拒绝访问。
 
 设置 PE `DYNAMIC_BASE` 的 DLL 由 Windows 选址。使用该标志的 `msys-2.0.dll` 版本需在目标环境单独验证并存、父子映像布局和 fork。当前 DLL 基址调整覆盖 `NtMapViewOfSection` 入口。
 
@@ -49,6 +50,12 @@ relay 覆盖经 AMD64 原生 `NtCreateUserProcess` 入口创建的后代，含�
 创建时暂留堆窗口、恢复执行前释放的路径已在 Windows 11 `26300.9974` x64 与 Git for Windows 的 MSYS 3.6.10 验证。`PS_ATTRIBUTE_MEMORY_RESERVE` 属于 Windows Native 进程创建接口。旧 Windows 上能否通过宿主使用的导入槽和实际运行时布局完成同一创建路径，需要独立验证。
 
 测试策略保留安装目录只读和 canary 拒绝边界。项目不创建普通非隔离回退路径，也不通过改写安装目录 ACL 来解决 IPC 授权问题。识别范围与沙箱策略是不同职责；命中 MSYS 不会自动取得额外文件写权限。
+
+## 普通 AppContainer
+
+在 Windows 11 x64 `26300.9974` 的交互式用户会话中，MSYS2 和 Git for Windows 的 MSYS 3.6.12 均通过[普通 AppContainer 冒烟测试](testing.md#普通-appcontainer-冒烟测试)。测试使用无额外 capability 的 profile 和继承的管道标准流，验证 Bash 启动、fork 管道、exec、允许文件写入、子进程令牌和拒绝文件访问。
+
+并行测试中，宿主直接运行 Bash，容器内经 shim 启动。每套发行版的两边都加载磁盘上的同一份 `bash.exe` 和 `msys-2.0.dll`。两套发行版分别完成三轮并行测试，每轮两边的管道和 exec 均通过。结果适用于受测负载和映像布局。可写的共享映像节仍按文件流共享。[共享映像节](#msys-运行时的共享映像节)
 
 ## PSEC 下的磁盘文件重定向
 

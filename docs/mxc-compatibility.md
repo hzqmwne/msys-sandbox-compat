@@ -24,6 +24,10 @@ The upstream patches change the MSYS runtime itself, including its fork, spawn, 
 | **Default and startup DACLs.** The DACLs MSYS sets at startup can omit the restricted SID. | Build the startup token default DACL through `sec_acl()` with the AppContainer SID. | Adapt `NtSetInformationToken(TokenDefaultDacl)` for the current primary token and DACL-only `NtSetSecurityObject` calls on the current process. |
 | **Interactive consoles.** Low-integrity targets can be denied screen reads or console input writes. | MXC tracks native ProcessContainer PTY support in [MXC #1757](https://github.com/microsoft/mxc/issues/1757). | Call `CreatePseudoConsole` inside the restricted environment when needed. Bridge console handles and pass redirected files and pipes directly to the target. |
 
+### Plain AppContainer in the current shim
+
+The current shim uses `LOCAL\` for matching AppContainer pipe creation and client opens. On the tested Windows build, native PSEC resolved an unprefixed pipe to the same package path, while plain AppContainer denied its creation. [Current compatibility results](compatibility.md#plain-appcontainer) · [Pipe behavior](design.md#object-access-and-hooks)
+
 ## Known gaps in v0.1.0
 
 - **Shared DLL state and named objects.** Processes loading the same MSYS DLL file can still share its writable `.cygwin_` section after BaseNamedObjects (BNO) redirection puts their named objects in separate IPC namespaces. Matching DLL bases can avoid stale `wincap.caps` pointers in this case. The runtime still needs to give its Winsock event table and the mutexes that protect it the same sharing scope. The upstream series proposes moving the table and its serial counter into a named section alongside those mutexes. [Shared image sections](compatibility.md#shared-msys-image-sections) · [Runtime PR #403](https://github.com/msys2/msys2-runtime/pull/403)

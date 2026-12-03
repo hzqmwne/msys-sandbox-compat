@@ -24,6 +24,10 @@ MSYS Sandbox Compat 通过 hook 让已安装的 x64 MSYS2 运行时在 MXC Proce
 | **默认与启动期 DACL。** MSYS 在启动时设置的 DACL 可能缺少受限 SID。 | 启动时经 `sec_acl()` 构造带 AppContainer SID 的令牌默认 DACL。 | 适配当前主令牌的 `NtSetInformationToken(TokenDefaultDacl)` 和当前进程仅设置 DACL 的 `NtSetSecurityObject` 请求。 |
 | **交互终端。** 低完整性目标的读屏幕或写控制台输入可能被拒绝。 | MXC 在 [#1757](https://github.com/microsoft/mxc/issues/1757) 跟踪原生 ProcessContainer PTY 支持。 | 按需在受限环境内调用 `CreatePseudoConsole`。桥接控制台句柄，已重定向的文件和管道直接交给目标。 |
 
+### 当前 shim 的普通 AppContainer 支持
+
+当前 shim 在创建和打开匹配的 AppContainer 管道时均使用 `LOCAL\`。受测 Windows 版本中的原生 PSEC 会把无前缀名称解析到同一个包内路径，而普通 AppContainer 会拒绝用无前缀名称创建管道。[当前兼容结果](compatibility.md#普通-appcontainer) · [管道处理](design.md#hook-的职责)
+
 ## v0.1.0 的已知问题
 
 - **共享 DLL 状态与命名对象。** BaseNamedObjects（BNO）重定向把命名对象放到各自的 IPC 命名空间后，加载同一个 MSYS DLL 文件的进程仍可能共用它的可写 `.cygwin_` 段。对齐 DLL 基址可以避免这类 `wincap.caps` 指针失效。运行时还需要让 Winsock 事件表和保护它的互斥对象使用相同的共享范围。上游系列提议把事件表和序列号计数器移入与这些互斥对象同目录的命名共享区段。 [共享映像节](compatibility.md#msys-运行时的共享映像节) · [运行时 PR #403](https://github.com/msys2/msys2-runtime/pull/403)

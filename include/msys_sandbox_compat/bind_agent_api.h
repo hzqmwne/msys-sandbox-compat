@@ -24,8 +24,10 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     RESOLVE(close, "NtClose");
     const auto modules = state.modules();
     const auto file_images = bit(Module::heap_window) | bit(Module::exe_placement);
-    if (modules & file_images) {
+    if (modules & (file_images | bit(Module::ipc))) {
         RESOLVE(open_file, "NtOpenFile");
+    }
+    if (modules & file_images) {
         RESOLVE(unmap_section, "NtUnmapViewOfSection");
     }
     if (modules & (file_images | bit(Module::ipc))) {
@@ -44,6 +46,7 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
         RESOLVE(create_event, "NtCreateEvent");
         RESOLVE(create_link, "NtCreateSymbolicLinkObject");
         RESOLVE(create_pipe, "NtCreateNamedPipeFile");
+        RESOLVE(create_file, "NtCreateFile");
     }
     if (state.enabled(Module::process_dacl)) {
         RESOLVE(set_security, "NtSetSecurityObject");

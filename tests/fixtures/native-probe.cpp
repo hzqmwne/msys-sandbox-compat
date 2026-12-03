@@ -7,7 +7,8 @@
 #include <filesystem>
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc == 4 && std::wstring(argv[1]) == L"--file-access") {
+    const bool appcontainer_access = argc == 4 && std::wcscmp(argv[1], L"--appcontainer-access") == 0;
+    if (appcontainer_access || (argc == 4 && std::wcscmp(argv[1], L"--file-access") == 0)) {
         auto read = [](PCWSTR path) {
             HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ, nullptr, OPEN_EXISTING,
                                       FILE_ATTRIBUTE_NORMAL, nullptr);
@@ -16,6 +17,13 @@ int wmain(int argc, wchar_t **argv) {
             CloseHandle(file);
             return static_cast<DWORD>(ERROR_SUCCESS);
         };
+        if (appcontainer_access) {
+            DWORD appcontainer = 0, bytes = 0;
+            if (!GetTokenInformation(GetCurrentProcessToken(), TokenIsAppContainer, &appcontainer,
+                                     sizeof(appcontainer), &bytes) || !appcontainer)
+                return 2;
+            puts("appcontainer=1");
+        }
         const auto allowed = read(argv[2]);
         const auto denied = read(argv[3]);
         printf("allowed-read-error=%lu denied-read-error=%lu\n", allowed, denied);
@@ -55,7 +63,7 @@ int wmain(int argc, wchar_t **argv) {
     for (auto name : {"NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
                       "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtMapViewOfSection",
                       "NtAllocateVirtualMemory", "NtCreateUserProcess", "NtSetInformationToken",
-                      "NtSetSecurityObject"}) {
+                      "NtSetSecurityObject", "NtOpenFile", "NtCreateFile"}) {
         auto code =
             reinterpret_cast<const BYTE *>(GetProcAddress(GetModuleHandleW(L"ntdll.dll"), name));
         bool original =
@@ -93,7 +101,7 @@ int wmain(int argc, wchar_t **argv) {
              {"NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
               "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtMapViewOfSection",
               "NtAllocateVirtualMemory", "NtCreateUserProcess", "NtSetInformationToken",
-              "NtSetSecurityObject"}) {
+              "NtSetSecurityObject", "NtOpenFile", "NtCreateFile"}) {
             BYTE code[8]{};
             auto address = GetProcAddress(GetModuleHandleW(L"ntdll.dll"), name);
             if (ReadProcessMemory(parent, address, code, sizeof(code), nullptr)) {
@@ -108,7 +116,7 @@ int wmain(int argc, wchar_t **argv) {
         status = query(parent, static_cast<PROCESSINFOCLASS>(7), &port, sizeof(port), nullptr);
         fprintf(report, "parent-inline-jumps=%u parent-debug-status=%08lx parent-debug-port=%llu\n",
                 jumps, static_cast<ULONG>(status), port);
-        clean = clean && jumps == 9 && allocation_original && status >= 0 && port == 0;
+        clean = clean && jumps == 11 && allocation_original && status >= 0 && port == 0;
         for (auto address : {0x800000000ULL, 0xa00000000ULL}) {
             auto base = reinterpret_cast<void *>(address);
             MEMORY_BASIC_INFORMATION heap{};

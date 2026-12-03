@@ -459,7 +459,7 @@ void installer(bool relay) {
     DWORD previous = 0;
     VirtualProtect(pages, 4096, PAGE_EXECUTE_READ, &previous);
     auto status = install_hooks(api, current_process(), *state, installed);
-    bool pass = status >= 0 && installed == (relay ? bit(HookId::create_process) : 0x3ffu);
+    bool pass = status >= 0 && installed == (relay ? bit(HookId::create_process) : 0xfffu);
     VirtualProtect(pages + 4096, 4096, PAGE_EXECUTE_READ, &previous);
     FlushInstructionCache(GetCurrentProcess(), pages, 8192);
     for (size_t i = 0; i < hook_count; ++i) {

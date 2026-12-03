@@ -131,6 +131,7 @@ NTSTATUS read_context(const NativeApi &api, ObjectSecurityContext &context) {
     const auto app = static_cast<const SID *>(
         reinterpret_cast<const TOKEN_APPCONTAINER_INFORMATION *>(package)->TokenAppContainer);
     if (app) {
+        context.appcontainer = true;
         context.compat_sid_bytes = sid_size(app);
         memcpy(context.compat_sid, app, context.compat_sid_bytes);
     } else {

@@ -86,7 +86,7 @@ int wmain(int argc, wchar_t **argv) {
          {"NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
           "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtMapViewOfSection",
           "NtAllocateVirtualMemory", "NtCreateUserProcess", "NtSetInformationToken",
-          "NtSetSecurityObject"}) {
+          "NtSetSecurityObject", "NtOpenFile", "NtCreateFile"}) {
         auto code = reinterpret_cast<const BYTE *>(GetProcAddress(ntdll, name));
         bool create = std::string(name) == "NtCreateUserProcess";
         if (abi == ImageAbi::arm64ec && create) {

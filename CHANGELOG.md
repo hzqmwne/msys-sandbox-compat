@@ -4,6 +4,10 @@ English | [简体中文](CHANGELOG.zh-CN.md)
 
 The [compatibility matrix](docs/compatibility.md) records where the changes have been tested.
 
+## Unreleased
+
+- Fix Bash startup and pipelines in plain AppContainer by using the package-local namespace for matching MSYS pipes. MSYS2 and Git Bash passed the x64 smoke test and simultaneous use of the same runtime files inside and outside the container. [Compatibility](docs/compatibility.md#plain-appcontainer)
+
 ## 0.1.2
 
 - Support x64 Cygwin executables that directly import `cygwin1.dll`. The shim selects the Cygwin runtime for process startup, fork layout, and IPC compatibility. [Compatibility matrix](docs/compatibility.md#msys-and-windows-versions)

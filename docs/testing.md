@@ -37,6 +37,7 @@ Build the development tools and fixtures with Windows PowerShell 5.1 or PowerShe
 | `fork.pl` | PID, heap, copy-on-write, shared offsets, pipes, EOF, signals, exec, WNOHANG, nested and concurrent fork, and fork from secondary threads |
 | `scope.ps1` | Native and renamed roots, import recognition, unpatched native descendants, and explicit re-entry without `--runtime`. It checks default token DACLs and the two heap bases and allocation entry in Bash and its fork child |
 | `modules.ps1` | The actual hook set in a direct-import fixture, layout switches, propagation and ACL modules, inherited ConPTY and relay settings, conflict handling, and file denial with all modules disabled |
+| `appcontainer.ps1 -RuntimeRoot <PATH>` | Plain AppContainer startup for MSYS2 or Git Bash, with a raw baseline, a Bash pipeline and exec, and checks for the actual child token and file access |
 | `process-chain.ps1` | Native root, Bash, one or three native intermediaries, then explicit re-entry into Bash or Perl. It checks fork, secondary-thread fork, pipes, file access, default ACL, and exit status |
 | `process-chain.ps1 -Environment WriteRestricted/FullRestricted` | The same chains with both non-AppContainer tokens, an unmodified baseline, coexistence with a normal MSYS session, and verification of the child token and write/WRITE_DAC denials |
 | `git-hook.ps1` | Actual `git init`, `git add`, and `git status` in all three restricted environments. Native relay runs an MSYS `pre-commit` hook. The test checks successful and rejected commits, the index, and file access |
@@ -61,6 +62,15 @@ ctest --test-dir build --output-on-failure
 ```
 
 Integration scripts default to `build/bin` for `-BinaryDirectory` and find `tools/psec-run.exe` and `tests/bin` from the same build root. Supply `-BinaryDirectory` explicitly for another build. CTest does this automatically. Fixtures and source workloads live in `tests/fixtures`, and unit tests in `tests/unit`. The install layout contains only the production deliverables and documentation. Scripts with `-EvidenceDirectory` accept a separate log directory for each run.
+
+### Plain AppContainer smoke test
+
+Run from an interactive Windows user session after building with `-Tests`. The script stages a minimal runtime and the built shim, creates a disposable AppContainer profile with no capabilities, and deletes the profile on exit. It prints the directory containing the raw and shim logs.
+
+```powershell
+.\tests\appcontainer.ps1
+.\tests\appcontainer.ps1 -RuntimeRoot 'C:\msys64'
+```
 
 ## Release verification
 

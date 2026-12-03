@@ -63,7 +63,8 @@ uint32_t selected_hooks(uint32_t modules) {
         selected |= bit(HookId::create_process);
     if (modules & bit(Module::ipc))
         selected |= bit(HookId::directory) | bit(HookId::section) | bit(HookId::mutant) |
-                    bit(HookId::symbolic_link) | bit(HookId::named_pipe) | bit(HookId::event);
+                    bit(HookId::symbolic_link) | bit(HookId::named_pipe) | bit(HookId::event) |
+                    bit(HookId::pipe_open) | bit(HookId::pipe_connect);
     if (modules & bit(Module::dll_placement))
         selected |= bit(HookId::map_view);
     if (modules & bit(Module::process_dacl))

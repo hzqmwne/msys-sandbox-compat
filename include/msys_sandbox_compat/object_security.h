@@ -7,6 +7,7 @@ struct ObjectSecurityContext {
     ULONG user_sid_bytes;
     unsigned char compat_sid[SECURITY_MAX_SID_SIZE];
     ULONG compat_sid_bytes;
+    bool appcontainer;
 };
 
 NTSTATUS get_object_security(AgentState &state, const ObjectSecurityContext *&context);

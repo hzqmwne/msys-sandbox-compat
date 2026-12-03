@@ -56,13 +56,18 @@ MSYS 在 fork 时按运行时登记的模块清单核对父子实载基址。启
 | `NtCreateSection` | 共享 section 授权 |
 | `NtCreateMutant` | mutex 授权 |
 | `NtCreateSymbolicLinkObject` | MSYS 目录链接与授权 |
-| `NtCreateNamedPipeFile` | MSYS 管道授权 |
+| `NtCreateNamedPipeFile` | MSYS 管道授权及 AppContainer 本地管道创建 |
+| `NtCreateFile`、`NtOpenFile` | Win32 与原生客户端路径打开同一个 AppContainer 本地 MSYS 管道 |
 | `NtMapViewOfSection` | 对基址未指定、未设置 `DYNAMIC_BASE` 且符合 `ZeroBits` 的 `SEC_IMAGE` DLL 尝试首选基址，失败时恢复原请求 |
 | `NtCreateUserProcess` | 创建前按需暂留堆窗口并适配显式进程和线程 DACL，挂起创建后传播并释放窗口 |
 | `NtSetInformationToken` | 当前主 token 默认 DACL 按当次输入补受限主体 |
 | `NtSetSecurityObject` | 当前进程伪句柄单独设置 DACL 时，按当次输入补受限主体 |
 
 对象路径规则保持不变。普通 allow ACL 保留原 ACE，只补当前用户及 enabled、非 deny-only 组已有、受限主体尚未具有的权限位。AppContainer 使用 package SID；非 AppContainer 优先使用同时属于 enabled/restricting 列表的 logon SID，或初始 ACL 中唯一可确定的非宽泛 restricting 主体。deny、带 flags 和复杂 ACE 原样传递；空 ACL 不补权。NULL DACL 用 Everyone:GA 加受限主体:GA 表达其开放意图，支持受测 PSEC 的共享 section。未指定 SD/缺省 DACL 仍由系统形成；absolute/self-relative SD 的 owner/group/SACL/control 语义保留。
+
+当进程处于 AppContainer 时，管道 hook 会在匹配的运行时管道名之前插入 `LOCAL\`，支持绝对路径和相对于 NPFS 根句柄的运行时生成名称。Windows 在创建和两种打开路径上都将该名称解析到当前包的私有管道命名空间。[Windows AppContainer 管道规则](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipew)
+
+在 Windows 11 x64 `26300.9974` 上，即使 DACL 已包含包 SID，普通 AppContainer 创建无前缀的测试管道仍被拒绝。加上 `LOCAL\` 后创建成功，客户端打开仍需要 DACL 为包授权。原生 PSEC 1.0 和 1.1 则将两种写法解析到同一个包内路径，路径由 `NtQueryObject` 确认。上游运行时提案在创建被拒绝时改用 `LOCAL\` 重试，再用同一名称打开写端。shim 从首次调用就使用本地名称，使三个 hook 入口的解析一致。[MSYS2 runtime PR #403](https://github.com/msys2/msys2-runtime/pull/403/files)
 
 受限上下文启用 `process-dacl` 时，`NtCreateUserProcess` 在调用内核前用同一转换器检查 `process_attributes` 和 `thread_attributes` 的显式描述符。需要调整时只替换临时副本中的 `SecurityDescriptor`，适配无需识别目标映像。MSYS fork 显式提供创建 DACL，恢复时会跳过冷启动的设置调用，之后信号投递仍要按 PID 以 `PROCESS_DUP_HANDLE` 重开目标。显式适配在创建时一次完成。独立启动器传入空的进程和线程安全属性，由 Windows 使用默认 DACL。见 [ADR-0017](decisions/0017-adapt-process-dacl-at-creation.md)。
 

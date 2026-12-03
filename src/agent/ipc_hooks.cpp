@@ -17,6 +17,103 @@ bool starts_with(const wchar_t *value, size_t size, const wchar_t *prefix) {
     return true;
 }
 
+constexpr wchar_t npfs_root[] = L"\\Device\\NamedPipe";
+
+bool is_npfs_root(const UNICODE_STRING &root) {
+    constexpr size_t root_chars = _countof(npfs_root) - 1;
+    const size_t chars = root.Length / sizeof(wchar_t);
+    return root.Buffer &&
+           (chars == root_chars || (chars == root_chars + 1 && root.Buffer[root_chars] == L'\\')) &&
+           wide_equal(root.Buffer, root_chars, npfs_root, root_chars);
+}
+
+bool runtime_relative_pipe(const wchar_t *value, size_t count) {
+    // The runtime's native pipe path is relative to its NPFS root handle.
+    // It starts with the 16-digit installation key, then the PID and pipe ID.
+    if (count <= 17 || value[16] != L'-')
+        return false;
+    for (size_t i = 0; i < 16; ++i) {
+        const auto ch = wide_lower(value[i]);
+        if (!(ch >= L'0' && ch <= L'9') && !(ch >= L'a' && ch <= L'f'))
+            return false;
+    }
+    size_t pid_end = 17;
+    while (pid_end < count && value[pid_end] >= L'0' && value[pid_end] <= L'9')
+        ++pid_end;
+    return pid_end > 17 && starts_with(value + pid_end, count - pid_end, L"-pipe-nt-");
+}
+
+// Keep the server and both client paths on the same name. As in MSYS2 runtime
+// PR #403, use the LOCAL prefix that NPFS maps into the caller's package namespace.
+class LocalPipeName {
+  public:
+    explicit LocalPipeName(POBJECT_ATTRIBUTES original) {
+        if (!original || original->Length != sizeof(*original) || !original->ObjectName)
+            return;
+        const auto input = original->ObjectName;
+        constexpr wchar_t local[] = L"LOCAL\\";
+        constexpr size_t local_chars = _countof(local) - 1;
+        size_t count = input->Length / sizeof(wchar_t);
+        const auto value = input->Buffer;
+        if (!value || !count || (input->Length & 1) || count + local_chars >= _countof(text_))
+            return;
+
+        size_t prefix = 0;
+        if (original->RootDirectory) {
+            if (!runtime_relative_pipe(value, count))
+                return;
+        } else {
+            constexpr wchar_t device[] = L"\\Device\\NamedPipe\\";
+            constexpr wchar_t dos[] = L"\\??\\pipe\\";
+            if (starts_with(value, count, device))
+                prefix = _countof(device) - 1;
+            else if (starts_with(value, count, dos))
+                prefix = _countof(dos) - 1;
+            else
+                return;
+            const auto runtime =
+                g_agent_state.local.runtime == RuntimeKind::cygwin ? L"cygwin-" : L"msys-";
+            if (!starts_with(value + prefix, count - prefix, runtime))
+                return;
+        }
+        for (size_t i = prefix; i < count; ++i)
+            if (!value[i] || value[i] == L'\\' || value[i] == L'/')
+                return;
+
+        auto &state = g_agent_state;
+        const ObjectSecurityContext *context = nullptr;
+        if (get_object_security(state, context) < 0 || !context->appcontainer)
+            return;
+        if (original->RootDirectory) {
+            struct {
+                UNICODE_STRING name;
+                wchar_t path[32];
+            } root{};
+            if (state.api.query_object(original->RootDirectory, 1, &root, sizeof(root), nullptr) < 0 ||
+                !is_npfs_root(root.name))
+                return;
+        }
+        memcpy(text_, value, prefix * sizeof(wchar_t));
+        memcpy(text_ + prefix, local, local_chars * sizeof(wchar_t));
+        memcpy(text_ + prefix + local_chars, value + prefix, (count - prefix) * sizeof(wchar_t));
+        count += local_chars;
+        text_[count] = 0;
+        name_ = {static_cast<USHORT>(count * sizeof(wchar_t)),
+                 static_cast<USHORT>((count + 1) * sizeof(wchar_t)), text_};
+        attributes_ = *original;
+        attributes_.ObjectName = &name_;
+    }
+
+    POBJECT_ATTRIBUTES get(POBJECT_ATTRIBUTES original) {
+        return attributes_.ObjectName ? &attributes_ : original;
+    }
+
+  private:
+    wchar_t text_[MAX_PATH + 6];
+    UNICODE_STRING name_{};
+    OBJECT_ATTRIBUTES attributes_{};
+};
+
 // Each call owns its attributes and temporary name storage until return;
 // there is no persistent scratch allocation or cross-thread reuse.
 enum class ObjectKind { object, directory, pipe, event };
@@ -92,9 +189,7 @@ struct ObjectCall {
                              directory_prefix) ||
                  starts_with(root->Buffer + state.root_chars + 1, chars - state.root_chars - 1,
                              L"session-"));
-            if (kind == ObjectKind::pipe &&
-                (wide_equal(root->Buffer, chars, L"\\Device\\NamedPipe", 17) ||
-                 wide_equal(root->Buffer, chars, L"\\Device\\NamedPipe\\", 18)))
+            if (kind == ObjectKind::pipe && is_npfs_root(*root))
                 matched = true;
             return;
         } else {
@@ -206,9 +301,28 @@ hook_pipe(PHANDLE handle, ULONG access, POBJECT_ATTRIBUTES attributes, PIO_STATU
           ULONG completion, ULONG maximum, ULONG inbound, ULONG outbound, PLARGE_INTEGER timeout) {
     ObjectCall call(attributes, ObjectKind::pipe);
     auto adjusted = call.get(attributes);
-    return call.status < 0
-               ? call.status
-               : g_agent_state.api.create_pipe(handle, access, adjusted, io, share, disposition,
-                                               options, type, read_mode, completion, maximum,
-                                               inbound, outbound, timeout);
+    if (call.status < 0)
+        return call.status;
+    LocalPipeName local(adjusted);
+    return g_agent_state.api.create_pipe(handle, access, local.get(adjusted), io, share,
+                                         disposition, options, type, read_mode, completion,
+                                         maximum, inbound, outbound, timeout);
+}
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI
+hook_open_pipe(PHANDLE handle, ACCESS_MASK access, POBJECT_ATTRIBUTES attributes, PIO_STATUS_BLOCK io,
+               ULONG share, ULONG options) {
+    register_unwind();
+    LocalPipeName local(attributes);
+    return g_agent_state.api.open_file(handle, access, local.get(attributes), io, share, options);
+}
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI
+hook_connect_pipe(PHANDLE handle, ACCESS_MASK access, POBJECT_ATTRIBUTES attributes,
+                  PIO_STATUS_BLOCK io, PLARGE_INTEGER size, ULONG file_attributes, ULONG share,
+                  ULONG disposition, ULONG options, PVOID ea, ULONG ea_length) {
+    register_unwind();
+    LocalPipeName local(disposition == FILE_OPEN ? attributes : nullptr);
+    return g_agent_state.api.create_file(handle, access, local.get(attributes), io, size,
+                                         file_attributes, share, disposition, options, ea, ea_length);
 }

@@ -40,6 +40,8 @@ using QuerySection = NTSTATUS(NTAPI *)(HANDLE, ULONG, void *, SIZE_T, PSIZE_T);
 using QueryObject = NTSTATUS(NTAPI *)(HANDLE, ULONG, void *, ULONG, PULONG);
 using OpenFile = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK,
                                    ULONG, ULONG);
+using CreateFileNative = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, PIO_STATUS_BLOCK,
+                                          PLARGE_INTEGER, ULONG, ULONG, ULONG, ULONG, PVOID, ULONG);
 using WriteFile = NTSTATUS(NTAPI *)(HANDLE, HANDLE, void *, void *, PIO_STATUS_BLOCK, const void *,
                                     ULONG, PLARGE_INTEGER, PULONG);
 using DuplicateObject = NTSTATUS(NTAPI *)(HANDLE, HANDLE, HANDLE, PHANDLE, ACCESS_MASK, ULONG, ULONG);
@@ -80,6 +82,7 @@ struct NativeApi {
     QuerySection query_section;
     QueryObject query_object;
     OpenFile open_file;
+    CreateFileNative create_file;
     WriteFile write_file;
     DuplicateObject duplicate_object;
     FlushCode flush_code;

@@ -12,6 +12,7 @@ The standalone shim runs with a normal token or an existing restricted token. Us
 | Standard streams | Traditional `cmd` keeps file, pipe, and `NUL` redirection per stream. All eight combinations were checked with MSYS2 and Git for Windows for `isatty`, stream destinations, and `/dev/tty`. `--terminal=inherit` passes handles directly, as does auto mode when all three streams are redirected. [ADR-0014](decisions/0014-conpty-preserve-redirected-stdio.md) |
 | Git hooks | In an initialized worktree, native Git runs an MSYS `pre-commit` hook through the default relay. PSEC and both fixed tokens passed acceptance, rejection, and file access checks |
 | Non-AppContainer tokens | Fixed write-restricted and full restricting-SID fixtures passed Bash/Perl, fork, native bridges, pipes, file access checks, and coexistence with a normal MSYS session |
+| Plain AppContainer | MSYS2 and Git for Windows MSYS 3.6.12 passed Bash startup, fork, exec, file access checks, and simultaneous use of the same runtime files inside and outside the container. [Tested setup](#plain-appcontainer) |
 
 These results use the default [compatibility modules](getting-started.md#compatibility-modules). Use the shim explicitly at the launch point. Compatibility depends on the effective policy, process creation path, runtime, and console handles. The fixed environments are test configurations for those conditions.
 
@@ -19,7 +20,7 @@ These results use the default [compatibility modules](getting-started.md#compati
 
 Early runtime recognition requires a direct, ordinary import of `msys-2.0.dll` or `cygwin1.dll` in an AMD64 EXE. Loading the runtime later with `LoadLibrary`, using a delay import, or importing the runtime through an intermediate DLL places it outside early recognition. A standard Cygwin installation uses `bin\bash.exe`. Git for Windows and MSYS2 use `usr\bin\bash.exe`.
 
-Cygwin 3.6.12 was verified on Windows 11 x64 with an ordinary token, both restricted-token fixtures, and native PSEC 1.0. The plain AppContainer case reached Cygwin initialization and returned access denied when the runtime created its signal pipe.
+Cygwin 3.6.12 was verified on Windows 11 x64 with an ordinary token, both restricted-token fixtures, and native PSEC 1.0. An earlier plain AppContainer test returned access denied when the runtime created its signal pipe, before the AppContainer-local pipe change.
 
 Once a process is recognized as MSYS, eligible DLL mapping applies regardless of path. If the preferred base is unavailable, Windows chooses a base using the original request. Different parent and child addresses can still break fork. The current hook covers `NtMapViewOfSection`. [DLL mapping](design.md#dll-mapping)
 
@@ -28,6 +29,12 @@ Windows chooses the base for DLLs marked `DYNAMIC_BASE`. The official MSYS2 `msy
 The shim depends on AMD64 ntdll syscall entry points, Windows Native APIs, and the internal MSYS address layout. Temporary heap-window reservation and release were validated on Windows 11 x64 build `26300.9974` with Git for Windows MSYS `3.6.10`. Older Windows versions need their own validation of the import slot, runtime layout, and `PS_ATTRIBUTE_MEMORY_RESERVE` path.
 
 In the tested Windows Terminal Git Bash session, typing immediately after a resize occasionally dropped the first character. The resize regression checks that the inner window receives the resize.
+
+## Plain AppContainer
+
+On Windows 11 x64 `26300.9974` in an interactive user session, MSYS2 and Git for Windows MSYS 3.6.12 passed the [plain AppContainer smoke test](testing.md#plain-appcontainer-smoke-test). The test used a profile with no capabilities and inherited pipe stdio. It verified Bash startup, a forked pipeline, exec, successful file writes, the child token, and a denied file.
+
+In a separate test, the host ran Bash directly while the container used the shim. Both loaded the same on-disk `bash.exe` and `msys-2.0.dll` for each distribution. All three paired runs per distribution completed their pipelines and execs. This covers the tested workloads and image layout. Writable shared image sections still follow the file stream. [Shared MSYS image sections](#shared-msys-image-sections)
 
 ## Restricted-token fixtures
 

@@ -33,33 +33,33 @@ function Invoke-Case([string]$Name, [string[]]$Arguments, [string[]]$Required = 
     Write-Output "$Name PASS"
 }
 
-Invoke-Case 'dll-placement-off' @('--disable-module','dll-placement',$client,'3df') `
-    @('hooks=3df','root heap preflight','released MSYS heap window','root=msys hooks=9') `
+Invoke-Case 'dll-placement-off' @('--disable-module','dll-placement',$client,'fdf') `
+    @('hooks=fdf','root heap preflight','released MSYS heap window','root=msys hooks=11') `
     @('image mapping requested base',$exeAttempt)
 Invoke-Case 'exe-placement-off' @('--disable-module','exe-placement',$client) `
-    @('hooks=3ff','root heap preflight','released MSYS heap window') @($exeAttempt)
+    @('hooks=fff','root heap preflight','released MSYS heap window') @($exeAttempt)
 Invoke-Case 'heap-window-off' @('--native-relay','--disable-module','heap-window',
-    $bridge,'--relay','0',$client) @('hooks=3ff') `
+    $bridge,'--relay','0',$client) @('hooks=fff') `
     @('heap preflight','released MSYS heap window',$exeAttempt)
-Invoke-Case 'propagation-off' @('--disable-module','propagation',$client,'3bf') `
-    @('hooks=3bf','root=msys hooks=9')
-Invoke-Case 'pty-event-dacl' @($client,'3ff','--event-dacl') `
+Invoke-Case 'propagation-off' @('--disable-module','propagation',$client,'fbf') `
+    @('hooks=fbf','root=msys hooks=11')
+Invoke-Case 'pty-event-dacl' @($client,'fff','--event-dacl') `
     @('PTY-EVENT-DACL matched=1 unrelated=1')
 Invoke-Case 'ipc-and-dacl-off' @('--disable-module','ipc','--disable-module','process-dacl',
     '--disable-module','token-dacl',$client,'060') @('hooks=060','root=msys hooks=2')
 Invoke-Case 'relay-with-token-dacl-off' @('--native-relay','--disable-module','token-dacl',
-    $bridge,'--relay','--change-default','0',$client,'37f') `
-    @('relay=1 hooks=1','changed created=1 error=0 restored=1','hooks=37f')
+    $bridge,'--relay','--change-default','0',$client,'f7f') `
+    @('relay=1 hooks=1','changed created=1 error=0 restored=1','hooks=f7f')
 
 $layoutOff = @('--disable-module','heap-window','--disable-module','exe-placement',
     '--disable-module','dll-placement')
 $absentLayout = @('heap preflight','released MSYS heap window',$exeAttempt,
     'image mapping requested base')
-Invoke-Case 'conpty-config' (@('--conpty','--no-native-relay') + $layoutOff + @($client,'3df')) `
-    @('modules=71','hooks=3df') $absentLayout
+Invoke-Case 'conpty-config' (@('--conpty','--no-native-relay') + $layoutOff + @($client,'fdf')) `
+    @('modules=71','hooks=fdf') $absentLayout
 Invoke-Case 'conpty-relay-config' (@('--conpty','--native-relay') + $layoutOff +
-    @($bridge,'--relay','1',$client,'3df')) `
-    @('relay=1 hooks=1','hooks=3df') $absentLayout
+    @($bridge,'--relay','1',$client,'fdf')) `
+    @('relay=1 hooks=1','hooks=fdf') $absentLayout
 Invoke-Case 'inherited-relay-conflict' (@('--native-relay') + $layoutOff +
     @($bridge,'--relay','0',$compat,'--disable-module','ipc',$client)) `
     @('module options conflict with inherited relay') @('IMPORT-NAME-MATCH') 1

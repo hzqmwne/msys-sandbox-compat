@@ -4,6 +4,10 @@
 
 [兼容矩阵](docs/zh-CN/compatibility.md)记录了实际验收的环境。
 
+## 未发布
+
+- 将普通 AppContainer 中匹配的 MSYS 管道定向到当前包的本地命名空间，修复 Bash 启动和管道。MSYS2 和 Git Bash 在 x64 上通过冒烟及容器内外使用同一份运行时文件的并行测试。[兼容范围](docs/zh-CN/compatibility.md#普通-appcontainer)
+
 ## 0.1.2
 
 - 支持直接导入 `cygwin1.dll` 的 Cygwin x64 可执行文件。shim 会识别该运行时，按 Cygwin 处理进程启动、fork 地址布局和 IPC 兼容。 [兼容矩阵](docs/zh-CN/compatibility.md)

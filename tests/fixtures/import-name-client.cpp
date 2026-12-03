@@ -48,7 +48,7 @@ int main(int argc, char **argv) {
         "NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
         "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtMapViewOfSection",
         "NtCreateUserProcess", "NtSetInformationToken", "NtSetSecurityObject",
-        "NtCreateEvent",
+        "NtCreateEvent", "NtOpenFile", "NtCreateFile",
     };
     const auto ntdll = GetModuleHandleW(L"ntdll.dll");
     unsigned installed = 0;
@@ -57,7 +57,7 @@ int main(int argc, char **argv) {
         if (code && code[0] == 0xe9)
             installed |= 1u << index;
     }
-    const auto expected = argc >= 2 ? strtoul(argv[1], nullptr, 16) : 0x3ff;
+    const auto expected = argc >= 2 ? strtoul(argv[1], nullptr, 16) : 0xfff;
     const int marker = import_name_marker();
     printf("IMPORT-NAME-MATCH marker=%d hooks=%03x base=%p\n", marker, installed,
            static_cast<void *>(GetModuleHandleW(nullptr)));

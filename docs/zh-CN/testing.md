@@ -37,6 +37,7 @@
 | `fork.pl` | PID、堆、COW、共享文件偏移、管道、EOF、信号、exec、WNOHANG、嵌套及并发 fork、线程中 fork |
 | `scope.ps1` | 省略 `--runtime` 时验证原生根、改名原生程序、按导入名识别、原生子进程无补丁及显式回入。验证默认 Token DACL 保持，查询 Bash 根和 fork 子进程的两个堆原址及分配入口 |
 | `modules.ps1` | 用直接导入夹具读取实际 hook 集合，覆盖各布局开关、传播与 ACL 模块、ConPTY 和 relay 配置继承、冲突处理以及关闭所有模块时保留原有文件拒绝 |
+| `appcontainer.ps1 -RuntimeRoot <PATH>` | 普通 AppContainer 下的 MSYS2 或 Git Bash 启动，记录原版对照，并检查 Bash 管道、exec、实际子进程令牌和文件访问 |
 | `process-chain.ps1` | 原生入口 → Bash → 一层/三层原生工具 → 兼容入口 → Bash/Perl；真实 fork、二级线程 fork、管道、读写边界、默认 ACL 与退出码 |
 | `process-chain.ps1 -Environment WriteRestricted/FullRestricted` | 两种非 AppContainer 令牌下复用完整链路；记录无兼容基线，保持普通 MSYS 会话并存，验证实际受限令牌及文件写入/WRITE_DAC 拒绝 |
 | `git-hook.ps1` | 三种隔离模式中运行真实 `git init`、`git add`、`git status`，经 `--native-relay` 触发 MSYS `pre-commit`，并检查成功与拒绝提交、暂存内容和文件权限 |
@@ -68,6 +69,15 @@ ctest --test-dir build --output-on-failure
 ```
 
 各集成脚本的 `-BinaryDirectory` 默认指向项目根目录的 `build/bin`，并从同一构建根定位 `tools/psec-run.exe` 和 `tests/bin` 下的夹具。从其他构建目录运行时显式指定该参数，CTest 会自动传入。源负载位于 `tests/fixtures`，独立单测位于 `tests/unit`。生产安装包不包含这些文件。
+
+### 普通 AppContainer 冒烟测试
+
+用 `-Tests` 构建后，在交互式 Windows 用户会话中运行。脚本暂存最小运行时和编译后的 shim，为本次测试创建无额外 capability 的 AppContainer 配置，退出时删除配置，并打印原版对照和 shim 日志的目录。
+
+```powershell
+.\tests\appcontainer.ps1
+.\tests\appcontainer.ps1 -RuntimeRoot 'C:\msys64'
+```
 
 ## 发布验证
 

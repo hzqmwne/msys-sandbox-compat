@@ -54,13 +54,18 @@ On fork, MSYS checks the parent and child addresses of the modules registered wi
 | `NtCreateSection` | Shared section access |
 | `NtCreateMutant` | Mutex access |
 | `NtCreateSymbolicLinkObject` | MSYS directory links and access |
-| `NtCreateNamedPipeFile` | MSYS pipe access |
+| `NtCreateNamedPipeFile` | MSYS pipe access and AppContainer-local pipe creation |
+| `NtCreateFile`, `NtOpenFile` | Open the same AppContainer-local MSYS pipe on the Win32 and native paths |
 | `NtMapViewOfSection` | Preferred base for eligible `SEC_IMAGE` DLLs, with a retry of the original request |
 | `NtCreateUserProcess` | Temporary heap window and explicit process/thread DACL adaptation, then suspended child preparation and reservation release |
 | `NtSetInformationToken` | Adapt the current primary token's requested default DACL |
 | `NtSetSecurityObject` | Adapt a DACL-only request on the current-process pseudo-handle |
 
 For ordinary allow ACLs, the transform retains the original ACEs and adds only access bits already allowed to the current user and enabled, non-deny-only groups and still missing for the restricted principal. AppContainer uses the package SID. Otherwise the rule prefers a logon SID present among both enabled and restricting SIDs, or a single identifiable, non-broad restricting principal from the ACL. Denies and flagged or complex ACEs pass through. Empty ACLs receive no grant. A NULL DACL is represented as Everyone:GA and restricted-principal:GA to retain its open intent and allow the tested shared-section case. Windows supplies missing or default descriptors. Owner, group, SACL, and control semantics are preserved for absolute and self-relative descriptors.
+
+For an AppContainer process, the pipe hooks insert `LOCAL\` before matching runtime pipe names. They handle absolute pipe paths and runtime-generated names relative to an NPFS root handle. Windows resolves the same name to the package's private pipe namespace at creation and on both client paths. [Windows named pipes in AppContainer](https://learn.microsoft.com/en-us/windows/win32/api/winbase/nf-winbase-createnamedpipew)
+
+On Windows 11 x64 `26300.9974`, a plain AppContainer denied creation of the unprefixed test pipe even with a package ACE. With `LOCAL\`, creation succeeded and opening the client end still required a DACL that authorized the package. Native PSEC 1.0 and 1.1 resolved both forms to the same package path, as reported by `NtQueryObject`. The upstream runtime proposal retries creation under `LOCAL\` on access denied and then opens the write end using that name. The shim uses the local name from the first call so that all three hooked entry points resolve it consistently. [MSYS2 runtime PR #403](https://github.com/msys2/msys2-runtime/pull/403/files)
 
 With `process-dacl` active in a restricted context, `NtCreateUserProcess` applies the same transform to an explicit descriptor in `process_attributes` or `thread_attributes` before submitting the request. It changes only the descriptor pointer in a temporary copy. The target need not be classified. MSYS fork provides explicit creation DACLs and skips the cold-start DACL update when it resumes. Later signal delivery requires reopening the target by PID with `PROCESS_DUP_HANDLE`. The adaptation occurs once at creation. A standalone shim passes null process and thread security attributes and uses Windows defaults. [ADR-0017](decisions/0017-adapt-process-dacl-at-creation.md)
 
