@@ -1,4 +1,4 @@
-name: One-off Arm mixed relay smoke
+name: One-off Arm MSYS2 fork smoke
 
 on:
   push:
@@ -13,18 +13,25 @@ jobs:
     runs-on: windows-11-arm
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v7
-        with:
-          ref: 07d95c8212b46bf6187cb18aa9bb5335ddd7818e
-          persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
           github-token: ${{ github.token }}
           run-id: 47026354376
           name: v020-compatibility-build
           path: build/candidate
-      - name: Run the x64 release candidate through one ARM64 relay
+      - name: Prepare official MSYS2 x64
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MSYS
+          location: C:\shim-msys2-smoke
+          platform-check-severity: warn
+          update: true
+          install: perl
+      - name: Run real MSYS2 Perl through the x64 release shim
         shell: pwsh
+        env:
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
         run: |
           $ErrorActionPreference = 'Stop'
           $archive = 'build/candidate/x64-runtime.zip'
@@ -33,9 +40,29 @@ jobs:
           if ($actual -ne $expected) { throw "Unexpected candidate SHA-256 $actual" }
           Write-Host "x64 candidate SHA-256 $actual"
           Expand-Archive -LiteralPath $archive -DestinationPath build/x64-runtime
-          cmake -S . -B build/arm64 -A ARM64 -DBUILD_TESTING=ON
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build/arm64 --config Release --target native-bridge
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          ./unused/ci/v0.2.0/install-runtimes.ps1 -Root build/arm-runtime -Runtimes GitBash
-          ./unused/ci/v0.2.0/run-mixed-arm.ps1 -BuildRoot build
+          $perl = (Resolve-Path -LiteralPath (Join-Path $env:MSYS_ROOT 'usr/bin/perl.exe')).Path
+          Write-Host "MSYS2 Perl: $perl"
+          $script = Join-Path (Resolve-Path -LiteralPath build).Path 'fork-smoke.pl'
+          [IO.File]::WriteAllText($script, @'
+          use strict;
+          use warnings;
+          use POSIX qw(_exit WIFEXITED WEXITSTATUS);
+          $| = 1;
+          my $child = fork();
+          defined $child or die "fork: $!";
+          if (!$child) { print "MSYS2-FORK-CHILD pid=$$\n"; _exit(0); }
+          waitpid($child, 0) == $child && WIFEXITED($?) && WEXITSTATUS($?) == 0
+              or die 'waitpid or child exit failed';
+          print "MSYS2-FORK-PASS perl=$^V parent=$$ child=$child\n";
+          '@)
+          $shim = (Resolve-Path -LiteralPath 'build/x64-runtime/bin/msys-sandbox-compat-shim.exe').Path
+          $output = & $shim --terminal=inherit -- $perl $script 2>&1
+          $exitCode = $LASTEXITCODE
+          $output
+          Write-Host "Shim exit code: $exitCode"
+          $joined = $output -join [Environment]::NewLine
+          $parent = [regex]::Match($joined, 'MSYS2-FORK-PASS perl=\S+ parent=(\d+) child=(\d+)')
+          if ($exitCode -ne 0 -or !$parent.Success -or $parent.Groups[1].Value -eq $parent.Groups[2].Value -or
+              $joined -notmatch ('MSYS2-FORK-CHILD pid=' + $parent.Groups[2].Value + '(?:\s|$)')) {
+              throw 'MSYS2 Perl fork smoke failed'
+          }
