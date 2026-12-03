@@ -1,8 +1,6 @@
 name: Windows compatibility
 
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       suite:
@@ -63,7 +61,7 @@ jobs:
           if-no-files-found: error
 
   compatibility:
-    if: github.event_name == 'push' || inputs.suite == 'all' || inputs.suite == 'compatibility' || inputs.suite == 'launchers'
+    if: inputs.suite == 'all' || inputs.suite == 'compatibility' || inputs.suite == 'launchers'
     needs: build
     uses: ./.github/workflows/compatibility-hosts.yml
     with:
@@ -71,7 +69,6 @@ jobs:
       archive: ci-package.zip
       sha256: ${{ needs.build.outputs.sha256 }}
       core: ${{ inputs.suite != 'launchers' }}
-      x64_only: ${{ github.event_name == 'push' }}
       launchers: ${{ inputs.suite == 'all' || inputs.suite == 'launchers' }}
 
   upstream-msys2:
@@ -83,7 +80,7 @@ jobs:
       versions-only: ${{ inputs.suite == 'versions' }}
 
   arm64-loader:
-    if: github.event_name == 'push' || inputs.suite == 'all' || inputs.suite == 'arm64-loader'
+    if: inputs.suite == 'all' || inputs.suite == 'arm64-loader'
     needs: build
     runs-on: windows-11-arm
     timeout-minutes: 25

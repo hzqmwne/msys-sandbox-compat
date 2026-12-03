@@ -5,6 +5,7 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$RuntimeRoot,
       [Parameter(Mandatory)][string]$WorkDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory,
+      [string]$PsecLauncher,
       [ValidateSet('Token','Psec')][string]$Mode)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../../tests/common.ps1')
@@ -20,16 +21,16 @@ Get-ChildItem -LiteralPath $suite -Force | Where-Object Name -notin '.git','.git
 $shim = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
 $bashArgs = @($runtime.Bash,'-lc','exec bash ./suite/run-tests.sh')
 if ($Mode -eq 'Psec') {
-    $launcher = Join-Path $package 'bin/psec-run.exe'
+    $launcher = if ($PsecLauncher) { (Resolve-Path -LiteralPath $PsecLauncher).Path }
+                else { Join-Path $package 'bin/psec-run.exe' }
     $policy = Join-Path $state 'policy.json'
     Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
         readwritePaths=@($state)}}
     $prefix = @("--policy=$policy",'--psec-version=1.0','--log-level=info','--')
 } else {
     $launcher = Join-Path (Get-TestFixtureDirectory $binaries) 'restricted-run.exe'
-    $staged = Initialize-RestrictedTestFiles $binaries $state
-    Copy-Item -LiteralPath $shim -Destination $staged
-    $shim = Join-Path $staged 'msys-sandbox-compat-shim.exe'
+    $staged = Initialize-RestrictedTestFiles $binaries $state $shim
+    $shim = Join-Path $staged 'msys-sandbox-compat.exe'
     $prefix = @('write',$state)
 }
 $shimOptions = @('--terminal=inherit')

@@ -54,5 +54,6 @@ foreach ($entry in @(@{Version='3.6.10-7'; DynamicBase=$false},@{Version='3.6.12
         -RuntimeRoot $destination -WorkDirectory $WorkDirectory -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-ordinary")
     & (Join-Path $tests 'process-chain.ps1') -BinaryDirectory $binaries -RuntimeRoot $destination `
         -Environment WriteRestricted -NativeRelay -WorkDirectory $WorkDirectory `
+        -PackagedShim (Join-Path $package 'bin/msys-sandbox-compat-shim.exe') `
         -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-writerestricted")
 }

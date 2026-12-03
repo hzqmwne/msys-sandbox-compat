@@ -3,6 +3,7 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$RuntimeRoot,
       [Parameter(Mandatory)][string]$WorkDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory,
+      [string]$PsecLauncher,
       [ValidateSet('Ordinary','Psec')][string]$Mode)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../../../tests/common.ps1')
@@ -22,7 +23,8 @@ $iterations = if ($Mode -eq 'Psec') { '20' } else { '300' }
 $arguments = @($shim,'--terminal=inherit','--',(Join-Path $fixture 'usr/bin/plain-bash.exe'),
     '--noprofile','--norc','/soak.sh',$iterations)
 if ($Mode -eq 'Psec') {
-    $launcher = Join-Path $package 'bin/psec-run.exe'
+    $launcher = if ($PsecLauncher) { (Resolve-Path -LiteralPath $PsecLauncher).Path }
+                else { Join-Path $package 'bin/psec-run.exe' }
     $policy = Join-Path $state 'policy.json'
     Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$package,$fixture);
         readwritePaths=@((Join-Path $fixture 'tmp'))}}

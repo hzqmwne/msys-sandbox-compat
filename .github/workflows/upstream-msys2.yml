@@ -6,6 +6,15 @@ on:
       sha256:
         type: string
         required: true
+      artifact:
+        type: string
+        default: compatibility-build
+      archive:
+        type: string
+        default: ci-package.zip
+      psec_launcher:
+        type: string
+        default: ''
       versions-only:
         type: boolean
         default: false
@@ -111,19 +120,21 @@ jobs:
           "root=$root" >> $env:GITHUB_OUTPUT
       - uses: actions/download-artifact@v8
         with:
-          name: compatibility-build
+          name: ${{ inputs.artifact }}
           path: ${{ steps.dirs.outputs.root }}/build
       - name: Extract the shared x64 package
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
           EXPECTED_SHA256: ${{ inputs.sha256 }}
+          CI_ARCHIVE: ${{ inputs.archive }}
         run: |
-          $archive = "$env:CI_ROOT/build/ci-package.zip"
+          $archive = "$env:CI_ROOT/build/$env:CI_ARCHIVE"
           $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
           if ($sha256 -cne $env:EXPECTED_SHA256) { throw "Unexpected x64 ZIP SHA-256 $sha256" }
           "x64 Runtime ZIP SHA-256 $sha256" >> $env:GITHUB_STEP_SUMMARY
           Expand-Archive -LiteralPath $archive -DestinationPath "$env:CI_ROOT/package"
+          New-Item -ItemType Directory -Force "$env:CI_ROOT/build/bin" | Out-Null
       - name: Prepare official MSYS-gcc toolchain
         id: msys2
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
@@ -142,10 +153,13 @@ jobs:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
           MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
           CI_MODE: ${{ matrix.mode }}
+          PSEC_LAUNCHER: ${{ inputs.psec_launcher }}
         run: |
+          $tools = @{}
+          if ($env:PSEC_LAUNCHER) { $tools.PsecLauncher = "$env:CI_ROOT/build/$env:PSEC_LAUNCHER" }
           ./unused/ci/v0.2.0/run-msys2-tests.ps1 -PackageDirectory "$env:CI_ROOT/package" -BinaryDirectory "$env:CI_ROOT/build/bin" `
             -SuiteDirectory build/upstream-msys2-tests -RuntimeRoot $env:MSYS_ROOT -Mode $env:CI_MODE `
-            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence
+            -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence @tools
       - name: Run upstream high-entropy fork and spawn regression
         if: ${{ !cancelled() && !inputs.versions-only && steps.msys2.outcome == 'success' }}
         shell: pwsh
@@ -153,10 +167,13 @@ jobs:
           CI_ROOT: ${{ steps.dirs.outputs.root }}
           MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
           CI_MODE: ${{ matrix.mode }}
+          PSEC_LAUNCHER: ${{ inputs.psec_launcher }}
         run: |
           $mode = if ($env:CI_MODE -eq 'Psec') { 'Psec' } else { 'Ordinary' }
+          $tools = @{}
+          if ($env:PSEC_LAUNCHER) { $tools.PsecLauncher = "$env:CI_ROOT/build/$env:PSEC_LAUNCHER" }
           ./unused/ci/v0.2.0/run-msys2-aslr.ps1 -PackageDirectory "$env:CI_ROOT/package" -RuntimeRoot $env:MSYS_ROOT `
-            -Mode $mode -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence
+            -Mode $mode -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory build/upstream-evidence @tools
       - name: Compare signed MSYS2 runtimes before and after DYNAMIC_BASE
         if: ${{ !cancelled() && matrix.mode == 'Token' && steps.msys2.outcome == 'success' }}
         shell: pwsh

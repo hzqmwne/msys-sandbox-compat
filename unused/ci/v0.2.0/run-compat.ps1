@@ -21,6 +21,7 @@ $runtimes = [ordered]@{GitBash=(Join-Path $RuntimeDirectory 'git'); MSYS2=$Msys2
     Cygwin=(Join-Path $RuntimeDirectory 'cygwin')}
 New-Item -ItemType Directory -Force $EvidenceDirectory | Out-Null
 $failures = [Collections.Generic.List[string]]::new()
+$started = Get-Date
 function Invoke-Case([string]$CaseName, [scriptblock]$Body) {
     Write-Output "::group::$CaseName"
     try {
@@ -101,4 +102,14 @@ foreach ($name in $runtimes.Keys) {
         }
     }
 }
-if ($failures.Count) { throw "Failed cases: $($failures -join ', ')" }
+if ($failures.Count) {
+    if ($Mode -eq 'Psec') {
+        $crashes = Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=$started} `
+            -ErrorAction SilentlyContinue | Where-Object { $_.Message -match '(?im)Faulting application name: (perl|bash)\.exe\b' }
+        if ($crashes) {
+            [IO.File]::WriteAllText((Join-Path $EvidenceDirectory 'psec-application-errors.txt'),
+                (($crashes | ForEach-Object Message) -join [Environment]::NewLine))
+        }
+    }
+    throw "Failed cases: $($failures -join ', ')"
+}
