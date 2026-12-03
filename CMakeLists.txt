@@ -47,11 +47,11 @@ elseif(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
     message(FATAL_ERROR "The current CTest fixtures require an AMD64 target")
   endif()
   enable_language(ASM_MARMASM)
-  set(stack_probe src/agent/stack_probe_arm64.asm)
+  set(agent_asm src/agent/freestanding_arm64.asm)
   set(agent_resource_id 102)
 elseif(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "x64")
   enable_language(ASM_MASM)
-  set(stack_probe src/agent/stack_probe.asm)
+  set(agent_asm src/agent/stack_probe.asm)
   set(agent_resource_id 101)
 else()
   message(FATAL_ERROR "The shim and agent require AMD64 or native ARM64")
@@ -72,7 +72,7 @@ set(compat_core src/core/identify.cpp src/core/process.cpp src/core/image_layout
 add_library(msys-sandbox-compat-agent SHARED ${compat_core}
   src/core/security_context.cpp src/core/object_security.cpp
   src/agent/hooks.cpp src/agent/ipc_hooks.cpp src/agent/image_hooks.cpp
-  src/agent/security_hooks.cpp src/agent/startup.cpp src/agent/memory.cpp ${stack_probe})
+  src/agent/security_hooks.cpp src/agent/startup.cpp src/agent/memory.cpp ${agent_asm})
 add_compat_hook_backend(msys-sandbox-compat-agent)
 target_include_directories(msys-sandbox-compat-agent PRIVATE include)
 target_compile_options(msys-sandbox-compat-agent PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GS-> $<$<COMPILE_LANGUAGE:CXX>:/GR-> $<$<COMPILE_LANGUAGE:CXX>:/Zl> $<$<COMPILE_LANGUAGE:CXX>:/Oi-> $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->)
