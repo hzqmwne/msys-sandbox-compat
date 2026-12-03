@@ -1,6 +1,6 @@
         AREA |.text|, CODE, READONLY
 
-        IF :DEF:MSYS_ARM64EC
+#if defined(_ARM64EC_)
         IMPORT g_agent_native_calls
         EXPORT |#__chkstk_arm64ec|
 
@@ -58,12 +58,14 @@ unsupported_transition
 
         AREA |.rdata|, DATA, READONLY, ALIGN=3
         EXPORT __os_arm64x_check_icall
+        EXPORT __os_arm64x_dispatch_icall
         EXPORT __os_arm64x_check_icall_cfg
         EXPORT __os_arm64x_check_call
         EXPORT __os_arm64x_dispatch_call_no_redirect
         EXPORT __os_arm64x_dispatch_ret
         EXPORT __os_arm64x_x64_jump
 __os_arm64x_check_icall
+__os_arm64x_dispatch_icall
         DCQ |#check_agent_call|
 __os_arm64x_check_icall_cfg
         DCQ |#check_agent_call|
@@ -76,8 +78,44 @@ __os_arm64x_dispatch_ret
 __os_arm64x_x64_jump
         DCQ |#unsupported_transition|
 
+        ; The MSVC linker supplies the ranges, counts and unwind table.
+        IMPORT __hybrid_code_map
+        IMPORT __hybrid_code_map_count
+        IMPORT __x64_code_ranges_to_entry_points
+        IMPORT __x64_code_ranges_to_entry_points_count
+        IMPORT __arm64x_redirection_metadata
+        IMPORT __arm64x_redirection_metadata_count
+        IMPORT __arm64x_extra_rfe_table
+        IMPORT __arm64x_extra_rfe_table_size
+        EXPORT __chpe_metadata
+
+        MACRO
+        IMAGE_RVA $name
+        DCD $name
+        RELOC 2
+        MEND
+
+__chpe_metadata
+        DCD 2
+        IMAGE_RVA __hybrid_code_map
+        DCD __hybrid_code_map_count
+        IMAGE_RVA __x64_code_ranges_to_entry_points
+        IMAGE_RVA __arm64x_redirection_metadata
+        IMAGE_RVA __os_arm64x_dispatch_call_no_redirect
+        IMAGE_RVA __os_arm64x_dispatch_ret
+        IMAGE_RVA __os_arm64x_check_call
+        IMAGE_RVA __os_arm64x_dispatch_icall
+        IMAGE_RVA __os_arm64x_check_icall_cfg
+        DCD 0, 0
+        DCD __x64_code_ranges_to_entry_points_count
+        DCD __arm64x_redirection_metadata_count
+        DCD 0, 0
+        IMAGE_RVA __arm64x_extra_rfe_table
+        DCD __arm64x_extra_rfe_table_size
+        DCD 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
+
         AREA |.text|, CODE, READONLY
-        ELSE
+#else
         IMPORT g_native_chkstk
         EXPORT __chkstk
 
@@ -87,17 +125,17 @@ __chkstk PROC
         ldr x16, [x16, g_native_chkstk]
         br x16
         ENDP
-        ENDIF
+#endif
 
         MACRO
         ATOMIC_PROC $native, $ec
-        IF :DEF:MSYS_ARM64EC
+#if defined(_ARM64EC_)
         EXPORT $ec
 $ec     PROC
-        ELSE
+#else
         EXPORT $native
 $native PROC
-        ENDIF
+#endif
         MEND
 
 ; MSVC may lower these operations to out-of-line calls. The agent

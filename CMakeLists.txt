@@ -43,8 +43,6 @@ if(CMAKE_GENERATOR_PLATFORM MATCHES "^ARM64EC($|,)" OR
   endif()
   enable_language(ASM_MARMASM)
   set(agent_asm src/agent/freestanding_arm64.asm src/agent/freestanding_arm64ec.cpp)
-  set_source_files_properties(src/agent/freestanding_arm64.asm PROPERTIES
-    COMPILE_OPTIONS "-predefine;MSYS_ARM64EC SETL {TRUE}")
   set(agent_resource_id 103)
 elseif(CMAKE_CXX_COMPILER_ARCHITECTURE_ID STREQUAL "ARM64")
   if(CMAKE_VERSION VERSION_LESS "3.26")
