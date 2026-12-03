@@ -2,11 +2,15 @@
 
 #include <windows.h>
 #include <winternl.h>
+#include <stddef.h>
 
 namespace msys_sandbox_compat {
 
 inline HANDLE current_process() { return reinterpret_cast<HANDLE>(-1); }
 inline HANDLE current_process_token() { return reinterpret_cast<HANDLE>(-4); }
+inline BYTE *current_peb() {
+    return static_cast<BYTE *>(NtReadCurrentTebPVOID(offsetof(TEB, ProcessEnvironmentBlock)));
+}
 constexpr NTSTATUS status_success = 0;
 constexpr NTSTATUS status_invalid_image = static_cast<NTSTATUS>(0xc000007b);
 constexpr NTSTATUS status_not_supported = static_cast<NTSTATUS>(0xc00000bb);
@@ -17,6 +21,8 @@ constexpr ULONG thread_create_suspended = 1;
 constexpr ULONG section_original_base_information = 3;
 
 using AllocateMemory = NTSTATUS(NTAPI *)(HANDLE, PVOID *, ULONG_PTR, PSIZE_T, ULONG, ULONG);
+using AllocateMemoryEx = NTSTATUS(NTAPI *)(HANDLE, PVOID *, PSIZE_T, ULONG, ULONG,
+                                           PMEM_EXTENDED_PARAMETER, ULONG);
 using FreeMemory = NTSTATUS(NTAPI *)(HANDLE, PVOID *, PSIZE_T, ULONG);
 using ReadMemory = NTSTATUS(NTAPI *)(HANDLE, const void *, void *, SIZE_T, PSIZE_T);
 using WriteMemory = NTSTATUS(NTAPI *)(HANDLE, void *, const void *, SIZE_T, PSIZE_T);
@@ -89,7 +95,11 @@ struct NativeApi {
     CreateEventObject create_event;
     CreateSymbolicLink create_link;
     CreatePipe create_pipe;
-    decltype(&RtlAddFunctionTable) add_function_table;
+    union {
+        decltype(&RtlAddFunctionTable) add_function_table;
+        decltype(&RtlAddGrowableFunctionTable) add_growable_function_table;
+    };
+    AllocateMemoryEx allocate_ex;
 };
 
 } // namespace msys_sandbox_compat

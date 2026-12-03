@@ -113,7 +113,7 @@ void preferred_exe_conflict() {
     CONTEXT saved{};
     saved.ContextFlags = CONTEXT_INTEGER;
     saved.Rcx = base + image.entry_rva;
-    const auto status = prepare_exe_layout(*state, peb, saved, base, image);
+    const auto status = prepare_exe_layout(*state, peb, &saved.Rcx, base, image);
     check(status == status_success && exe_map_attempts == 1 && base == original &&
               !memcmp(peb + 0x10, &original, sizeof(original)) &&
               saved.Rcx == original + image.entry_rva,

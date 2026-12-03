@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 9;
+constexpr uint32_t agent_abi = 12;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -78,7 +78,22 @@ struct HookSlot {
     uintptr_t target;
     uintptr_t handler;
     uintptr_t trampoline;
+    HookInstructionSet instructions = HookInstructionSet::x64;
 };
+
+// ARM64EC agents enter before the system's indirect-call dispatcher is ready.
+// The installer fills this read-only section with validated native targets
+// for the agent's own indirect calls.
+struct AgentNativeCalls {
+    static constexpr size_t api_count = sizeof(NativeApi) / sizeof(uintptr_t);
+    uintptr_t trampolines;
+    uintptr_t trampoline_end;
+    size_t count;
+    uintptr_t entries[api_count + 1];
+};
+static_assert(sizeof(NativeApi) % sizeof(uintptr_t) == 0);
+static_assert(offsetof(AgentNativeCalls, count) == 16 && offsetof(AgentNativeCalls, entries) == 24);
+static_assert(hook_trampoline_bytes == 64);
 
 struct ParentStartData {
     uintptr_t image_base;
@@ -93,12 +108,21 @@ struct ProcessState {
     ParentStartData image;
 };
 
+struct AgentPayload {
+    const BYTE *bytes;
+    size_t size;
+};
+constexpr size_t agent_payload_count = 3;
+using AgentPayloads = AgentPayload[agent_payload_count];
+
 struct AgentState {
     uint32_t trace;
     uint32_t native_relay;
     uintptr_t self_base;
     uint32_t self_size;
+    uintptr_t ntdll_base;
     NativeApi api;
+    AgentPayloads payloads;
     wchar_t object_root[object_root_chars];
     uint32_t root_chars;
     HookSlot hooks[hook_count];
@@ -116,7 +140,7 @@ struct AgentState {
     }
 };
 
-static_assert(sizeof(void *) == 8, "The agent supports AMD64 only");
+static_assert(sizeof(void *) == 8, "The agent requires a 64-bit target");
 static_assert(hook_count > 0 && hook_count <= sizeof(uint32_t) * CHAR_BIT);
 static_assert(std::is_trivially_copyable_v<AgentState> && std::is_standard_layout_v<AgentState>);
 static_assert(std::is_trivially_copyable_v<ParentStartData> &&
@@ -127,11 +151,12 @@ uint32_t selected_hooks(uint32_t modules);
 NativeApi bind_original_calls(const AgentState &state, uint32_t installed);
 NTSTATUS install_hooks(const NativeApi &api, HANDLE process, const AgentState &state,
                         uint32_t installed, BYTE *loader_entry = nullptr);
-NTSTATUS replace_entry(const NativeApi &api, HANDLE process, void *entry, const BYTE *code);
+NTSTATUS replace_entry(const NativeApi &api, HANDLE process, void *entry, const BYTE *code,
+                       SIZE_T patch_size);
 NTSTATUS stage_startup(const NativeApi &api, HANDLE process, const AgentState &state,
                         AgentState *remote, const ParentStartData &parent);
 void capture_parent_image(const NativeApi &api, uintptr_t base, ParentStartData &image);
-NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, CONTEXT &saved, uintptr_t &base,
+NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry, uintptr_t &base,
                             const ImageRecord &image);
 NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const AgentState &state);
 NTSTATUS clone_agent(HANDLE process, AgentState &source);

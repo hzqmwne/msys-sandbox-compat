@@ -1,4 +1,5 @@
 #include "agent_runtime.h"
+#include "msys_sandbox_compat/agent_payload.h"
 
 #include "msys_sandbox_compat/object_security.h"
 #include "msys_sandbox_compat/pe_view.h"
@@ -10,11 +11,34 @@ extern "C" {
 __declspec(dllexport) AgentState g_agent_state{};
 extern __declspec(dllexport) const uint32_t g_agent_abi = agent_abi;
 __declspec(dllexport) uintptr_t g_native_chkstk = 0;
+#if defined(_M_ARM64EC)
+extern __declspec(dllexport) const AgentNativeCalls g_agent_native_calls{};
+#endif
 #pragma section(".thunks", read, execute)
-__declspec(allocate(".thunks"))
+alignas(4) __declspec(allocate(".thunks"))
 __declspec(dllexport) BYTE g_agent_thunks[hook_count][hook_trampoline_bytes] = {{0x90}};
 }
 
+
+NTSTATUS install_runtime_hooks(AgentState &state, uint32_t installed) {
+    if (!installed)
+        return status_success;
+    auto &api = state.api;
+    const auto process = current_process();
+    void *thunks = g_agent_thunks;
+    SIZE_T bytes = sizeof(g_agent_thunks);
+    ULONG old = 0, ignored = 0;
+    auto status = api.protect(process, &thunks, &bytes, PAGE_READWRITE, &old);
+    if (status < 0)
+        return status;
+    const auto originals = bind_original_calls(state, installed);
+    status = install_hooks(api, process, state, installed);
+    const auto restored = api.protect(process, &thunks, &bytes, old, &ignored);
+    if (status < 0 || restored < 0)
+        return status < 0 ? status : restored;
+    state.api = originals;
+    return status_success;
+}
 
 void register_unwind() {
     constexpr LONG pending = 0;
@@ -26,18 +50,28 @@ void register_unwind() {
     if (ReadAcquire(&registration) != pending)
         return;
 
-    // The AMD64 loader can enter a hook before the process heap exists.
-    const auto *peb = reinterpret_cast<const BYTE *>(__readgsqword(0x60));
+    // The loader can enter a hook before the process heap exists.
+    const auto *peb = current_peb();
     if (!*reinterpret_cast<void *const *>(peb + peb_process_heap_offset))
         return;
     if (_InterlockedCompareExchange(&registration, registering, pending) != pending)
         return;
 
-    auto pe = PeView(reinterpret_cast<void *>(state.self_base), state.self_size).headers();
-    auto &table = pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
+    const PeView image(reinterpret_cast<void *>(state.self_base), state.self_size);
+#if defined(_M_ARM64EC)
+    const auto table = image.arm64ec_unwind(state.self_base);
+    const auto count = table.Size / sizeof(ARM64_RUNTIME_FUNCTION);
+    PVOID handle = nullptr;
+    const auto added = count && state.api.add_growable_function_table(
+        &handle, reinterpret_cast<PRUNTIME_FUNCTION>(state.self_base + table.VirtualAddress),
+        static_cast<DWORD>(count), static_cast<DWORD>(count), state.self_base,
+        state.self_base + state.self_size) == 0;
+#else
+    const auto &table = image.headers()->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXCEPTION];
     const auto added = state.api.add_function_table(
         reinterpret_cast<PRUNTIME_FUNCTION>(state.self_base + table.VirtualAddress),
         table.Size / sizeof(RUNTIME_FUNCTION), state.self_base);
+#endif
     _InterlockedExchange(&registration, added ? registered : pending);
 }
 
@@ -105,13 +139,23 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
     ImageRecord image{};
     bool wow64 = false;
     auto prepared = status_success;
-    if (!state.native_relay || owns_reservation || state.trace) {
+#if defined(_M_ARM64EC)
+    constexpr auto clone_machine = IMAGE_FILE_MACHINE_AMD64;
+#elif defined(_M_ARM64)
+    constexpr auto clone_machine = IMAGE_FILE_MACHINE_ARM64;
+#else
+    constexpr auto clone_machine = IMAGE_FILE_MACHINE_UNKNOWN;
+#endif
+    if (clone_machine || !state.native_relay || owns_reservation || state.trace) {
         prepared = identify_process(state.api, *process, image);
         if (prepared < 0 && state.native_relay &&
             query_wow64_process(state.api, *process, wow64) >= 0 && wow64)
             prepared = status_success;
     }
     const bool related = image.runtime != RuntimeKind::native;
+    if (clone_machine && !state.ntdll_base && (related || state.native_relay) && prepared >= 0 &&
+        image.machine != clone_machine)
+        prepared = status_not_supported;
     if (owns_reservation && prepared >= 0 && !related)
         prepared = status_invalid_image;
     if (prepared < 0) {
@@ -120,7 +164,8 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
         agent_log(state, "child classification unavailable; left uninstrumented",
                   static_cast<ULONG>(prepared));
     } else if (related || state.native_relay) {
-        prepared = clone_agent(*process, state);
+        prepared = state.ntdll_base ? install_arm_descendant(*process, state, image.machine)
+                                    : clone_agent(*process, state);
         if (prepared < 0)
             goto failed;
         agent_log(state, image.runtime == RuntimeKind::cygwin ? "injected Cygwin child"
