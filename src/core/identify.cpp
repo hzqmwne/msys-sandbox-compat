@@ -60,7 +60,9 @@ struct ImageReader {
             memcpy(&pe, headers + pe_offset, sizeof(pe));
         else if (!read(pe_offset, &pe, sizeof(pe)))
             return status_invalid_image;
-        if (pe.Signature != IMAGE_NT_SIGNATURE || pe.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
+        if (pe.Signature != IMAGE_NT_SIGNATURE ||
+            (pe.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 &&
+             pe.FileHeader.Machine != IMAGE_FILE_MACHINE_ARM64) ||
             pe.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC)
             return status_invalid_image;
         size = pe.OptionalHeader.SizeOfImage;
@@ -71,7 +73,7 @@ struct ImageReader {
         image = {size, pe.OptionalHeader.AddressOfEntryPoint, pe.FileHeader.TimeDateStamp,
                  pe.OptionalHeader.CheckSum,
                  (pe.OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) != 0,
-                 RuntimeKind::native};
+                 RuntimeKind::native, pe.FileHeader.Machine};
         const auto &imports = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
         if (imports.VirtualAddress > size || imports.Size > size - imports.VirtualAddress)
             return status_invalid_image;
@@ -148,12 +150,14 @@ bool imports_posix_runtime(const NativeApi &api, const wchar_t *path, size_t cha
 NTSTATUS identify_executable(const NativeApi &api, HANDLE process, const void *base,
                              ImageRecord &image) {
     image.runtime = RuntimeKind::native;
+    image.machine = IMAGE_FILE_MACHINE_UNKNOWN;
     ImageReader reader{api, process, reinterpret_cast<uintptr_t>(base)};
     return reader.inspect(image);
 }
 
 NTSTATUS identify_process(const NativeApi &api, HANDLE process, ImageRecord &image) {
     image.runtime = RuntimeKind::native;
+    image.machine = IMAGE_FILE_MACHINE_UNKNOWN;
     PROCESS_BASIC_INFORMATION basic{};
     auto status = api.query_process(process, ProcessBasicInformation, &basic, sizeof(basic), nullptr);
     if (status < 0)

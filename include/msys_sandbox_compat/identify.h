@@ -16,6 +16,7 @@ struct ImageRecord {
     uint32_t checksum;
     bool dynamic_base;
     RuntimeKind runtime;
+    uint16_t machine = IMAGE_FILE_MACHINE_UNKNOWN;
 };
 
 NTSTATUS identify_process(const NativeApi &api, HANDLE process, ImageRecord &image);

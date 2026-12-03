@@ -19,7 +19,8 @@ static const wchar_t *app = L"\\Device\\Review\\app\\";
 static bool fail_allocation;
 
 static Image &image(const std::wstring &name, const std::vector<std::string> &imports,
-                    bool dll = true, LONG pe_offset = 0x100) {
+                    bool dll = true, LONG pe_offset = 0x100,
+                    USHORT machine = IMAGE_FILE_MACHINE_AMD64) {
     auto object = std::make_unique<Image>();
     auto &bytes = object->bytes;
     auto dos = reinterpret_cast<IMAGE_DOS_HEADER *>(bytes.data());
@@ -27,7 +28,7 @@ static Image &image(const std::wstring &name, const std::vector<std::string> &im
     dos->e_lfanew = pe_offset;
     auto pe = reinterpret_cast<IMAGE_NT_HEADERS64 *>(bytes.data() + pe_offset);
     pe->Signature = IMAGE_NT_SIGNATURE;
-    pe->FileHeader.Machine = IMAGE_FILE_MACHINE_AMD64;
+    pe->FileHeader.Machine = machine;
     pe->FileHeader.Characteristics = dll ? IMAGE_FILE_DLL : 0;
     pe->OptionalHeader.Magic = IMAGE_NT_OPTIONAL_HDR64_MAGIC;
     pe->OptionalHeader.SizeOfImage = static_cast<DWORD>(bytes.size());
@@ -172,6 +173,16 @@ int main() {
     auto cygwin = inspect("direct_cygwin_import", {"target.dll", "CYGWIN1.DLL"});
     expect(cygwin.first >= 0 && cygwin.second == RuntimeKind::cygwin && !maps && !file_opens,
            "a direct Cygwin import is classified independently of MSYS");
+    auto expect_arm64_runtime = [&](const char *library, RuntimeKind runtime) {
+        auto &root = image(L"arm64.exe", {library}, false, 0x100, IMAGE_FILE_MACHINE_ARM64);
+        ImageRecord arm64{};
+        const auto status = identify_executable(api, current_process(), root.bytes.data(), arm64);
+        expect(status >= 0 && arm64.machine == IMAGE_FILE_MACHINE_ARM64 &&
+                   arm64.runtime == runtime, library);
+    };
+    expect_arm64_runtime("MSYS-2.0.DLL", RuntimeKind::msys);
+    expect_arm64_runtime("CYGWIN1.DLL", RuntimeKind::cygwin);
+    expect_arm64_runtime("kernel32.dll", RuntimeKind::native);
     auto similar = inspect("similar_library_name", {"cygwin1.dll.bak"});
     expect(similar.first >= 0 && similar.second == RuntimeKind::native,
            "a Cygwin-like name does not classify an executable");
