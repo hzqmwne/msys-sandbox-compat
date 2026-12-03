@@ -60,6 +60,7 @@ unsupported_transition
         EXPORT __os_arm64x_check_icall
         EXPORT __os_arm64x_dispatch_icall
         EXPORT __os_arm64x_check_icall_cfg
+        EXPORT __os_arm64x_dispatch_icall_cfg
         EXPORT __os_arm64x_check_call
         EXPORT __os_arm64x_dispatch_call_no_redirect
         EXPORT __os_arm64x_dispatch_ret
@@ -68,6 +69,7 @@ __os_arm64x_check_icall
 __os_arm64x_dispatch_icall
         DCQ |#check_agent_call|
 __os_arm64x_check_icall_cfg
+__os_arm64x_dispatch_icall_cfg
         DCQ |#check_agent_call|
 __os_arm64x_check_call
         DCQ |#check_agent_call|
@@ -79,6 +81,7 @@ __os_arm64x_x64_jump
         DCQ |#unsupported_transition|
 
         ; The MSVC linker supplies the ranges, counts and unwind table.
+        AREA |.rdata$00|, DATA, READONLY, ALIGN=2
         IMPORT __hybrid_code_map
         IMPORT __hybrid_code_map_count
         IMPORT __x64_code_ranges_to_entry_points
@@ -94,24 +97,29 @@ __os_arm64x_x64_jump
         DCD $name
         RELOC 2
         MEND
+        MACRO
+        IMAGE_COUNT $name
+        DCD $name
+        RELOC 1
+        MEND
 
 __chpe_metadata
         DCD 2
         IMAGE_RVA __hybrid_code_map
-        DCD __hybrid_code_map_count
+        IMAGE_COUNT __hybrid_code_map_count
         IMAGE_RVA __x64_code_ranges_to_entry_points
         IMAGE_RVA __arm64x_redirection_metadata
         IMAGE_RVA __os_arm64x_dispatch_call_no_redirect
         IMAGE_RVA __os_arm64x_dispatch_ret
         IMAGE_RVA __os_arm64x_check_call
         IMAGE_RVA __os_arm64x_dispatch_icall
-        IMAGE_RVA __os_arm64x_check_icall_cfg
+        IMAGE_RVA __os_arm64x_dispatch_icall_cfg
         DCD 0, 0
-        DCD __x64_code_ranges_to_entry_points_count
-        DCD __arm64x_redirection_metadata_count
+        IMAGE_COUNT __x64_code_ranges_to_entry_points_count
+        IMAGE_COUNT __arm64x_redirection_metadata_count
         DCD 0, 0
         IMAGE_RVA __arm64x_extra_rfe_table
-        DCD __arm64x_extra_rfe_table_size
+        IMAGE_COUNT __arm64x_extra_rfe_table_size
         DCD 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0
 
         AREA |.text|, CODE, READONLY
