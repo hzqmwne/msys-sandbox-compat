@@ -1,0 +1,41 @@
+name: One-off Arm mixed relay smoke
+
+on:
+  push:
+    branches: [codex/v020-arm-smoke-47026354376]
+
+permissions:
+  actions: read
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: windows-11-arm
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 07d95c8212b46bf6187cb18aa9bb5335ddd7818e
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          github-token: ${{ github.token }}
+          run-id: 47026354376
+          name: v020-compatibility-build
+          path: build/candidate
+      - name: Run the x64 release candidate through one ARM64 relay
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $archive = 'build/candidate/x64-runtime.zip'
+          $expected = 'DE5D0AE6A96F1E52C3B69F119ACE888EA7A5F8083AB2B0189CFF7E1293E55529'
+          $actual = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
+          if ($actual -ne $expected) { throw "Unexpected candidate SHA-256 $actual" }
+          Write-Host "x64 candidate SHA-256 $actual"
+          Expand-Archive -LiteralPath $archive -DestinationPath build/x64-runtime
+          cmake -S . -B build/arm64 -A ARM64 -DBUILD_TESTING=ON
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build build/arm64 --config Release --target native-bridge
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./unused/ci/v0.2.0/install-runtimes.ps1 -Root build/arm-runtime -Runtimes GitBash
+          ./unused/ci/v0.2.0/run-mixed-arm.ps1 -BuildRoot build
