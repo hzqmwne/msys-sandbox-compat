@@ -10,7 +10,7 @@
         mov x17, sp
         sub x16, x17, x15, lsl #4
 probe_next
-        sub x17, x17, #4096
+        sub x17, x17, #1, lsl #12
         cmp x17, x16
         b.ls probe_final
         ldr xzr, [x17]
