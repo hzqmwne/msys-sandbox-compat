@@ -25,7 +25,7 @@ $outer = Join-Path $work 'start.sh'
 set -eu
 "$1" --relay --suspended 0 "$2" --noprofile --norc "$3"
 '@.Replace("`r`n", "`n") + "`n")
-$log = Join-Path $evidence 'mixed-arm.log'
+$log = Join-Path $work 'mixed-arm.log'
 $forwardSlash = @($outer, $bridge, $runtime.Bash, $child) | ForEach-Object { $_.Replace('\','/') }
 $arguments = @('--native-relay=on','--terminal=inherit','--log-level=trace',"--log-file=$log",
     '--',$runtime.Bash,'--noprofile','--norc') + $forwardSlash
@@ -43,7 +43,10 @@ $result = Invoke-TestProcess $info 90000
 Save-TestOutput $result $evidence 'mixed-arm'
 $result.Output
 $result.Error
-if (Test-Path -LiteralPath $log) { Get-Content -LiteralPath $log }
+if (Test-Path -LiteralPath $log) {
+    Copy-Item -LiteralPath $log -Destination $evidence
+    Get-Content -LiteralPath $log
+}
 if ($result.ExitCode -ne 37 -or $result.Output -notmatch '(?m)^MIXED-ARM-FORK-PASS\r?$' -or
     $result.Error -notmatch '(?m)^\[bridge-mode\] suspended-preserved=1\r?$') {
     throw "AMD64 Bash through the native ARM64 relay failed (exit $($result.ExitCode))"
