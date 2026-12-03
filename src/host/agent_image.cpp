@@ -84,7 +84,8 @@ AgentImage load_agent_image(const BYTE *raw, size_t raw_size, uint32_t required_
     visit_hooks(unused, [&](HookId id, const char *name, const auto &) {
         if (required_hooks & bit(id)) {
             const auto rva = image.entry_rva(name, header.ImageBase, abi);
-            require(rva != 0, "agent DLL missing required hook export");
+            if (!rva)
+                throw std::runtime_error(std::string("agent DLL has no matching hook entry: ") + name);
             result.entries[static_cast<size_t>(id)] = rva;
         }
     });
