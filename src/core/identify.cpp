@@ -73,7 +73,7 @@ struct ImageReader {
         image = {size, pe.OptionalHeader.AddressOfEntryPoint, pe.FileHeader.TimeDateStamp,
                  pe.OptionalHeader.CheckSum,
                  (pe.OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) != 0,
-                 RuntimeKind::native};
+                 RuntimeKind::native, pe.FileHeader.Machine};
         // The supported POSIX runtimes ship AMD64 images. A pure ARM64
         // executable can relay to them without selecting their layout rules.
         if (pe.FileHeader.Machine == IMAGE_FILE_MACHINE_ARM64)
@@ -154,12 +154,14 @@ bool imports_posix_runtime(const NativeApi &api, const wchar_t *path, size_t cha
 NTSTATUS identify_executable(const NativeApi &api, HANDLE process, const void *base,
                              ImageRecord &image) {
     image.runtime = RuntimeKind::native;
+    image.machine = IMAGE_FILE_MACHINE_UNKNOWN;
     ImageReader reader{api, process, reinterpret_cast<uintptr_t>(base)};
     return reader.inspect(image);
 }
 
 NTSTATUS identify_process(const NativeApi &api, HANDLE process, ImageRecord &image) {
     image.runtime = RuntimeKind::native;
+    image.machine = IMAGE_FILE_MACHINE_UNKNOWN;
     PROCESS_BASIC_INFORMATION basic{};
     auto status = api.query_process(process, ProcessBasicInformation, &basic, sizeof(basic), nullptr);
     if (status < 0)

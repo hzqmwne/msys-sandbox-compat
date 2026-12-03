@@ -3,10 +3,25 @@ using msys_sandbox_compat::quote;
 #include <windows.h>
 #include <sddl.h>
 #include <cstddef>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <string>
 #include <vector>
+
+static bool expected_entry(const BYTE *code, bool patched) {
+    if (!code)
+        return false;
+#if defined(_M_ARM64) && !defined(_M_ARM64EC)
+    uint32_t first = 0;
+    memcpy(&first, code, sizeof(first));
+    return patched ? (first & 0xfc000000u) == 0x14000000u
+                   : (first & 0xffe0001fu) == 0xd4000001u;
+#else
+    return patched ? code[0] == 0xe9
+                   : code[0] == 0x4c && code[1] == 0x8b && code[2] == 0xd1 && code[3] == 0xb8;
+#endif
+}
 
 static std::wstring default_dacl_text(PACL acl) {
     SECURITY_DESCRIPTOR descriptor{};
@@ -46,10 +61,7 @@ int wmain(int argc, wchar_t **argv) {
           "NtSetSecurityObject"}) {
         auto code = reinterpret_cast<const BYTE *>(GetProcAddress(ntdll, name));
         bool create = std::string(name) == "NtCreateUserProcess";
-        bool expected = code && (relay && create ? code[0] == 0xe9
-                                                 : code[0] == 0x4c && code[1] == 0x8b &&
-                                                       code[2] == 0xd1 && code[3] == 0xb8);
-        if (!expected)
+        if (!expected_entry(code, relay && create))
             return 3;
     }
     using Query = LONG(NTAPI *)(HANDLE, ULONG, void *, ULONG, ULONG *);

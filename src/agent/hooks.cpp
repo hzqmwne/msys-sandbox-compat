@@ -125,13 +125,21 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
     ImageRecord image{};
     bool wow64 = false;
     auto prepared = status_success;
-    if (!state.native_relay || owns_reservation || state.trace) {
+#if defined(_M_ARM64) && !defined(_M_ARM64EC)
+    constexpr bool arm64_only_clone = true;
+#else
+    constexpr bool arm64_only_clone = false;
+#endif
+    if (arm64_only_clone || !state.native_relay || owns_reservation || state.trace) {
         prepared = identify_process(state.api, *process, image);
         if (prepared < 0 && state.native_relay &&
             query_wow64_process(state.api, *process, wow64) >= 0 && wow64)
             prepared = status_success;
     }
     const bool related = image.runtime != RuntimeKind::native;
+    if (arm64_only_clone && state.native_relay && prepared >= 0 &&
+        image.machine != IMAGE_FILE_MACHINE_ARM64)
+        prepared = status_not_supported;
     if (owns_reservation && prepared >= 0 && !related)
         prepared = status_invalid_image;
     if (prepared < 0) {

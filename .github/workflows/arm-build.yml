@@ -10,6 +10,8 @@ on:
       - 'src/**'
       - 'third_party/detours/**'
       - 'tools/verify-agent-image.cpp'
+      - 'tests/CMakeLists.txt'
+      - 'tests/fixtures/native-bridge.cpp'
 
 permissions:
   contents: read
@@ -25,9 +27,9 @@ jobs:
       - name: Build and install the ARM64 shim
         shell: pwsh
         run: |
-          cmake -S . -B build/arm64 -A ARM64
+          cmake -S . -B build/arm64 -A ARM64 -DBUILD_TESTING=ON
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          cmake --build build/arm64 --config Release --target msys-sandbox-compat-shim
+          cmake --build build/arm64 --config Release --target msys-sandbox-compat-shim native-bridge
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           cmake --install build/arm64 --config Release --prefix build/arm64-runtime --component Runtime
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
@@ -51,4 +53,17 @@ jobs:
           $entry = [regex]::Match(($output -join "`n"), '(?m)^entry NtCreateUserProcess .* bytes=([a-f0-9]{8})')
           if (!$entry.Success -or ([Convert]::ToUInt32($entry.Groups[1].Value.Substring(6,2),16) -band 0xfc) -ne 0x14) {
             throw 'NtCreateUserProcess does not have an ARM64 branch installed'
+          }
+          $bridge = (Resolve-Path build/arm64/tests/bin/native-bridge.exe).Path
+          $relayLog = Join-Path (Get-Location) 'build/arm64-relay.log'
+          $relay = & $shim --native-relay=on --terminal=inherit --log-level=trace "--log-file=$relayLog" `
+            -- $bridge --relay --suspended 1 $fixture 2>&1
+          $relayExit = $LASTEXITCODE
+          if (Test-Path -LiteralPath $relayLog) { Get-Content -LiteralPath $relayLog }
+          $relay
+          $text = $relay -join "`n"
+          if ($relayExit -or $text -notmatch '(?m)^probe-main abi=arm64\b' -or
+              [regex]::Matches($text,'(?m)^\[bridge-mode\] relay=1 hooks=1$').Count -ne 2 -or
+              [regex]::Matches($text,'(?m)^\[bridge-mode\] suspended-preserved=1$').Count -ne 2) {
+            throw "ARM64 relay did not preserve the child suspension and activate both bridges (exit $relayExit)"
           }
