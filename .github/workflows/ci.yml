@@ -1,0 +1,39 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main, codex/ci-v0.2.0]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        options: [core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, all]
+        default: core
+      runtime:
+        type: choice
+        options: [all, git-bash, msys2, cygwin]
+        default: all
+      git_release_tag:
+        description: Optional Git for Windows tag for comparison
+        type: string
+      git_release_sha256:
+        description: SHA-256 of that release's x64 PortableGit asset
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  ci:
+    uses: ./.github/workflows/windows-candidates.yml
+    with:
+      suite: ${{ inputs.suite || 'core' }}
+      runtime: ${{ inputs.runtime || 'all' }}
+      git_release_tag: ${{ inputs.git_release_tag || '' }}
+      git_release_sha256: ${{ inputs.git_release_sha256 || '' }}

@@ -1,28 +1,41 @@
 #requires -Version 5.1
 param(
     [string]$RuntimeRoot = 'C:\Program Files\Git',
-    [string]$BinaryDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'build\bin')
+    [string]$BinaryDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'build\bin'),
+    [string]$PackageDirectory,
+    [string]$WorkDirectory,
+    [string]$EvidenceDirectory,
+    [switch]$RequireDirect
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $runtime = Get-TestRuntime $RuntimeRoot
-if ($runtime.Kind -ne 'msys') { throw 'This fixture stages MSYS2 or Git for Windows' }
 $binaries = (Resolve-Path -LiteralPath $BinaryDirectory).Path
 $fixtures = Get-TestFixtureDirectory $binaries
 $runner = Join-Path $fixtures 'appcontainer-run.exe'
 $shim = 'msys-sandbox-compat-shim.exe'
 $profile = 'msys-compat-ci.' + [Guid]::NewGuid().ToString('N')
-$stage = Join-Path (Split-Path $binaries -Parent) $profile
-$usrBin = Join-Path $stage 'usr/bin'
+if (!$PackageDirectory) { $PackageDirectory = Split-Path $binaries -Parent }
+if (!$WorkDirectory) { $WorkDirectory = Split-Path $binaries -Parent }
+$stage = Join-Path $WorkDirectory $profile
+$bin = if ($runtime.Kind -eq 'cygwin') { 'bin' } else { 'usr/bin' }
+$usrBin = Join-Path $stage $bin
 $work = Join-Path $stage 'work'
 New-Item -ItemType Directory -Force $usrBin,(Join-Path $stage 'tmp'),
     (Join-Path $work 'tmp'),(Join-Path $work 'home') | Out-Null
-Copy-Item -LiteralPath (Join-Path $binaries $shim),(Join-Path $fixtures 'native-probe.exe') -Destination $stage
-$sourceBin = Split-Path $runtime.Bash -Parent
-foreach ($file in 'bash.exe','cat.exe','msys-2.0.dll','msys-intl-8.dll','msys-iconv-2.dll') {
-    Copy-Item -LiteralPath (Join-Path $sourceBin $file) -Destination $usrBin
+$shimSource = Join-Path $PackageDirectory "bin/$shim"
+Copy-Item -LiteralPath $shimSource,(Join-Path $fixtures 'native-probe.exe') -Destination $stage
+Copy-Item -LiteralPath $runtime.Bash,(Join-Path $runtime.Bin 'cat.exe') -Destination $usrBin
+if ($runtime.Kind -eq 'cygwin') {
+    Get-ChildItem -LiteralPath $runtime.Bin -Filter '*.dll' -File | Copy-Item -Destination $usrBin
+} else {
+    foreach ($file in 'msys-2.0.dll','msys-intl-8.dll','msys-iconv-2.dll') {
+        Copy-Item -LiteralPath (Join-Path $runtime.Bin $file) -Destination $usrBin
+    }
 }
+if (!$EvidenceDirectory) { $EvidenceDirectory = $stage }
+New-Item -ItemType Directory -Force $EvidenceDirectory | Out-Null
 $denied = Join-Path $work 'denied.txt'
 [IO.File]::WriteAllText($denied, 'fixture canary')
 $script = @'
@@ -49,8 +62,8 @@ function Invoke-AppContainerCase([string]$Name, [string[]]$Arguments) {
     $info = New-TestProcessInfo $runner (@('run',$profile) + $Arguments) $work
     $info.RedirectStandardInput = $true
     $result = Invoke-TestProcess $info 30000
-    Save-TestOutput $result $stage $Name
-    Write-TestJson (Join-Path $stage "$Name.json") @{ExitCode=$result.ExitCode}
+    Save-TestOutput $result $EvidenceDirectory $Name
+    Write-TestJson (Join-Path $EvidenceDirectory "$Name.json") @{ExitCode=$result.ExitCode}
     return $result
 }
 
@@ -68,6 +81,9 @@ try {
 
     $bash = @((Join-Path $usrBin 'bash.exe'),'--noprofile','--norc','./smoke.sh')
     $raw = Invoke-AppContainerCase 'raw' $bash
+    $directPassed = $raw.ExitCode -eq 37 -and $raw.Output -match '(?m)^APPCONTAINER-SMOKE-PASS\r?$' -and
+        $raw.Output -match '(?m)^appcontainer=1\r?$' -and
+        $raw.Output -match 'allowed-read-error=0 denied-read-error=5'
     $compat = @((Join-Path $stage $shim),'--log-level=trace','--terminal=inherit','--')
     $result = Invoke-AppContainerCase 'shim' ($compat + $bash)
     if ($result.ExitCode -ne 37 -or $result.Output -notmatch '(?m)^APPCONTAINER-SMOKE-PASS\r?$' -or
@@ -75,7 +91,8 @@ try {
         $result.Output -notmatch 'allowed-read-error=0 denied-read-error=5') {
         throw "AppContainer smoke exit=$($result.ExitCode), raw=$($raw.ExitCode). Evidence: $stage`n$($result.Output)$($result.Error)"
     }
-    Write-Output "APPCONTAINER-SMOKE-PASS runtime=$($runtime.Root) raw=$($raw.ExitCode) shim=37 evidence=$stage"
+    if ($RequireDirect -and !$directPassed) { throw "Direct AppContainer workload failed. Evidence: $EvidenceDirectory" }
+    Write-Output "APPCONTAINER-SMOKE-PASS runtime=$($runtime.Root) raw=$($raw.ExitCode) shim=37 evidence=$EvidenceDirectory"
 } finally {
     $deleted = Invoke-TestProcess (New-TestProcessInfo $runner @('delete',$profile) $work)
     if ($deleted.ExitCode) { throw ("Could not delete AppContainer profile: " + $deleted.Error) }

@@ -1,24 +1,27 @@
 param([Alias('RuntimeRoot')][string]$GitRoot='C:\Program Files\Git',[string]$EvidenceDirectory='',
       [string]$BinaryDirectory=(Join-Path (Split-Path $PSScriptRoot -Parent) 'build\bin'),
       [ValidateSet('Psec','WriteRestricted','FullRestricted')][string]$Environment='Psec',
+      [string]$WorkDirectory,
+      [string]$PackagedShim,
       [switch]$NativeRelay,
       [ValidateRange(1,1000)][int]$ThreadRepetitions=1)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 $root = Split-Path $PSScriptRoot -Parent
-$installation = Get-TestRuntime $GitRoot
 $restricted = $Environment -ne 'Psec'
 $suite = if ($restricted) { 'restricted-' + $Environment.ToLowerInvariant() } else { 'process-chain' }
 if ($NativeRelay) { $suite = 'relay-' + $suite }
+$installation = Get-TestRuntime $GitRoot
 if ($installation.Kind -eq 'cygwin') { $suite += '-cygwin' }
-$state = Join-Path $root ('unused\runtime\' + $suite)
+$state = if ($WorkDirectory) { New-TestWorkDirectory $suite $WorkDirectory }
+         else { Join-Path $root ('unused\runtime\' + $suite) }
 $evidence = if ($EvidenceDirectory) { [IO.Path]::GetFullPath($EvidenceDirectory) }
             else { Join-Path $root ('unused\evidence\current\' + $suite) }
 New-Item -ItemType Directory -Force $state,$evidence,(Join-Path $state 'tmp'),(Join-Path $state 'home') | Out-Null
 $sourceBinaries = $BinaryDirectory
 $fixtureBinaries = Get-TestFixtureDirectory $sourceBinaries
 if ($restricted) {
-    $BinaryDirectory = Initialize-RestrictedTestFiles $sourceBinaries $state
+    $BinaryDirectory = Initialize-RestrictedTestFiles $sourceBinaries $state $PackagedShim
 }
 $policy = Join-Path $state 'policy.json'
 $canary = if ($restricted) { Join-Path $state 'denied.txt' } else { Join-Path $PSScriptRoot 'fixtures\denied.txt' }
@@ -63,7 +66,7 @@ try {
         Write-TestJson (Join-Path $evidence 'raw-baseline.json') @{
             ExitCode=$raw.ExitCode;WorkloadCompleted=$raw.Output.Contains('RAW-WORKLOAD-PASS')
         }
-        # An ordinary session holds the runtime's global objects throughout both restricted chains.
+        # An ordinary POSIX runtime session holds its global objects throughout both restricted chains.
         $ordinaryInfo = New-TestProcessInfo $bash @('--noprofile','--norc','-c',
             'echo ORDINARY-RUNTIME-READY; read -r done') $state
         $ordinaryInfo.RedirectStandardInput = $true
@@ -87,21 +90,20 @@ try {
         $nativeArgs+=@($depth)
         if (!$NativeRelay -or $case.Explicit) {
             $nativeArgs+=@($compat.Replace('\','/'))
-            if ($NativeRelay) {$nativeArgs+='--trace'}
-            else {$nativeArgs+='--no-native-relay'}
-            $nativeArgs+=@('--runtime',$runtime.Replace('\','/'))
+            $nativeArgs+=Get-TestShimOptions $runtime.Replace('\','/') ([bool]$NativeRelay) `
+                -Trace:$NativeRelay -Packaged:([bool]$PackagedShim)
         }
         $inner = Shell-Command ($nativeArgs+@($bash.Replace('\','/'),'--noprofile','--norc','-c',$payload))
         $outer = 'export MSYS2_ARG_CONV_EXCL="*"; ' + $inner
         # The first native bridge records the original runner ACL, before MSYS has run.
         $expectedBridges=$depth+2
         $arguments = if ($NativeRelay) {
-            $target=@($compat,'--native-relay','--runtime',$runtime)
+            $target=@($compat)+(Get-TestShimOptions $runtime $true -Packaged:([bool]$PackagedShim))
             if ($case.Root -eq 'native') {$target+=@($bridge,'--relay',0)}
             else {$expectedBridges--}
             $prefix+$target+@($bash,'--noprofile','--norc','-c',$outer)
         } else {
-            $prefix+@($bridge,0,$compat,'--no-native-relay','--runtime',$runtime,$bash,
+            $prefix+@($bridge,0,$compat)+(Get-TestShimOptions $runtime $false -Packaged:([bool]$PackagedShim))+@($bash,
                 '--noprofile','--norc','-c',$outer)
         }
         $info = New-TestProcessInfo $launcher $arguments $state
@@ -131,7 +133,8 @@ try {
         Write-Output "$name pass=$passed exit=$($result.ExitCode) bridges=$($acls.Count)"
     }
     if ($NativeRelay) {
-        $arguments=$prefix+@($compat,'--trace','--native-relay','--runtime',$runtime,$bridge,'--relay',
+        $options = Get-TestShimOptions $runtime $true -Trace -Packaged:([bool]$PackagedShim)
+        $arguments=$prefix+@($compat)+$options+@($bridge,'--relay',
             '--change-default',1,$bash,'--noprofile','--norc','-c','echo RELAY-DEFAULT-DACL-PASS; exit 37')
         $result=Invoke-TestProcess (New-TestProcessInfo $launcher $arguments $state) 30000
         Save-TestOutput $result $evidence 'changed-default-dacl'
@@ -146,9 +149,9 @@ try {
         $results.Add([pscustomobject]@{Name='changed-default-dacl';Passed=$passed;ExitCode=$result.ExitCode;NativeBridges=2})
         Write-Output "changed-default-dacl pass=$passed exit=$($result.ExitCode)"
     }
-    if ($restricted -and $ordinary.HasExited) { throw 'Ordinary session exited during the restricted workload' }
+    if ($restricted -and $ordinary.HasExited) { throw 'Ordinary MSYS exited during the restricted workload' }
     Write-TestJson (Join-Path $evidence 'results.json') $results
-    if (@($results | Where-Object {!$_.Passed}).Count) { throw 'Runtime process-chain workload failed' }
+    if (@($results | Where-Object {!$_.Passed}).Count) { throw 'Real MSYS process-chain workload failed' }
     Write-Output 'PROCESS-CHAIN-ALL-PASS'
 } finally {
     if ($null -ne $ordinary) {

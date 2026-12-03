@@ -7,11 +7,6 @@ add_executable(native-bridge fixtures/native-bridge.cpp)
 target_link_libraries(native-bridge PRIVATE advapi32)
 target_include_directories(native-bridge PRIVATE ../include)
 target_compile_options(native-bridge PRIVATE /EHsc)
-# The other integration fixtures link against x64 POSIX import libraries.
-if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^ARM64(EC)?$")
-  return()
-endif()
-
 add_executable(native-probe fixtures/native-probe.cpp)
 add_executable(appcontainer-run fixtures/appcontainer-run.cpp)
 target_link_libraries(appcontainer-run PRIVATE advapi32 userenv)
@@ -24,6 +19,11 @@ foreach(target native-probe appcontainer-run restricted-run stdio-probe conpty-r
   target_include_directories(${target} PRIVATE ../include)
   target_compile_options(${target} PRIVATE /EHsc)
 endforeach()
+
+# The other integration fixtures link against x64 POSIX import libraries.
+if(CMAKE_CXX_COMPILER_ARCHITECTURE_ID MATCHES "^ARM64(EC)?$")
+  return()
+endif()
 
 set(msys_test_import "${CMAKE_CURRENT_BINARY_DIR}/msys-runtime-test.lib")
 add_custom_command(OUTPUT "${msys_test_import}"

@@ -1,0 +1,144 @@
+name: Windows candidates
+
+on:
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
+      runtime:
+        type: string
+        required: true
+      git_release_tag:
+        type: string
+        default: ''
+      git_release_sha256:
+        type: string
+        default: ''
+    outputs:
+      version:
+        value: ${{ jobs.build.outputs.version }}
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      version: ${{ steps.candidates.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and package both shims
+        id: candidates
+        shell: pwsh
+        run: ./tests/ci/build-candidates.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime-candidates
+          path: build/ci/candidates/
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compatibility-fixtures
+          path: build/ci/fixtures/
+          if-no-files-found: error
+
+  core:
+    if: contains(fromJSON('["core","psec","appcontainer","restrictedtoken","bare","all"]'), inputs.suite)
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            abi: x64
+          - runner: windows-11-arm
+            abi: arm64
+    name: Core / ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Allocate test workspace
+        id: workspace
+        shell: pwsh
+        run: |
+          $root = Join-Path "$env:SystemDrive/" "shim-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: ${{ steps.workspace.outputs.root }}/candidates
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-fixtures
+          path: ${{ steps.workspace.outputs.root }}/fixtures
+      - name: Verify and unpack candidates
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: ./tests/ci/unpack-candidates.ps1 -Root $env:CI_ROOT
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        id: msys2
+        if: inputs.runtime == 'all' || inputs.runtime == 'msys2'
+        with:
+          msystem: MSYS
+          location: ${{ steps.workspace.outputs.root }}/msys
+          platform-check-severity: warn
+          update: true
+          install: perl
+      - name: Prepare Git for Windows and Cygwin
+        if: inputs.runtime != 'msys2'
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          CI_RUNTIME: ${{ inputs.runtime }}
+        run: |
+          $names = switch ($env:CI_RUNTIME) {
+            'git-bash' { 'GitBash' }
+            'cygwin' { 'Cygwin' }
+            default { 'GitBash'; 'Cygwin' }
+          }
+          ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes $names
+      - name: Check packaged runtimes
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          HOST_ABI: ${{ matrix.abi }}
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location || steps.workspace.outputs.root }}
+          CI_SUITE: ${{ inputs.suite }}
+          CI_RUNTIME: ${{ inputs.runtime }}
+        run: |
+          if ($env:CI_RUNTIME -in 'all','msys2') {
+            $pacman = Join-Path $env:MSYS2_ROOT 'usr/bin/pacman.exe'
+            $installed = & $pacman -Q msys2-runtime
+            if ($LASTEXITCODE -or $installed -cne 'msys2-runtime 3.6.12-1') { throw "Unexpected MSYS2 runtime: $installed" }
+          }
+          $environment = @{core='All';all='All';psec='Psec';appcontainer='AppContainer';restrictedtoken='RestrictedToken';bare='Bare'}
+          $runtime = @{all='All';'git-bash'='GitBash';msys2='MSYS2';cygwin='Cygwin'}
+          $argsForMatrix = @{Root=$env:CI_ROOT; HostArchitecture=$env:HOST_ABI; Msys2Root=$env:MSYS2_ROOT;
+            Environment=$environment[$env:CI_SUITE]; Runtime=$runtime[$env:CI_RUNTIME]; EvidenceDirectory='build/evidence';
+            Expanded=($env:CI_SUITE -eq 'all')}
+          ./tests/ci/test-matrix.ps1 @argsForMatrix
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: compatibility-${{ matrix.abi }}-evidence
+          path: build/evidence/
+          if-no-files-found: ignore
+
+  upstream:
+    if: contains(fromJSON('["versions","upstream-msys2","upstream-regressions","launchers","all"]'), inputs.suite)
+    needs: build
+    uses: ./.github/workflows/windows-upstream.yml
+    with:
+      suite: ${{ inputs.suite }}
+      git_release_tag: ${{ inputs.git_release_tag }}
+      git_release_sha256: ${{ inputs.git_release_sha256 }}

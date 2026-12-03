@@ -81,9 +81,20 @@ ctest --test-dir build --output-on-failure
 
 ## 发布验证
 
-Windows 发布工作流在 `windows-2025` 上构建 Release，运行七项定向 CTest，并将 CMake 的 `Runtime` 组件打包。ZIP 内含两个独立程序、项目许可证和第三方许可声明。使用和设计文档在仓库中查阅。工作流在解压后检查文件清单并验证两个程序。手动触发会将发布文件和 `SHA256SUMS.txt` 上传为 Actions 产物。推送版本标签时，后续任务核对产物校验和，然后带附件直接公开发布 GitHub Release。 [Windows 发布工作流](https://github.com/hzqmwne/msys-sandbox-compat/blob/main/.github/workflows/release.yml)
+Windows CI 和发布工作流都在 `windows-2025` 构建。x64 和 ARM64 两个
+Runtime ZIP 分别包含 shim、原生 `psec-run.exe` 和许可证。两个 shim 内嵌同一组三架构
+agent。两台 runner 都先核对 ZIP 的校验和，再执行测试。
 
-原生 PSEC 回归和 fork 压测在支持原生 PSEC 的 Windows 11 x64 宿主上进行。托管发布工作流使用普通令牌验证解压包。如需复现 v0.1.0 解压包的原生 PSEC 对照，先核对校验和，再运行以下命令。
+核心套件覆盖 Git Bash、MSYS2 和 Cygwin，分别检查原生 PSEC、普通 AppContainer、
+只限制写入的受限令牌和普通令牌。PSEC 使用 `--psec-version=auto` 并报告实际选择的
+contract。Arm runner 必须通过原生 PSEC。如果 x64 runner 缺少所需的 PSEC 能力，
+报告会明确标记覆盖缺口。Arm runner 也使用同一份 x64 ZIP 验证跨架构 relay。
+
+手动运行 Windows CI 可选定环境、运行时、版本对照、官方 MSYS2 集成套件、上游重点回归
+和实际启动器。`all` 包含全部扩展用例。手动运行发布工作流会生成发布附件。推送版本标签
+会运行核心检查并发布同次验收的 ZIP、从 ZIP 提取的独立 EXE 及 SHA-256 清单。
+
+原生 PSEC 回归和 fork 压测在支持原生 PSEC 的 Windows 11 x64 宿主上进行。如需复现 v0.1.0 解压包的原生 PSEC 对照，先核对校验和，再运行以下命令。
 
 ```powershell
 .\tests\release.ps1 -PackageDirectory PATH_TO_EXTRACTED_ZIP -Version 0.1.0 -Psec

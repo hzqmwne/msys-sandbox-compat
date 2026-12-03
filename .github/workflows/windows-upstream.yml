@@ -1,0 +1,229 @@
+name: Windows upstream tests
+
+on:
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
+      git_release_tag:
+        type: string
+        default: ''
+      git_release_sha256:
+        type: string
+        default: ''
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REF: 226d005ca5821c577e4a9c1c4dd167a69a1e6cb4
+
+jobs:
+  upstream-config:
+    if: inputs.suite == 'upstream-msys2' || inputs.suite == 'all'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      entry: ${{ steps.msys.outputs.entry }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: msys2/msys2-tests
+          ref: ${{ env.UPSTREAM_REF }}
+          persist-credentials: false
+      - id: matrix
+        uses: ./gha-matrix-gen
+      - name: Select the upstream MSYS-gcc environment
+        id: msys
+        shell: python
+        env:
+          MATRIX: ${{ steps.matrix.outputs.matrix }}
+        run: |
+          import json
+          import os
+
+          entry, = (item for item in json.loads(os.environ["MATRIX"]) if item["name"] == "MSYS-gcc")
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              output.write(f"entry={json.dumps(entry)}\n")
+
+  baseline:
+    needs: upstream-config
+    runs-on: ${{ fromJSON(needs.upstream-config.outputs.entry).runner }}
+    timeout-minutes: 30
+    env:
+      CC: ${{ fromJSON(needs.upstream-config.outputs.entry).cc }}
+      CXX: ${{ fromJSON(needs.upstream-config.outputs.entry).cxx }}
+      FC: ${{ fromJSON(needs.upstream-config.outputs.entry).fc }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: msys2/msys2-tests
+          ref: ${{ env.UPSTREAM_REF }}
+          persist-credentials: false
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        env:
+          __SETUP_MSYS2_USE_STAGING: 'true'
+        with:
+          msystem: MSYS
+          update: true
+          install: ${{ fromJSON(needs.upstream-config.outputs.entry).packages }}
+      - uses: ./
+
+  tests:
+    if: always() && !cancelled() && (needs.upstream-config.result == 'success' || needs.upstream-config.result == 'skipped')
+    needs: upstream-config
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            abi: x64
+          - runner: windows-11-arm
+            abi: arm64
+    name: Upstream / ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: needs.upstream-config.result == 'success'
+        with:
+          repository: msys2/msys2-tests
+          ref: ${{ env.UPSTREAM_REF }}
+          path: build/upstream-msys2-tests
+          persist-credentials: false
+      - name: Allocate test workspace
+        id: workspace
+        shell: pwsh
+        run: |
+          $root = Join-Path "$env:SystemDrive/" "shim-upstream-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: ${{ steps.workspace.outputs.root }}/candidates
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-fixtures
+          path: ${{ steps.workspace.outputs.root }}/fixtures
+      - name: Verify and unpack candidates
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          HOST_ABI: ${{ matrix.abi }}
+        run: |
+          ./tests/ci/unpack-candidates.ps1 -Root $env:CI_ROOT
+          New-Item -ItemType Directory -Force "$env:CI_ROOT/fixtures/$env:HOST_ABI/bin" | Out-Null
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        id: msys2
+        env:
+          __SETUP_MSYS2_USE_STAGING: ${{ needs.upstream-config.result == 'success' && 'true' || 'false' }}
+        with:
+          msystem: MSYS
+          location: ${{ steps.workspace.outputs.root }}/msys
+          platform-check-severity: warn
+          update: true
+          install: ${{ fromJSON(needs.upstream-config.outputs.entry || '{"packages":"perl gcc binutils gnupg"}').packages }}
+      - name: Run the official MSYS-gcc suite through the shim
+        if: needs.upstream-config.result == 'success'
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          HOST_ABI: ${{ matrix.abi }}
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CC: ${{ fromJSON(needs.upstream-config.outputs.entry).cc }}
+          CXX: ${{ fromJSON(needs.upstream-config.outputs.entry).cxx }}
+          FC: ${{ fromJSON(needs.upstream-config.outputs.entry).fc }}
+        run: |
+          $mode = if ($env:HOST_ABI -eq 'arm64') { 'Psec' } else { 'Token' }
+          $suiteArgs = @{PackageDirectory="$env:CI_ROOT/packages/$env:HOST_ABI";
+            BinaryDirectory="$env:CI_ROOT/fixtures/$env:HOST_ABI/bin"; SuiteDirectory='build/upstream-msys2-tests';
+            RuntimeRoot=$env:MSYS2_ROOT; WorkDirectory="$env:CI_ROOT/work"; EvidenceDirectory='build/upstream-evidence/msys2';
+            Mode=$mode}
+          ./tests/ci/run-msys2-tests.ps1 @suiteArgs
+      - name: MSYS2 high-entropy fork and spawn regression
+        if: "!cancelled() && steps.msys2.outcome == 'success' && contains(fromJSON('[\"upstream-regressions\",\"all\"]'), inputs.suite)"
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          HOST_ABI: ${{ matrix.abi }}
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $mode = if ($env:HOST_ABI -eq 'arm64') { 'Psec' } else { 'Ordinary' }
+          $testArgs = @{PackageDirectory="$env:CI_ROOT/packages/$env:HOST_ABI"; RuntimeRoot=$env:MSYS2_ROOT;
+            WorkDirectory="$env:CI_ROOT/work"; EvidenceDirectory='build/upstream-evidence/aslr'; Mode=$mode}
+          ./tests/ci/run-msys2-aslr.ps1 @testArgs
+      - name: Compare signed MSYS2 runtime versions
+        if: "!cancelled() && steps.msys2.outcome == 'success' && (inputs.suite == 'versions' || inputs.suite == 'all')"
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          HOST_ABI: ${{ matrix.abi }}
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $testArgs = @{PackageDirectory="$env:CI_ROOT/packages/$env:HOST_ABI";
+            BinaryDirectory="$env:CI_ROOT/fixtures/$env:HOST_ABI/bin"; RuntimeRoot=$env:MSYS2_ROOT;
+            WorkDirectory="$env:CI_ROOT/work"; EvidenceDirectory='build/upstream-evidence/versions'}
+          ./tests/ci/run-msys2-versions.ps1 @testArgs
+      - name: Compare Git for Windows before and after the upstream AppContainer changes
+        if: "!cancelled() && steps.msys2.outcome == 'success' && contains(fromJSON('[\"versions\",\"upstream-regressions\",\"all\"]'), inputs.suite)"
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          HOST_ABI: ${{ matrix.abi }}
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          GIT_RELEASE_TAG: ${{ inputs.git_release_tag }}
+          GIT_RELEASE_SHA256: ${{ inputs.git_release_sha256 }}
+        run: |
+          if ([bool]$env:GIT_RELEASE_TAG -ne [bool]$env:GIT_RELEASE_SHA256) { throw 'Provide the Git tag and checksum together' }
+          $matrixArgs = @{Root=$env:CI_ROOT; HostArchitecture=$env:HOST_ABI; Msys2Root=$env:MSYS2_ROOT; Runtime='GitBash'; Expanded=$true}
+          ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes GitBash
+          $failed = [Collections.Generic.List[string]]::new()
+          try {
+            ./tests/ci/test-matrix.ps1 @matrixArgs -EvidenceDirectory 'build/upstream-evidence/git-before'
+          } catch {
+            Write-Output ($_ | Out-String)
+            $failed.Add('git-before')
+          }
+          if ($env:GIT_RELEASE_TAG) {
+            $git = @{GitReleaseTag=$env:GIT_RELEASE_TAG; GitReleaseSha256=$env:GIT_RELEASE_SHA256}
+            ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes/$env:GIT_RELEASE_TAG" -Runtimes GitBash @git
+            try {
+              ./tests/ci/test-matrix.ps1 @matrixArgs -GitRoot "$env:CI_ROOT/runtimes/$env:GIT_RELEASE_TAG/git" -EvidenceDirectory 'build/upstream-evidence/git-after'
+            } catch {
+              Write-Output ($_ | Out-String)
+              $failed.Add('git-after')
+            }
+          } else {
+            'Git for Windows post-fix test was not requested. Supply an upstream tag and asset SHA-256 when available.' >> $env:GITHUB_STEP_SUMMARY
+          }
+          if ($failed.Count) { throw "Git comparison cases failed: $($failed -join ', ')" }
+      - name: Run the real Codex sandbox launcher
+        if: "!cancelled() && steps.msys2.outcome == 'success' && (inputs.suite == 'launchers' || inputs.suite == 'all')"
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          HOST_ABI: ${{ matrix.abi }}
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $git = "$env:CI_ROOT/runtimes/git"
+          if (!(Test-Path -LiteralPath $git)) { ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes GitBash }
+          $mode = if ($env:HOST_ABI -eq 'arm64') { 'Mxc' } else { 'Unelevated' }
+          $testArgs = @{PackageDirectory="$env:CI_ROOT/packages/$env:HOST_ABI"; FixtureDirectory="$env:CI_ROOT/fixtures/$env:HOST_ABI/tests/bin";
+            GitRoot=$git; Msys2Root=$env:MSYS2_ROOT; WorkDirectory="$env:CI_ROOT/work"; EvidenceDirectory='build/upstream-evidence/launchers'; Mode=$mode}
+          ./tests/ci/run-launchers.ps1 @testArgs
+          if ($env:HOST_ABI -eq 'x64') {
+            $testArgs.Mode = 'DeepSeek'
+            $testArgs.EvidenceDirectory = 'build/upstream-evidence/deepseek'
+            ./tests/ci/run-launchers.ps1 @testArgs
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: upstream-${{ matrix.abi }}-evidence
+          path: build/upstream-evidence/
+          if-no-files-found: ignore

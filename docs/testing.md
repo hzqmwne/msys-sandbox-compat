@@ -74,9 +74,26 @@ Run from an interactive Windows user session after building with `-Tests`. The s
 
 ## Release verification
 
-The Windows release workflow runs on `windows-2025`. It builds Release, runs seven selected CTest cases, and packages the CMake `Runtime` component. The ZIP contains both standalone executables, the project license, and the third-party license notices. The repository hosts the usage and design documentation. The workflow checks the file list and both executables after extraction. A manual run uploads the release files and `SHA256SUMS.txt` as an Actions artifact. On a version tag push, a second job verifies the artifact checksums and publishes the GitHub Release with those files attached. [Windows release workflow](https://github.com/hzqmwne/msys-sandbox-compat/blob/main/.github/workflows/release.yml)
+The Windows CI and release workflows build on `windows-2025`. The two Runtime
+ZIPs for x64 and ARM64 contain the shim, the native `psec-run.exe`, and the
+licenses. Each shim embeds the same three agents. Both runners verify the ZIP
+checksums before running any workload.
 
-Native PSEC regression and fork stress run on a Windows 11 x64 host that supports native PSEC. The hosted release workflow exercises the extracted package with an ordinary token. To reproduce the separate v0.1.0 package comparison under PSEC, verify its checksums and run these commands.
+The core suite covers Git Bash, MSYS2 and Cygwin under native PSEC, plain
+AppContainer, a write-restricted token and an ordinary token. PSEC uses
+`--psec-version=auto` and reports the selected contract. The Arm runner must
+pass native PSEC. An x64 runner without the required PSEC capability reports
+the missing coverage. The Arm runner also uses the x64 ZIP for a mixed-architecture
+relay workload.
+
+Run Windows CI manually to select an environment, a runtime, version comparisons,
+the official MSYS2 integration suite, targeted upstream regressions or real
+launcher tests. `all` includes the extended cases. The release workflow can be
+run manually to produce the release assets. A version tag runs the core checks
+and publishes the exact ZIPs they exercised, alongside standalone EXEs extracted
+from those ZIPs and the SHA-256 manifest.
+
+Native PSEC regression and fork stress run on a Windows 11 x64 host that supports native PSEC. To reproduce the separate v0.1.0 package comparison under PSEC, verify its checksums and run these commands.
 
 ```powershell
 .\tests\release.ps1 -PackageDirectory PATH_TO_EXTRACTED_ZIP -Version 0.1.0 -Psec

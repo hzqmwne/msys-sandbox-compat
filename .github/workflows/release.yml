@@ -4,59 +4,79 @@ on:
   push:
     tags: ['v*']
   workflow_dispatch:
+    inputs:
+      suite:
+        description: Run the release rehearsal or a CI suite from this ref
+        type: choice
+        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, all]
+        default: release
+      runtime:
+        type: choice
+        options: [all, git-bash, msys2, cygwin]
+        default: all
+      git_release_tag:
+        description: Optional Git for Windows tag for comparison
+        type: string
+      git_release_sha256:
+        description: SHA-256 of that release's x64 PortableGit asset
+        type: string
 
 permissions:
   contents: read
 
 concurrency:
   group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Build Release
-        run: .\build.ps1 -Configuration Release -Tests -Tools
-      - name: Run unit and Windows integration tests
-        run: |
-          . .\tools\msvc-env.ps1
-          & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build --output-on-failure --no-tests=error -R '^(identify|object-security|inline-hook|stream-write|conpty-input|ordinary\.startup|token\.FullRestricted)$'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Package and smoke-test the release
-        run: |
-          . .\tools\msvc-env.ps1
-          $package = 'build/release-package'
-          & $cmake --install build --prefix $package --component Runtime
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $version = (& (Join-Path $package 'bin/msys-sandbox-compat-shim.exe') --version).Trim()
-          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid shim version' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
-            throw "Tag $env:GITHUB_REF_NAME does not match shim version $version"
-          }
+  candidates:
+    uses: ./.github/workflows/windows-candidates.yml
+    with:
+      suite: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'core' || inputs.suite }}
+      runtime: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'all' || inputs.runtime }}
+      git_release_tag: ${{ inputs.git_release_tag || '' }}
+      git_release_sha256: ${{ inputs.git_release_sha256 || '' }}
 
-          $output = New-Item -ItemType Directory -Force build/release
-          $zip = Join-Path $output.FullName "msys-sandbox-compat-v$version-windows-x64.zip"
-          Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip
-          Expand-Archive -LiteralPath $zip -DestinationPath build/release-smoke
-          .\tests\release.ps1 -PackageDirectory build/release-smoke -Version $version -RuntimeOnly
-          Copy-Item -Path build/release-smoke/bin/*.exe -Destination $output.FullName
-          Get-ChildItem -LiteralPath $output.FullName -File | Sort-Object Name | ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content -LiteralPath (Join-Path $output.FullName 'SHA256SUMS.txt') -Encoding ascii
-          'The hosted checks cover the packaged Windows x64 binaries. Native PSEC regression and stress results are recorded separately in the testing notes.' >> $env:GITHUB_STEP_SUMMARY
+  prepare:
+    if: github.event_name == 'push' || inputs.suite == 'release'
+    needs: candidates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: candidates
+      - name: Assemble release assets from the tested archives
+        shell: bash
+        env:
+          VERSION: ${{ needs.candidates.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          [[ "$(<candidates/version.txt)" == "$VERSION" ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match version $VERSION" >&2
+            exit 1
+          fi
+          (cd candidates && sha256sum --strict --check SHA256SUMS.txt)
+          mkdir release
+          for abi in x64 arm64; do
+            archive="release/msys-sandbox-compat-v$VERSION-$abi.zip"
+            mv "candidates/$abi-runtime.zip" "$archive"
+            unzip -p "$archive" bin/msys-sandbox-compat-shim.exe > "release/msys-sandbox-compat-shim-$abi.exe"
+            unzip -p "$archive" bin/psec-run.exe > "release/psec-run-$abi.exe"
+          done
+          (cd release && sha256sum -- *.zip *.exe > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-x64-release
-          path: build/release/
+          name: release-assets
+          path: release/
           if-no-files-found: error
 
-  release:
+  publish:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -67,13 +87,13 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: windows-x64-release
+          name: release-assets
           path: release
       - name: Publish GitHub Release
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd release && sha256sum --check SHA256SUMS.txt)
+          (cd release && sha256sum --strict --check SHA256SUMS.txt)
           gh release create "$GITHUB_REF_NAME" release/* --verify-tag \
             --title "$GITHUB_REF_NAME" --notes-file ".github/release-notes/$GITHUB_REF_NAME.md"

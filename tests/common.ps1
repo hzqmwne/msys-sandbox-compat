@@ -12,6 +12,18 @@ function Get-PsecLauncher([string]$BinaryDirectory) {
     return Join-Path (Split-Path $BinaryDirectory -Parent) 'tools\psec-run.exe'
 }
 
+function Get-TestShimOptions([string]$Runtime, [bool]$Relay, [switch]$Packaged, [switch]$Trace) {
+    if ($Packaged) {
+        $mode = if ($Relay) { 'on' } else { 'off' }
+        $options = @("--native-relay=$mode", '--terminal=inherit')
+        if ($Trace) { $options += '--log-level=trace' }
+        return $options + '--'
+    }
+    [string[]]$options = if ($Relay) { '--native-relay' } else { '--no-native-relay' }
+    if ($Trace) { $options += '--trace' }
+    return $options + @('--runtime', $Runtime)
+}
+
 function Get-TestRuntime([string]$Root) {
     $Root = (Resolve-Path -LiteralPath $Root).Path
     $bin = Join-Path $Root 'bin'
@@ -26,7 +38,14 @@ function Get-TestRuntime([string]$Root) {
     if (!(Test-Path -LiteralPath $dll -PathType Leaf) -or !(Test-Path -LiteralPath $bash -PathType Leaf)) {
         throw "No supported runtime and Bash under $Root"
     }
-    return [pscustomobject]@{Root=$Root; Dll=$dll; Bash=$bash; Kind=$kind}
+    return [pscustomobject]@{Root=$Root; Bin=$bin; Dll=$dll; Bash=$bash; Kind=$kind}
+}
+
+function New-TestWorkDirectory([string]$Suite, [string]$BaseDirectory) {
+    if (!$BaseDirectory) { $BaseDirectory = Join-Path $PSScriptRoot '..\unused\runtime' }
+    $state = Join-Path ([IO.Path]::GetFullPath($BaseDirectory)) ($Suite + '-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Force $state,(Join-Path $state 'tmp'),(Join-Path $state 'home') | Out-Null
+    return $state
 }
 
 # Shared process setup for the isolation integration suites.
@@ -82,12 +101,17 @@ function Save-TestOutput($Result, [string]$Directory, [string]$Name) {
 
 # This stages only test files; the test runner establishes their initial ACLs.
 # Production launchers never use this fixture setup.
-function Initialize-RestrictedTestFiles([string]$BinaryDirectory, [string]$WorkingDirectory) {
+function Initialize-RestrictedTestFiles([string]$BinaryDirectory, [string]$WorkingDirectory, [string]$PackagedShim) {
     $readonly = Join-Path $WorkingDirectory 'readonly'
     New-Item -ItemType Directory -Force $readonly | Out-Null
     [IO.File]::WriteAllText((Join-Path $WorkingDirectory '.restricted-fixture'),'test-only')
-    foreach ($name in @('msys-sandbox-compat.exe','msys-sandbox-compat-agent.dll')) {
-        Copy-Item -LiteralPath (Join-Path $BinaryDirectory $name) -Destination $readonly
+    if ($PackagedShim) {
+        # Keep the fixture's launch path while using the unpacked single-file shim.
+        Copy-Item -LiteralPath $PackagedShim -Destination (Join-Path $readonly 'msys-sandbox-compat.exe')
+    } else {
+        foreach ($name in @('msys-sandbox-compat.exe','msys-sandbox-compat-agent.dll')) {
+            Copy-Item -LiteralPath (Join-Path $BinaryDirectory $name) -Destination $readonly
+        }
     }
     $fixtures = Get-TestFixtureDirectory $BinaryDirectory
     foreach ($name in @('native-bridge.exe','restricted-run.exe')) {
