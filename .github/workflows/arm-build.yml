@@ -1,6 +1,10 @@
 name: Native Arm build
 
 on:
+  workflow_call:
+    outputs:
+      version:
+        value: ${{ jobs.native-arm.outputs.version }}
   push:
     branches: [codex/v0.2.0-three-architectures]
     paths:
@@ -29,6 +33,7 @@ jobs:
     timeout-minutes: 15
     outputs:
       sha256: ${{ steps.package.outputs.sha256 }}
+      version: ${{ steps.package.outputs.version }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -80,6 +85,15 @@ jobs:
           $sha256 = (Get-FileHash -LiteralPath $archive -Algorithm SHA256).Hash
           "sha256=$sha256" >> $env:GITHUB_OUTPUT
           "x64 Runtime ZIP SHA-256 $sha256" >> $env:GITHUB_STEP_SUMMARY
+          $versions = foreach ($abi in $platforms.Keys) {
+            & "build/$abi-runtime/bin/msys-sandbox-compat-shim.exe" --version
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          }
+          if ($versions.Count -ne 3 -or @($versions | Select-Object -Unique).Count -ne 1 -or
+              $versions[0] -notmatch '^\d+\.\d+\.\d+$') {
+            throw 'Expected the same release version from all three shims'
+          }
+          "version=$($versions[0])" >> $env:GITHUB_OUTPUT
           $fixtures = (New-Item -ItemType Directory -Path build/compatibility-build/tests/bin -Force).FullName
           $native = (New-Item -ItemType Directory -Path build/compatibility-build/native/bin -Force).FullName
           Copy-Item -LiteralPath $archive -Destination build/compatibility-build

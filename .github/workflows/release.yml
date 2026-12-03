@@ -13,50 +13,47 @@ concurrency:
 
 jobs:
   build:
-    runs-on: windows-2025
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-      - name: Build Release
-        run: .\build.ps1 -Configuration Release -Tests -Tools
-      - name: Run unit and Windows integration tests
-        run: |
-          . .\tools\msvc-env.ps1
-          & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build --output-on-failure --no-tests=error -R '^(identify|object-security|inline-hook|stream-write|conpty-input|ordinary\.startup|token\.FullRestricted)$'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Package and smoke-test the release
-        run: |
-          . .\tools\msvc-env.ps1
-          $package = 'build/release-package'
-          & $cmake --install build --prefix $package --component Runtime
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $version = (& (Join-Path $package 'bin/msys-sandbox-compat-shim.exe') --version).Trim()
-          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid shim version' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
-            throw "Tag $env:GITHUB_REF_NAME does not match shim version $version"
-          }
+    uses: ./.github/workflows/arm-build.yml
 
-          $output = New-Item -ItemType Directory -Force build/release
-          $zip = Join-Path $output.FullName "msys-sandbox-compat-v$version-windows-x64.zip"
-          Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip
-          Expand-Archive -LiteralPath $zip -DestinationPath build/release-smoke
-          .\tests\release.ps1 -PackageDirectory build/release-smoke -Version $version -RuntimeOnly
-          Copy-Item -Path build/release-smoke/bin/*.exe -Destination $output.FullName
-          Get-ChildItem -LiteralPath $output.FullName -File | Sort-Object Name | ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content -LiteralPath (Join-Path $output.FullName 'SHA256SUMS.txt') -Encoding ascii
-          'The hosted checks cover the packaged Windows x64 binaries. Native PSEC regression and stress results are recorded separately in the testing notes.' >> $env:GITHUB_STEP_SUMMARY
+  prepare:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          name: v020-runtime-candidates
+          path: candidates
+      - name: Name the verified release assets and record SHA-256
+        shell: bash
+        env:
+          VERSION: ${{ needs.build.outputs.version }}
+        run: |
+          set -euo pipefail
+          [[ "$VERSION" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$VERSION" ]]; then
+            echo "Tag $GITHUB_REF_NAME does not match shim version $VERSION" >&2
+            exit 1
+          fi
+          mkdir release
+          for abi in x64 arm64 arm64ec; do
+            archive="release/msys-sandbox-compat-v$VERSION-windows-$abi.zip"
+            mv "candidates/$abi-runtime.zip" "$archive"
+            unzip -p "$archive" bin/msys-sandbox-compat-shim.exe > "release/msys-sandbox-compat-shim-windows-$abi.exe"
+            if [[ "$abi" != arm64ec ]]; then
+              unzip -p "$archive" bin/psec-run.exe > "release/psec-run-windows-$abi.exe"
+            fi
+          done
+          (cd release && sha256sum ./*.exe ./*.zip | sed 's|  \./|  |' > SHA256SUMS.txt)
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-x64-release
-          path: build/release/
+          name: windows-release
+          path: release/
           if-no-files-found: error
 
   release:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
+    needs: prepare
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -67,7 +64,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: windows-x64-release
+          name: windows-release
           path: release
       - name: Publish GitHub Release
         shell: bash
@@ -76,4 +73,4 @@ jobs:
         run: |
           (cd release && sha256sum --check SHA256SUMS.txt)
           gh release create "$GITHUB_REF_NAME" release/* --verify-tag \
-            --title "$GITHUB_REF_NAME" --notes-file ".github/release-notes/$GITHUB_REF_NAME.md"
+            --title "$GITHUB_REF_NAME" --notes-file "unused/notes/05-project/$GITHUB_REF_NAME-release-notes.md"
