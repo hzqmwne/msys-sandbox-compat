@@ -127,8 +127,8 @@ add_custom_command(OUTPUT "${agent_validation_stamp}"
   COMMENT "Checking the agent DLLs" VERBATIM)
 add_custom_target(check-agent-image DEPENDS "${agent_validation_stamp}")
 
-function(add_compat_host target)
-  add_executable(${target} ${compat_core} src/host/main.cpp src/host/platform.cpp
+function(add_compat_host target entry)
+  add_executable(${target} ${compat_core} "${entry}" src/host/platform.cpp
     src/host/security.cpp src/host/bootstrap.cpp src/host/agent_image.cpp src/host/target_image.cpp)
   add_compat_hook_backend(${target})
   target_include_directories(${target} PRIVATE include)
@@ -137,7 +137,7 @@ function(add_compat_host target)
   target_link_libraries(${target} PRIVATE advapi32 userenv onecore)
   add_dependencies(${target} check-agent-image)
 endfunction()
-add_compat_host(msys-sandbox-compat)
+add_compat_host(msys-sandbox-compat src/host/main.cpp)
 
 enable_language(RC)
 set(agent_resource_template "${CMAKE_CURRENT_BINARY_DIR}/agent-resource-$<CONFIG>.rc.in")
@@ -148,9 +148,16 @@ add_custom_command(OUTPUT "${agent_resource}"
   COMMAND "${CMAKE_COMMAND}" -E touch "${agent_resource}"
   DEPENDS "${agent_resource_template}" "${agent_validation_stamp}"
   COMMENT "Embedding the verified agent DLL" VERBATIM)
-add_compat_host(msys-sandbox-compat-shim)
+add_compat_host(msys-sandbox-compat-shim src/host/main.cpp)
 target_sources(msys-sandbox-compat-shim PRIVATE "${agent_resource}")
 target_compile_definitions(msys-sandbox-compat-shim PRIVATE MSYS_SANDBOX_COMPAT_EMBEDDED)
+if(BUILD_TESTING)
+  add_compat_host(detached-relay-owner unused/ci/v0.2.0/detached-relay-owner.cpp)
+  set_target_properties(detached-relay-owner PROPERTIES EXCLUDE_FROM_ALL TRUE)
+  target_include_directories(detached-relay-owner PRIVATE src/host)
+  target_sources(detached-relay-owner PRIVATE "${agent_resource}")
+  target_compile_definitions(detached-relay-owner PRIVATE MSYS_SANDBOX_COMPAT_EMBEDDED)
+endif()
 include(CTest)
 if(BUILD_TESTING)
   add_subdirectory(tests)

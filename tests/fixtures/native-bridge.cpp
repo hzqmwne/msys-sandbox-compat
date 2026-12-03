@@ -65,6 +65,20 @@ int wmain(int argc, wchar_t **argv) {
         return (branch & 0xfc000000u) == 0x14000000u ? 0 : 3;
     }
     int first = 1;
+    const bool detached = argc > 2 && std::wcscmp(argv[1], L"--wait-for-owner") == 0;
+    if (detached) {
+        wchar_t *end = nullptr;
+        const auto identity = wcstoull(argv[2], &end, 10);
+        if (!identity || *end)
+            return 2;
+        const auto owner = reinterpret_cast<HANDLE>(static_cast<uintptr_t>(identity));
+        const auto status = WaitForSingleObject(owner, 10000);
+        CloseHandle(owner);
+        if (status != WAIT_OBJECT_0)
+            return 4;
+        fprintf(stderr, "[bridge-mode] owner-exited=1\n");
+        first += 2;
+    }
     bool relay = first < argc && std::wstring(argv[first]) == L"--relay";
     if (relay)
         ++first;
@@ -207,5 +221,7 @@ int wmain(int argc, wchar_t **argv) {
         TerminateProcess(child.hProcess, result);
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
+    if (detached)
+        fprintf(stderr, "[bridge-mode] detached-child-exit=%lu\n", result);
     return static_cast<int>(result);
 }

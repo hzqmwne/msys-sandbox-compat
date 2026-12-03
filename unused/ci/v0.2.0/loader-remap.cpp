@@ -17,7 +17,7 @@ int wmain(int argc, wchar_t **argv) {
     if (argc != 2)
         return 2;
     const std::wstring_view mode = argv[1];
-    if (mode != L"baseline" && mode != L"mapped")
+    if (mode != L"baseline" && mode != L"mapped" && mode != L"shim")
         return 2;
 
     // This launcher is paired with the repository's fixed-base regression fixture.
@@ -26,7 +26,8 @@ int wmain(int argc, wchar_t **argv) {
     if (!length || length >= _countof(executable))
         return fail("launcher path");
     auto target = std::filesystem::path(executable).parent_path() / L"import-name" / L"import-name-fixed.exe";
-    std::wstring command = L"\"" + target.wstring() + L"\" 0";
+    std::wstring command = L"\"" + target.wstring() +
+                           (mode == L"shim" ? L"\" --report-relocation" : L"\" 0");
 
     SIZE_T bytes = 0;
     InitializeProcThreadAttributeList(nullptr, 1, 0, &bytes);

@@ -13,6 +13,9 @@ on:
       - 'tests/CMakeLists.txt'
       - 'tests/fixtures/native-bridge.cpp'
       - 'unused/ci/v0.2.0/run-mixed-arm.ps1'
+      - 'unused/ci/v0.2.0/detached-relay-owner.cpp'
+      - 'unused/ci/v0.2.0/loader-remap.cpp'
+      - 'tests/fixtures/import-name-client.cpp'
       - '.github/workflows/compatibility-hosts.yml'
       - 'tests/release.ps1'
       - 'unused/ci/v0.2.0/run-compat.ps1'
@@ -52,7 +55,7 @@ jobs:
             & "build/tools-$hostAbi/tools/psec-run.exe" --version
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          cmake --build build/x64 --config Release --target native-probe restricted-run appcontainer-run
+          cmake --build build/x64 --config Release --target native-probe restricted-run appcontainer-run loader-remap import-name-fixed
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           $manifestHashes = foreach ($abi in $platforms.Keys) {
             cmake -S . -B "build/$abi" "-DMSYS_SANDBOX_COMPAT_AGENT_SET=$set" | Out-Host
@@ -112,6 +115,46 @@ jobs:
         run: |
           ./unused/ci/v0.2.0/install-runtimes.ps1 -Root build/arm-runtime -Runtimes GitBash
           ./unused/ci/v0.2.0/run-mixed-arm.ps1 -BuildRoot build
+      - name: Verify actual AMD64 executable relocation from the x64 ZIP
+        shell: pwsh
+        run: |
+          $shim = (Resolve-Path build/x64-runtime/bin/msys-sandbox-compat-shim.exe).Path
+          $fixture = (Resolve-Path build/x64/tests/bin/loader-remap.exe).Path
+          $marker = '(?im)^IMPORT-NAME-MATCH marker=7 hooks=[a-f0-9]+ base=([a-f0-9]+) pc-base=([a-f0-9]+)\s*$'
+          $baseline = & $fixture baseline
+          $baselineExit = $LASTEXITCODE
+          $baseline
+          $original = [regex]::Match(($baseline -join "`n"), $marker)
+          if ($baselineExit -or !$original.Success -or $original.Groups[1].Value -ne $original.Groups[2].Value) {
+            throw "The relocated startup control did not complete (exit $baselineExit)"
+          }
+          $output = & $shim --native-relay=on --terminal=inherit -- $fixture shim
+          $code = $LASTEXITCODE
+          $output
+          $moved = [regex]::Match(($output -join "`n"), $marker)
+          if ($code -or !$moved.Success -or $moved.Groups[1].Value -eq $original.Groups[1].Value -or
+              [Convert]::ToUInt64($moved.Groups[1].Value, 16) -ne 0x170000000L -or
+              $moved.Groups[1].Value -ne $moved.Groups[2].Value) {
+            throw "The shim did not restore the executing image to its preferred base (exit $code)"
+          }
+      - name: Verify an independently surviving relay after its installer exits
+        shell: pwsh
+        run: |
+          cmake --build build/arm64 --config Release --target detached-relay-owner
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          . ./tests/common.ps1
+          $owner = (Resolve-Path build/arm64/bin/detached-relay-owner.exe).Path
+          $bridge = (Resolve-Path build/arm64/tests/bin/native-bridge.exe).Path
+          $leaf = (Resolve-Path build/x64/tests/bin/native-bridge.exe).Path
+          $work = New-TestWorkDirectory 'detached-relay' build
+          $arguments = @($bridge,'--relay','--suspended','0',$leaf,'--check-arm-process-hook')
+          $result = Invoke-TestProcess (New-TestProcessInfo $owner $arguments $work)
+          $result.Output
+          $result.Error
+          if ($result.ExitCode -or $result.Error -notmatch '(?m)^[bridge-mode] owner-exited=1\r?$' -or
+              $result.Error -notmatch '(?m)^[bridge-mode] detached-child-exit=0\r?$') {
+            throw "Relay did not complete a child after the installer exited (exit $($result.ExitCode))"
+          }
       - uses: actions/upload-artifact@v7
         with:
           name: v020-compatibility-build

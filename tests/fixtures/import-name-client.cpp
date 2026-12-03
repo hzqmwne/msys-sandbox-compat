@@ -67,6 +67,8 @@ int main(int argc, char **argv) {
     const int marker = import_name_marker();
     printf("IMPORT-NAME-MATCH marker=%d hooks=%03x base=%p pc-base=%p\n", marker, installed,
            static_cast<void *>(GetModuleHandleW(nullptr)), execution_image_base());
+    if (argc == 2 && std::strcmp(argv[1], "--report-relocation") == 0)
+        return marker == 7 ? 0 : 1;
     const bool check_events = argc == 3 && std::strcmp(argv[2], "--event-dacl") == 0;
     return marker == 7 && installed == expected && (!check_events || check_pty_event_dacl()) ? 0 : 1;
 }
