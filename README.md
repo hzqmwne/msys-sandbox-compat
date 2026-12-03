@@ -2,13 +2,13 @@
 
 English | [简体中文](README.zh-CN.md)
 
-Run MSYS2, Git for Windows, and Cygwin tools inside an existing Windows sandbox. The x64 shim helps unmodified Bash, Perl, and GNU tools run workloads that rely on `fork`, pipes, signals, and interactive terminals.
+Run MSYS2, Git for Windows, and Cygwin tools inside an existing Windows sandbox. The shim helps unmodified Bash, Perl, and GNU tools run workloads that rely on `fork`, pipes, signals, and interactive terminals.
 
 ## Use it
 
-Download the Windows x64 release for the standalone shim and `psec-run.exe`, a separate launcher that creates a native PSEC environment. [Downloads](https://github.com/hzqmwne/msys-sandbox-compat/releases)
+Choose the x64 or ARM64 release archive for the standalone shim and `psec-run.exe`, the launcher for native PSEC environments. [Downloads](https://github.com/hzqmwne/msys-sandbox-compat/releases)
 
-To build the same two executables, use the Visual Studio C++ x64 tools, the Windows SDK, and either Windows PowerShell 5.1 or PowerShell 7.
+To build the x64 executables locally, use the Visual Studio C++ x64 tools, the Windows SDK, and either Windows PowerShell 5.1 or PowerShell 7.
 
 ```powershell
 .\build.ps1 -Configuration Release -Tools -Install

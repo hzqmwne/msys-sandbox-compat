@@ -66,7 +66,7 @@ foreach ($runtimeName in $runtimes.Keys) {
     $canary = Join-Path $state 'outside.txt'
     [IO.File]::WriteAllText($canary,'outside-control')
     [IO.File]::WriteAllText((Join-Path $work 'workload.sh'),($payload.Replace("`r`n","`n")+"`n"))
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../../../tests/fixtures/fork.pl') -Destination $work
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '../fixtures/fork.pl') -Destination $work
     $target = @($shim,'--terminal=inherit','--',$runtime.Bash,'--noprofile','--norc',
         './workload.sh',$canary.Replace('\','/'),$probe.Replace('\','/'))
     if ($Mode -eq 'DeepSeek') {

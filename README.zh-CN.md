@@ -2,13 +2,13 @@
 
 [English](README.md) | 简体中文
 
-在已有的 Windows 沙箱中运行 MSYS2、Git for Windows 和 Cygwin 工具。这个 x64 shim 帮助未修改的 Bash、Perl 和 GNU 工具运行依赖 `fork`、管道、信号和交互终端的工作负载。
+在已有的 Windows 沙箱中运行 MSYS2、Git for Windows 和 Cygwin 工具。shim 帮助未修改的 Bash、Perl 和 GNU 工具运行依赖 `fork`、管道、信号和交互终端的工作负载。
 
 ## 使用
 
-Windows x64 发布包包含单文件 shim 和独立的 `psec-run.exe`。后者用于创建原生 PSEC 环境。 [下载](https://github.com/hzqmwne/msys-sandbox-compat/releases)
+x64 和 ARM64 发布包均包含单文件 shim 和独立的 `psec-run.exe`，后者用于创建原生 PSEC 环境。 [下载](https://github.com/hzqmwne/msys-sandbox-compat/releases)
 
-也可在本地构建这两个程序。构建需要 Visual Studio C++ x64 工具和 Windows SDK，可用 Windows PowerShell 5.1 或 PowerShell 7 执行。
+也可在本地构建 x64 版程序。构建需要 Visual Studio C++ x64 工具和 Windows SDK，可用 Windows PowerShell 5.1 或 PowerShell 7 执行。
 
 ```powershell
 .\build.ps1 -Configuration Release -Tools -Install

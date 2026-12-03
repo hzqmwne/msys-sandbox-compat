@@ -112,7 +112,11 @@ if ($Psec) {
 if ($CompareRaw) {
     $info = if ($Psec) { New-TestProcessInfo $launcher ($policyArgs + $target) $state }
             else { New-TestProcessInfo $target[0] ($target | Select-Object -Skip 1) $state }
-    $raw = Invoke-TestProcess $info 30000
+    try { $raw = Invoke-TestProcess $info 30000 }
+    catch {
+        if (!$Psec) { throw }
+        $raw = [pscustomobject]@{ExitCode=$null; Output=''; Error=($_ | Out-String)}
+    }
     Save-TestOutput $raw $EvidenceDirectory 'raw'
     Write-TestJson (Join-Path $EvidenceDirectory 'raw.json') @{ExitCode=$raw.ExitCode}
     if (!$Psec -and ($raw.ExitCode -ne 37 -or $raw.Output.Trim() -cne 'RELEASE-SMOKE-PASS')) {

@@ -121,13 +121,13 @@ jobs:
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         id: msys2
         env:
-          __SETUP_MSYS2_USE_STAGING: ${{ needs.upstream-config.result == 'success' && 'true' || 'false' }}
+          __SETUP_MSYS2_USE_STAGING: ${{ needs.upstream-config.result == 'success' && 'true' || '' }}
         with:
           msystem: MSYS
           location: ${{ steps.workspace.outputs.root }}/msys
           platform-check-severity: warn
           update: true
-          install: ${{ fromJSON(needs.upstream-config.outputs.entry || '{"packages":"perl gcc binutils gnupg"}').packages }}
+          install: ${{ fromJSON(needs.upstream-config.outputs.entry || '{"packages":"perl gcc binutils gnupg rebase"}').packages }}
       - name: Run the official MSYS-gcc suite through the shim
         if: needs.upstream-config.result == 'success'
         shell: pwsh
@@ -167,8 +167,30 @@ jobs:
         run: |
           $testArgs = @{PackageDirectory="$env:CI_ROOT/packages/$env:HOST_ABI";
             BinaryDirectory="$env:CI_ROOT/fixtures/$env:HOST_ABI/bin"; RuntimeRoot=$env:MSYS2_ROOT;
-            WorkDirectory="$env:CI_ROOT/work"; EvidenceDirectory='build/upstream-evidence/versions'}
+            WorkDirectory="$env:CI_ROOT/work"; EvidenceDirectory='build/upstream-evidence/versions'; Psec=($env:HOST_ABI -eq 'arm64')}
           ./tests/ci/run-msys2-versions.ps1 @testArgs
+      - name: Compare Cygwin point releases
+        if: "!cancelled() && steps.msys2.outcome == 'success' && (inputs.suite == 'versions' || inputs.suite == 'all')"
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          HOST_ABI: ${{ matrix.abi }}
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $failed = [Collections.Generic.List[string]]::new()
+          foreach ($version in '3.6.10-1','3.6.12-1') {
+            $root = "$env:CI_ROOT/cygwin-$version"
+            try {
+              ./tests/ci/install-runtimes.ps1 -Root $root -Runtimes Cygwin -CygwinVersion $version
+              $testArgs = @{Root=$env:CI_ROOT; HostArchitecture=$env:HOST_ABI; Msys2Root=$env:MSYS2_ROOT; Runtime='Cygwin';
+                CygwinRoot="$root/cygwin"; EvidenceDirectory="build/upstream-evidence/cygwin-$version"; Expanded=$true}
+              ./tests/ci/test-matrix.ps1 @testArgs
+            } catch {
+              Write-Output ($_ | Out-String)
+              $failed.Add($version)
+            }
+          }
+          if ($failed.Count) { throw "Cygwin version checks failed: $($failed -join ', ')" }
       - name: Compare Git for Windows before and after the upstream AppContainer changes
         if: "!cancelled() && steps.msys2.outcome == 'success' && contains(fromJSON('[\"versions\",\"upstream-regressions\",\"all\"]'), inputs.suite)"
         shell: pwsh

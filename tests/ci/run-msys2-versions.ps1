@@ -3,7 +3,8 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$BinaryDirectory,
       [Parameter(Mandatory)][string]$RuntimeRoot,
       [Parameter(Mandatory)][string]$WorkDirectory,
-      [Parameter(Mandatory)][string]$EvidenceDirectory)
+      [Parameter(Mandatory)][string]$EvidenceDirectory,
+      [switch]$Psec)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
 $tests = Join-Path $PSScriptRoot '..'
@@ -50,10 +51,16 @@ foreach ($entry in @(@{Version='3.6.10-7'; DynamicBase=$false},@{Version='3.6.12
     }
     if ($dynamicBase -ne $entry.DynamicBase) { throw "Unexpected DYNAMIC_BASE on MSYS2 runtime $name" }
     Write-Output "MSYS2 runtime $name DYNAMIC_BASE=$dynamicBase SHA256=$((Get-FileHash -LiteralPath $candidate.Dll).Hash)"
-    & (Join-Path $tests 'release.ps1') -PackageDirectory $package -Version $version -RuntimeOnly -Fork -Direct `
+    & (Join-Path $tests 'release.ps1') -PackageDirectory $package -Version $version -RuntimeOnly -Fork -Direct -CompareRaw `
         -RuntimeRoot $destination -WorkDirectory $WorkDirectory -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-ordinary")
     & (Join-Path $tests 'process-chain.ps1') -BinaryDirectory $binaries -RuntimeRoot $destination `
-        -Environment WriteRestricted -NativeRelay -WorkDirectory $WorkDirectory `
+        -Environment WriteRestricted -NativeRelay -CompareRaw -WorkDirectory $WorkDirectory `
         -PackagedShim (Join-Path $package 'bin/msys-sandbox-compat-shim.exe') `
         -EvidenceDirectory (Join-Path $EvidenceDirectory "$name-writerestricted")
+    if ($Psec) {
+        $arguments = @{PackageDirectory=$package; Version=$version; RuntimeRoot=$destination;
+            WorkDirectory=$WorkDirectory; EvidenceDirectory=(Join-Path $EvidenceDirectory "$name-psec");
+            RuntimeOnly=$true; Fork=$true; Direct=$true; CompareRaw=$true; Psec=$true}
+        & (Join-Path $tests 'release.ps1') @arguments
+    }
 }

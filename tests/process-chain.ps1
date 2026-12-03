@@ -4,6 +4,7 @@ param([Alias('RuntimeRoot')][string]$GitRoot='C:\Program Files\Git',[string]$Evi
       [string]$WorkDirectory,
       [string]$PackagedShim,
       [switch]$NativeRelay,
+      [switch]$CompareRaw,
       [ValidateRange(1,1000)][int]$ThreadRepetitions=1)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -59,12 +60,16 @@ $ordinary = $null
 try {
     if ($restricted) {
         # Record the same-token unmodified baseline; its failure is not an acceptance result.
-        $rawInfo = New-TestProcessInfo $launcher ($prefix + @($bash,'--noprofile','--norc','-c',
-            'set -euo pipefail; test "$(printf raw-fork | cat)" = raw-fork; echo RAW-WORKLOAD-PASS')) $state
-        $raw = Invoke-TestProcess $rawInfo 30000
+        $rawPayload = if ($CompareRaw) { $payload } else {
+            'set -euo pipefail; test "$(printf raw-fork | cat)" = raw-fork; echo RAW-WORKLOAD-PASS'
+        }
+        $rawInfo = New-TestProcessInfo $launcher ($prefix + @($bash,'--noprofile','--norc','-c',$rawPayload)) $state
+        try { $raw = Invoke-TestProcess $rawInfo 30000 }
+        catch { $raw = [pscustomobject]@{ExitCode=$null; Output=''; Error=($_ | Out-String)} }
         Save-TestOutput $raw $evidence 'raw-baseline'
+        $marker = if ($CompareRaw) { 'CHAIN-WORKLOAD-PASS' } else { 'RAW-WORKLOAD-PASS' }
         Write-TestJson (Join-Path $evidence 'raw-baseline.json') @{
-            ExitCode=$raw.ExitCode;WorkloadCompleted=$raw.Output.Contains('RAW-WORKLOAD-PASS')
+            ExitCode=$raw.ExitCode;WorkloadCompleted=$raw.Output.Contains($marker)
         }
         # An ordinary POSIX runtime session holds its global objects throughout both restricted chains.
         $ordinaryInfo = New-TestProcessInfo $bash @('--noprofile','--norc','-c',

@@ -7,6 +7,7 @@ param(
     [ValidateSet('All','Psec','AppContainer','RestrictedToken','Bare')][string]$Environment = 'All',
     [ValidateSet('All','GitBash','MSYS2','Cygwin')][string]$Runtime = 'All',
     [string]$GitRoot,
+    [string]$CygwinRoot,
     [switch]$Expanded
 )
 $ErrorActionPreference = 'Stop'
@@ -28,6 +29,7 @@ $shim = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
 $runtimes = [ordered]@{GitBash=(Join-Path $Root 'runtimes/git'); MSYS2=$Msys2Root;
     Cygwin=(Join-Path $Root 'runtimes/cygwin')}
 if ($GitRoot) { $runtimes.GitBash = $GitRoot }
+if ($CygwinRoot) { $runtimes.Cygwin = $CygwinRoot }
 $environments = @('Psec','AppContainer','RestrictedToken','Bare') | Where-Object { $Environment -in 'All',$_ }
 $failures = [Collections.Generic.List[string]]::new()
 $results = [Collections.Generic.List[object]]::new()
@@ -129,7 +131,7 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ }) {
                 }
                 'RestrictedToken' {
                     $chainArgs = @{RuntimeRoot=$runtimeRoot; BinaryDirectory=$binaries; WorkDirectory=$work;
-                        NativeRelay=$true; PackagedShim=$shim}
+                        NativeRelay=$true; PackagedShim=$shim; CompareRaw=[bool]$Expanded}
                     & (Join-Path $tests 'process-chain.ps1') @chainArgs -Environment WriteRestricted -EvidenceDirectory $caseEvidence
                     if ($Expanded) {
                         & (Join-Path $tests 'process-chain.ps1') @chainArgs -Environment FullRestricted `

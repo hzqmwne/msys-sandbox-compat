@@ -2,7 +2,8 @@
 param([Parameter(Mandatory)][string]$Root,
       [ValidateSet('GitBash','Cygwin')][string[]]$Runtimes = @('GitBash','Cygwin'),
       [string]$GitReleaseTag = 'v2.56.0.windows.4',
-      [string]$GitReleaseSha256 = 'b1f3e52216e2ed6882d1bebfd4d3fdf319bec40d2edbbf9fd26ec4fd3fce7ed1')
+      [string]$GitReleaseSha256 = 'b1f3e52216e2ed6882d1bebfd4d3fdf319bec40d2edbbf9fd26ec4fd3fce7ed1',
+      [ValidateSet('3.6.10-1','3.6.12-1')][string]$CygwinVersion = '3.6.12-1')
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
 
@@ -41,7 +42,7 @@ if ($Runtimes -contains 'Cygwin') {
     $destination = Join-Path $Root 'cygwin'
     $options = @('--quiet-mode','hidden','--no-admin','--no-shortcuts','--no-replaceonreboot',
         '--only-site','--site','https://cygwin.mirror.constant.com/','--root',$destination,
-        '--local-package-dir',$state,'--packages','perl')
+        '--local-package-dir',$state,'--packages',"cygwin=$CygwinVersion,perl")
     $process = Start-Process -FilePath $setup -ArgumentList (ConvertTo-WindowsCommandLine $options) `
         -WindowStyle Hidden -PassThru
     try {
@@ -57,8 +58,9 @@ if ($Runtimes -contains 'Cygwin') {
     }
     $runtime = Get-TestRuntime $destination
     $version = Invoke-TestProcess (New-TestProcessInfo (Join-Path $runtime.Bin 'cygcheck.exe') @('-c','cygwin') $state)
-    if ($version.ExitCode -or $version.Output -notmatch '(?m)^cygwin\s+3\.6\.12-1\s+OK\s*$') {
-        throw "Expected Cygwin 3.6.12-1: $($version.Output) $($version.Error)"
+    $expected = '(?m)^cygwin\s+' + [regex]::Escape($CygwinVersion) + '\s+OK\s*$'
+    if ($version.ExitCode -or $version.Output -notmatch $expected) {
+        throw "Expected Cygwin $($CygwinVersion): $($version.Output) $($version.Error)"
     }
     if (!(Test-Path -LiteralPath (Join-Path $runtime.Bin 'perl.exe') -PathType Leaf)) {
         throw 'Cygwin setup did not install Perl'

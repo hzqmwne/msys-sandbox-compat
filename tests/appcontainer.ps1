@@ -80,7 +80,12 @@ try {
     Set-FixtureAcl $denied @('/inheritance:r')
 
     $bash = @((Join-Path $usrBin 'bash.exe'),'--noprofile','--norc','./smoke.sh')
-    $raw = Invoke-AppContainerCase 'raw' $bash
+    try { $raw = Invoke-AppContainerCase 'raw' $bash }
+    catch {
+        $raw = [pscustomobject]@{ExitCode=$null; Output=''; Error=($_ | Out-String)}
+        Save-TestOutput $raw $EvidenceDirectory 'raw'
+        Write-TestJson (Join-Path $EvidenceDirectory 'raw.json') @{ExitCode=$null}
+    }
     $directPassed = $raw.ExitCode -eq 37 -and $raw.Output -match '(?m)^APPCONTAINER-SMOKE-PASS\r?$' -and
         $raw.Output -match '(?m)^appcontainer=1\r?$' -and
         $raw.Output -match 'allowed-read-error=0 denied-read-error=5'
