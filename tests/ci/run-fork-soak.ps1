@@ -25,12 +25,17 @@ $common = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../common.ps1')).
 $fixture = Join-Path $PSScriptRoot '../fixtures/fork.pl'
 $files = @($launcher,$shim,$runtime.Dll,$perl,$fixture)
 $images = @($runtime.Dll,$runtime.Bash,$perl)
-$images += @(Get-ChildItem -LiteralPath $runtime.Bin -File | Where-Object Name -Match '^(msys|cyg)perl.*\.dll$' |
+$images += @(Get-ChildItem -LiteralPath $runtime.Bin -File | Where-Object Name -Match '^(msys-|cyg)perl.*\.dll$' |
     Select-Object -ExpandProperty FullName)
 $pe = foreach ($path in $images) {
     $data = [IO.File]::ReadAllBytes($path)
-    $characteristics = [BitConverter]::ToUInt16($data, [BitConverter]::ToInt32($data, 0x3c) + 94)
-    @{Path=$path; DynamicBase=[bool]($characteristics -band 0x40); Version=(Get-Item -LiteralPath $path).VersionInfo.FileVersion}
+    $header = [BitConverter]::ToInt32($data, 0x3c)
+    $characteristics = [BitConverter]::ToUInt16($data, $header + 94)
+    @{
+        Path=$path; DynamicBase=[bool]($characteristics -band 0x40)
+        ImageBase=('0x{0:x}' -f [BitConverter]::ToUInt64($data, $header + 48))
+        Version=(Get-Item -LiteralPath $path).VersionInfo.FileVersion
+    }
 }
 Write-TestJson (Join-Path $evidence 'runtime.json') @{
     Files=@(Get-FileHash -LiteralPath $files | Select-Object Path,Hash); Images=@($pe); Variants=$Variants
