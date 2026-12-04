@@ -7,7 +7,7 @@ param(
     [switch]$Trace,
     [switch]$NativeRelay,
     [switch]$NoNativeRelay,
-    [string[]]$DisableModule = @(),
+    [string[]]$Modules = @(),
     [switch]$ConPty,
     [string]$ConPtyScript = '',
     [string]$TerminalSize,
@@ -17,7 +17,7 @@ $ErrorActionPreference = 'Stop'
 $BinaryDirectory = [IO.Path]::GetFullPath($BinaryDirectory)
 if ($NativeRelay -and $NoNativeRelay) { throw '-NoNativeRelay conflicts with -NativeRelay' }
 if ($Raw -and ($NativeRelay -or $NoNativeRelay)) { throw 'Relay options require the compatibility launcher' }
-if ($Raw -and $DisableModule) { throw '-DisableModule requires the compatibility launcher' }
+if ($Raw -and $Modules) { throw '-Modules requires the compatibility launcher' }
 if ($NoConPty -and ($ConPty -or $ConPtyScript)) { throw '-NoConPty conflicts with -ConPty or -ConPtyScript' }
 $defaultProgram = !$Program
 if ($defaultProgram) { $Program = Join-Path $GitRoot 'usr\bin\bash.exe' }
@@ -57,17 +57,17 @@ try {
             $launchArgs += $developmentExe
             if ($NativeRelay) { $launchArgs += '--native-relay' }
             if ($NoNativeRelay) { $launchArgs += '--no-native-relay' }
-            foreach ($module in $DisableModule) { $launchArgs += @('--disable-module',$module) }
             if ($Trace) { $launchArgs += '--trace' }
             $launchArgs += @('--conpty-script',[IO.Path]::GetFullPath($ConPtyScript))
             if ($TerminalSize) { $launchArgs += @('--conpty-size',$TerminalSize) }
+            if ($Modules) { $launchArgs += '--modules=' + ($Modules -join ','); $launchArgs += '--' }
         } else {
             $shim = Join-Path $BinaryDirectory 'msys-sandbox-compat-shim.exe'
             if (!(Test-Path -LiteralPath $shim)) { $shim = $developmentExe }
             $launchArgs += $shim
             if ($NativeRelay) { $launchArgs += '--native-relay=on' }
             if ($NoNativeRelay) { $launchArgs += '--native-relay=off' }
-            if ($DisableModule) { $launchArgs += '--disable-modules=' + ($DisableModule -join ',') }
+            if ($Modules) { $launchArgs += '--modules=' + ($Modules -join ',') }
             if ($Trace) { $launchArgs += '--log-level=trace' }
             if ($ConPty) { $launchArgs += '--terminal=conpty' }
             if ($NoConPty) { $launchArgs += '--terminal=inherit' }

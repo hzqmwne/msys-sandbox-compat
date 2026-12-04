@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 13;
+constexpr uint32_t agent_abi = 14;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -27,6 +27,13 @@ constexpr uint32_t runtime_modules = bit(Module::propagation) | bit(Module::heap
                                      bit(Module::ipc) | bit(Module::process_dacl) |
                                      bit(Module::token_dacl);
 constexpr uint32_t acl_modules = bit(Module::ipc) | bit(Module::process_dacl) | bit(Module::token_dacl);
+
+struct ModulePolicy {
+    uint32_t on{};
+    uint32_t off{};
+
+    uint32_t enabled() const { return (runtime_modules | on) & ~off; }
+};
 
 // Both AMD64 runtimes place stacks, cygheap and userheap below mmap.
 // Keep that address window clear only through kernel process creation.
@@ -133,10 +140,10 @@ struct AgentState {
     // Process-local fields are reset when cloning into a new suspended child.
     ProcessState local;
     ParentStartData parent;
-    uint32_t disabled_modules;
+    ModulePolicy module_policy;
     HANDLE trace_file;
 
-    uint32_t modules() const { return runtime_modules & ~disabled_modules; }
+    uint32_t modules() const { return module_policy.enabled(); }
     bool enabled(Module module) const { return (modules() & bit(module)) != 0; }
     uint32_t modules_for_image(RuntimeKind runtime) const {
         return runtime != RuntimeKind::native ? modules()

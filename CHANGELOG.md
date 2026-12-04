@@ -27,7 +27,7 @@ The [compatibility matrix](docs/compatibility.md) records where the changes have
 ### Compatibility modules
 
 - Native relay is on by default and supports native WoW64 roots and mixed AMD64/WoW64 chains. Use `--native-relay=off` to disable it.
-- Separate process propagation, heap-window reservation, EXE and DLL placement, MSYS IPC, and the two DACL adaptations. `--disable-modules=NAME[,NAME...]` also skips the selected modules' preflight, metadata reads, and hook installation. `--log-level=trace` reports enabled modules. [Module reference](docs/getting-started.md#compatibility-modules)
+- Separate process propagation, heap-window reservation, EXE and DLL placement, MSYS IPC, and the two DACL adaptations. `--modules=NAME:MODE[,NAME:MODE...]` selects `auto`, `on`, or `off` for each module. `off` skips the corresponding preflight, metadata reads, and hook installation. `--log-level=trace` reports enabled modules. [Module reference](docs/getting-started.md#compatibility-modules)
 
 ### Build and command line
 

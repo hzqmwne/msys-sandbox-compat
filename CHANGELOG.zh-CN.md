@@ -27,7 +27,7 @@
 ### 兼容模块
 
 - 默认启用 native relay，支持 WoW64 原生首进程和 AMD64/WoW64 混合启动链。用 `--native-relay=off` 关闭。
-- 分离进程传播、堆窗口、EXE 和 DLL 定址、MSYS IPC 及两类 DACL 适配。`--disable-modules=NAME[,NAME...]` 同时跳过对应的预检、元数据读取和 hook 安装。`--log-level=trace` 报告启用的模块。 [模块参考](docs/zh-CN/getting-started.md#兼容模块对照)
+- 分离进程传播、堆窗口、EXE 和 DLL 定址、MSYS IPC 及两类 DACL 适配。`--modules=NAME:MODE[,NAME:MODE...]` 可为各模块选择 `auto`、`on` 或 `off`。`off` 跳过对应的预检、元数据读取和 hook 安装。`--log-level=trace` 报告启用的模块。 [模块参考](docs/zh-CN/getting-started.md#兼容模块对照)
 
 ### 构建与命令行
 
