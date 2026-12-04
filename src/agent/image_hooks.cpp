@@ -8,6 +8,9 @@ using namespace msys_sandbox_compat;
 
 namespace {
 
+constexpr LONG cygheap_observed = 1;
+constexpr LONG userheap_conflict_observed = 2;
+
 struct SectionBasic {
     PVOID base;
     ULONG attributes;
@@ -84,7 +87,7 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
     constexpr uintptr_t end = 0xa00000000ULL;
     auto &observed = state.local.diagnostic_observed;
     if (!state.trace || state.local.runtime == RuntimeKind::native ||
-        _InterlockedCompareExchange(&observed, 0, 0))
+        (_InterlockedCompareExchange(&observed, 0, 0) & cygheap_observed))
         return false;
 
     const auto self = current_process();
@@ -107,7 +110,7 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
                                 ? state.local.diagnostic_windows[1].base : state.local.diagnostic_heap.base;
         const auto held = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
         if (info.State != MEM_FREE && (!held || info.AllocationBase != held)) {
-            if (_InterlockedExchange(&observed, 1))
+            if (_InterlockedOr(&observed, cygheap_observed) & cygheap_observed)
                 return false;
             agent_log(state, phase, pid());
             agent_log(state, "cygheap snapshot tid",
@@ -202,7 +205,7 @@ void report_dll_entry_handoff(AgentState &state) {
 bool trace_self(AgentState &state, HANDLE process) {
     report_dll_entry_handoff(state);
     return state.trace && state.local.runtime != RuntimeKind::native &&
-           !_InterlockedCompareExchange(&state.local.diagnostic_observed, 0, 0) &&
+           !(_InterlockedCompareExchange(&state.local.diagnostic_observed, 0, 0) & cygheap_observed) &&
            is_self_process(state.api, process);
 }
 
@@ -623,6 +626,10 @@ void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVO
         return;
     const bool trace_dll = handoff == DiagnosticHeapHandoff::fixed_alloc ||
                            handoff == DiagnosticHeapHandoff::dll_entry || diagnostic_split_windows(handoff);
+    auto &observed = state.local.diagnostic_observed;
+    if (!trace_dll && (_InterlockedCompareExchange(&observed, 0, 0) & userheap_conflict_observed))
+        return;
+
     const auto &api = state.api;
     const auto self = current_process();
     uintptr_t address = 0;
@@ -632,6 +639,11 @@ void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVO
         (address != userheap_start && !(trace_dll && address >= low && address < high)) ||
         api.read(self, size, &extent, sizeof(extent), nullptr) < 0 || !extent || extent > UINTPTR_MAX - address ||
         !is_self_process(api, process))
+        return;
+
+    if (address == userheap_start &&
+        (_InterlockedOr(&observed, userheap_conflict_observed) &
+         userheap_conflict_observed))
         return;
 
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
