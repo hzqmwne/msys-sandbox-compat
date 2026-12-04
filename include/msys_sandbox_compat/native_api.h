@@ -25,6 +25,10 @@ using AllocateMemoryEx = NTSTATUS(NTAPI *)(HANDLE, PVOID *, PSIZE_T, ULONG, ULON
                                            PMEM_EXTENDED_PARAMETER, ULONG);
 using CreateThreadEx = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, HANDLE,
                                           PVOID, PVOID, ULONG, ULONG_PTR, SIZE_T, SIZE_T, PVOID);
+using CreateWorkerFactory = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, HANDLE,
+                                                HANDLE, PVOID, PVOID, ULONG, SIZE_T, SIZE_T);
+using SetWorkerFactory = NTSTATUS(NTAPI *)(HANDLE, ULONG, const void *, ULONG);
+using QueryThread = NTSTATUS(NTAPI *)(HANDLE, ULONG, void *, ULONG, PULONG);
 using FreeMemory = NTSTATUS(NTAPI *)(HANDLE, PVOID *, PSIZE_T, ULONG);
 using ReadMemory = NTSTATUS(NTAPI *)(HANDLE, const void *, void *, SIZE_T, PSIZE_T);
 using WriteMemory = NTSTATUS(NTAPI *)(HANDLE, void *, const void *, SIZE_T, PSIZE_T);
@@ -106,6 +110,9 @@ struct NativeApi {
     };
     AllocateMemoryEx allocate_ex;
     CreateThreadEx create_thread_ex;
+    CreateWorkerFactory create_worker_factory;
+    SetWorkerFactory set_worker_factory;
+    QueryThread query_thread;
 };
 
 } // namespace msys_sandbox_compat

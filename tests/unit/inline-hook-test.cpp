@@ -460,7 +460,8 @@ void installer(bool relay) {
     VirtualProtect(pages, 4096, PAGE_EXECUTE_READ, &previous);
     auto status = install_hooks(api, current_process(), *state, installed);
     constexpr auto diagnostic_hooks = bit(HookId::allocate_memory) | bit(HookId::allocate_memory_ex) |
-                                      bit(HookId::create_thread_ex);
+                                      bit(HookId::create_thread_ex) | bit(HookId::create_worker_factory) |
+                                      bit(HookId::set_worker_factory);
     bool pass = status >= 0 &&
                 installed == (relay ? bit(HookId::create_process) : (0xfffu | diagnostic_hooks));
     VirtualProtect(pages + 4096, 4096, PAGE_EXECUTE_READ, &previous);

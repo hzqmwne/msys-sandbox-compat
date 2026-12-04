@@ -121,6 +121,17 @@ jobs:
           }
           $environment = @{core='All';all='All';psec='Psec';appcontainer='AppContainer';restrictedtoken='RestrictedToken';bare='Bare'}
           $runtime = @{all='All';'git-bash'='GitBash';msys2='MSYS2';cygwin='Cygwin'}
+          New-Item -ItemType Directory -Force 'build/evidence' | Out-Null
+          $ntdll = Join-Path $env:SystemRoot 'System32/ntdll.dll'
+          $debug = [System.Reflection.PortableExecutable.PEReader]::new([IO.File]::OpenRead($ntdll))
+          try {
+            $identity = foreach ($entry in $debug.ReadDebugDirectory() | Where-Object Type -eq 'CodeView') {
+              $record = $debug.ReadCodeViewDebugDirectoryData($entry)
+              [pscustomobject]@{ Guid=$record.Guid.ToString('N').ToUpperInvariant(); Age=$record.Age; Pdb=$record.Path }
+            }
+            @{ Version=(Get-Item $ntdll).VersionInfo.FileVersion; CodeView=@($identity) } |
+              ConvertTo-Json | Set-Content -LiteralPath 'build/evidence/ntdll-debug.json'
+          } finally { $debug.Dispose() }
           $argsForMatrix = @{Root=$env:CI_ROOT; HostArchitecture=$env:HOST_ABI; Msys2Root=$env:MSYS2_ROOT;
             Environment=$environment[$env:CI_SUITE]; Runtime=$runtime[$env:CI_RUNTIME]; EvidenceDirectory='build/evidence';
             Expanded=($env:CI_SUITE -eq 'all')}

@@ -67,7 +67,8 @@ uint32_t selected_hooks(uint32_t modules) {
                     bit(HookId::pipe_open) | bit(HookId::pipe_connect);
     if (modules & bit(Module::dll_placement))
         selected |= bit(HookId::map_view) | bit(HookId::allocate_memory) |
-                    bit(HookId::allocate_memory_ex) | bit(HookId::create_thread_ex);
+                    bit(HookId::allocate_memory_ex) | bit(HookId::create_thread_ex) |
+                    bit(HookId::create_worker_factory) | bit(HookId::set_worker_factory);
     if (modules & bit(Module::process_dacl))
         selected |= bit(HookId::set_security);
     if (modules & bit(Module::token_dacl))

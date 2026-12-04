@@ -186,19 +186,23 @@ bool trace_self(AgentState &state, HANDLE process) {
            target.UniqueProcessId == self.UniqueProcessId;
 }
 
-void trace_caller_image(AgentState &state, const void *caller) {
+void trace_address_image(AgentState &state, const char *label, const void *address) {
+    if (!address)
+        return;
     struct MappedName {
         UNICODE_STRING name;
         wchar_t storage[320];
     } mapped{};
-    const auto status = state.api.query_memory(current_process(), caller, 2, &mapped, sizeof(mapped), nullptr);
+    const auto status = state.api.query_memory(current_process(), address, 2, &mapped, sizeof(mapped), nullptr);
     const auto first = reinterpret_cast<uintptr_t>(mapped.name.Buffer);
     const auto buffer = reinterpret_cast<uintptr_t>(&mapped);
     if (status < 0 || first < buffer || first - buffer > sizeof(mapped) ||
         mapped.name.Length > sizeof(mapped) - (first - buffer))
         return;
-    char filename[96] = "cygheap snapshot next syscall image ";
-    constexpr size_t prefix = sizeof("cygheap snapshot next syscall image ") - 1;
+    char filename[96];
+    size_t prefix = 0;
+    while (*label && prefix < 64)
+        filename[prefix++] = *label++;
     auto used = prefix;
     for (unsigned i = 0; i < mapped.name.Length / sizeof(wchar_t); ++i) {
         const auto c = mapped.name.Buffer[i];
@@ -208,7 +212,44 @@ void trace_caller_image(AgentState &state, const void *caller) {
             filename[used++] = c >= 0x20 && c <= 0x7e ? static_cast<char>(c) : '?';
     }
     filename[used] = 0;
-    agent_log(state, filename, reinterpret_cast<ULONG_PTR>(caller));
+    agent_log(state, filename, reinterpret_cast<ULONG_PTR>(address));
+    MEMORY_BASIC_INFORMATION info{};
+    if (state.api.query_memory(current_process(), address, 0, &info, sizeof(info), nullptr) >= 0)
+        agent_log(state, "cygheap trace image base", reinterpret_cast<ULONG_PTR>(info.AllocationBase));
+}
+
+void trace_thread_start(AgentState &state) {
+    constexpr ULONG thread_query_win32_start_address = 9;
+    PVOID start = nullptr;
+    const auto self = reinterpret_cast<HANDLE>(-2);
+    const auto status = state.api.query_thread(self, thread_query_win32_start_address, &start,
+                                               sizeof(start), nullptr);
+    agent_log(state, "cygheap snapshot query thread start status", static_cast<ULONG>(status));
+    if (status >= 0) {
+        agent_log(state, "cygheap snapshot worker thread entry", reinterpret_cast<ULONG_PTR>(start));
+        trace_address_image(state, "cygheap snapshot worker entry image ", start);
+    }
+}
+
+void trace_thread_created(AgentState &state, PHANDLE thread) {
+    struct ThreadBasicInformation {
+        NTSTATUS exit_status;
+        PVOID teb;
+        HANDLE process;
+        HANDLE thread;
+        ULONG_PTR affinity_mask;
+        LONG priority;
+        LONG base_priority;
+    } brief{};
+    HANDLE handle = nullptr;
+    if (state.api.read(current_process(), thread, &handle, sizeof(handle), nullptr) < 0 || !handle)
+        return;
+    const auto status = state.api.query_thread(handle, 0, &brief, sizeof(brief), nullptr);
+    agent_log(state, "cygheap thread create query status", static_cast<ULONG>(status));
+    if (status >= 0) {
+        agent_log(state, "cygheap thread create target pid", reinterpret_cast<ULONG_PTR>(brief.process));
+        agent_log(state, "cygheap thread create target tid", reinterpret_cast<ULONG_PTR>(brief.thread));
+    }
 }
 
 void trace_call_result(AgentState &state, const void *caller, NTSTATUS status, const void *output) {
@@ -246,7 +287,8 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
         trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemoryEx pid");
     if (before) {
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
-        trace_caller_image(state, caller);
+        trace_address_image(state, "cygheap snapshot next syscall image ", caller);
+        trace_thread_start(state);
         agent_log(state, "cygheap snapshot next syscall allocation type", type);
     }
     const auto status = state.api.allocate_ex(process, base, size, type, protection, parameters, count);
@@ -266,14 +308,63 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
     const bool self = trace_self(state, process);
     if (self && trace_cygheap_window(state, "cygheap occupied before NtCreateThreadEx pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
+    if (self) {
+        agent_log(state, "cygheap thread create caller tid",
+                  reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x48)));
+        trace_address_image(state, "cygheap thread create caller image ", caller);
+        trace_address_image(state, "cygheap thread create entry image ", start);
+    }
     const auto status = state.api.create_thread_ex(thread, access, attributes, process, start,
                                                    argument, flags, zero, stack, max_stack, parameters);
+    if (self && status >= 0)
+        trace_thread_created(state, thread);
     if (self && trace_cygheap_window(state, "cygheap occupied after NtCreateThreadEx pid")) {
         trace_call_result(state, caller, status, thread);
         agent_log(state, "cygheap snapshot new thread entry", reinterpret_cast<ULONG_PTR>(start));
         agent_log(state, "cygheap snapshot new thread requested stack reserve", max_stack);
     }
     return status;
+}
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_worker_factory(
+    PHANDLE factory, ACCESS_MASK access, POBJECT_ATTRIBUTES attributes, HANDLE completion,
+    HANDLE process, PVOID start, PVOID parameter, ULONG max_threads, SIZE_T stack_reserve,
+    SIZE_T stack_commit) {
+    auto &state = g_agent_state;
+    const auto caller = _ReturnAddress();
+    const bool self = trace_self(state, process);
+    if (self) {
+        agent_log(state, "cygheap worker factory creator tid",
+                  reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x48)));
+        trace_address_image(state, "cygheap worker factory caller image ", caller);
+        trace_address_image(state, "cygheap worker factory entry image ", start);
+        agent_log(state, "cygheap worker factory requested stack reserve", stack_reserve);
+    }
+    const auto status = state.api.create_worker_factory(factory, access, attributes, completion,
+        process, start, parameter, max_threads, stack_reserve, stack_commit);
+    if (self && status >= 0) {
+        HANDLE handle = nullptr;
+        if (state.api.read(current_process(), factory, &handle, sizeof(handle), nullptr) >= 0)
+            _InterlockedExchangePointer(&state.local.diagnostic_factory, handle);
+    }
+    return status;
+}
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_set_worker_factory(
+    HANDLE factory, ULONG information, const void *data, ULONG length) {
+    auto &state = g_agent_state;
+    const auto caller = _ReturnAddress();
+    const auto own_factory = _InterlockedCompareExchangePointer(&state.local.diagnostic_factory, nullptr, nullptr);
+    const bool trace = factory && factory == own_factory && trace_self(state, current_process());
+    if (trace) {
+        agent_log(state, "cygheap worker factory set info class", information);
+        trace_address_image(state, "cygheap worker factory set caller image ", caller);
+        ULONG value = 0;
+        if (length == sizeof(value) &&
+            state.api.read(current_process(), data, &value, sizeof(value), nullptr) >= 0)
+            agent_log(state, "cygheap worker factory set info value", value);
+    }
+    return state.api.set_worker_factory(factory, information, data, length);
 }
 
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE process,

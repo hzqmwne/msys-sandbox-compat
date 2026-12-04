@@ -39,6 +39,9 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     if (modules & bit(Module::dll_placement)) {
         RESOLVE(allocate_ex, "NtAllocateVirtualMemoryEx");
         RESOLVE(create_thread_ex, "NtCreateThreadEx");
+        RESOLVE(create_worker_factory, "NtCreateWorkerFactory");
+        RESOLVE(set_worker_factory, "NtSetInformationWorkerFactory");
+        RESOLVE(query_thread, "NtQueryInformationThread");
     }
     if (modules & (bit(Module::dll_placement) | bit(Module::exe_placement))) {
         RESOLVE(query_section, "NtQuerySection");
