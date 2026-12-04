@@ -1,4 +1,5 @@
 #include "agent_runtime.h"
+#include "msys_sandbox_compat/pe_view.h"
 #include <intrin.h>
 
 using namespace msys_sandbox_compat;
