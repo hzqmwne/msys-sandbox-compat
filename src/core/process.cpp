@@ -263,6 +263,10 @@ NTSTATUS clone_agent(HANDLE process, AgentState &source) {
     return protect_agent(api, process, reinterpret_cast<void *>(source.self_base), source);
 }
 
+void agent_log(const AgentState &state, const char *event, ULONG_PTR number) {
+    agent_log(state, event, number, false);
+}
+
 void agent_log(const AgentState &state, const char *event, ULONG_PTR number, bool diagnostic) {
     if ((!state.trace && !diagnostic) || !state.api.write_file)
         return;

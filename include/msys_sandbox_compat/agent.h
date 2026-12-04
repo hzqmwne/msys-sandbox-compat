@@ -195,6 +195,7 @@ NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry
                             const ImageRecord &image);
 NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const AgentState &state);
 NTSTATUS clone_agent(HANDLE process, AgentState &source);
-void agent_log(const AgentState &state, const char *event, ULONG_PTR number = 0, bool diagnostic = false);
+void agent_log(const AgentState &state, const char *event, ULONG_PTR number = 0);
+void agent_log(const AgentState &state, const char *event, ULONG_PTR number, bool diagnostic);
 
 } // namespace msys_sandbox_compat
