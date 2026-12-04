@@ -14,6 +14,7 @@ param(
     [switch]$DiagnosticOpenFileHandoff,
     [switch]$DiagnosticMapViewHandoff,
     [switch]$DiagnosticDllEntryHandoff,
+    [switch]$DiagnosticFixedAllocHandoff,
     [switch]$RuntimeOnly,
     [switch]$PackageOnly
 )
@@ -90,6 +91,7 @@ $shimArgs = @('--terminal=inherit','--native-relay=on')
 if ($DiagnosticOpenFileHandoff) { $shimArgs += '--diagnostic-openfile-handoff' }
 if ($DiagnosticMapViewHandoff) { $shimArgs += '--diagnostic-mapview-handoff' }
 if ($DiagnosticDllEntryHandoff) { $shimArgs += '--diagnostic-dllentry-handoff' }
+if ($DiagnosticFixedAllocHandoff) { $shimArgs += '--diagnostic-fixed-alloc-handoff' }
 $target = $bashArgs
 if ($NativeBridge) {
     $NativeBridge = (Resolve-Path -LiteralPath $NativeBridge).Path

@@ -11,7 +11,9 @@ namespace msys_sandbox_compat {
 constexpr size_t object_root_chars = 512;
 constexpr uint32_t agent_abi = 20;
 
-enum class DiagnosticHeapHandoff : uint32_t { early, open_file, map_view, dll_entry };
+enum class DiagnosticHeapHandoff : uint32_t { early, open_file, map_view, dll_entry, fixed_alloc };
+constexpr uintptr_t diagnostic_heap_base = 0x800000000ULL;
+constexpr SIZE_T diagnostic_heap_extent = 0x800000000ULL;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,

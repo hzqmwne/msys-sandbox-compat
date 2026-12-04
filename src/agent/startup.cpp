@@ -64,25 +64,24 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
     }
     return install_runtime_hooks(state, installed);
 }
-void reserve_until_runtime_load(AgentState &state) {
+void reserve_diagnostic_heap(AgentState &state) {
     const auto handoff = state.diagnostic_heap_handoff;
     if (handoff == DiagnosticHeapHandoff::early || state.local.runtime == RuntimeKind::native ||
-        (handoff == DiagnosticHeapHandoff::open_file && !state.enabled(Module::ipc)))
+        (handoff == DiagnosticHeapHandoff::open_file && !state.enabled(Module::ipc)) ||
+        (handoff == DiagnosticHeapHandoff::fixed_alloc && !state.enabled(Module::dll_placement)))
         return;
 
-    constexpr uintptr_t low = 0x800000000ULL;
-    constexpr SIZE_T extent = 0x800000000ULL;
     const auto self = current_process();
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
-    auto *base = reinterpret_cast<void *>(low);
-    auto size = extent;
+    auto *base = reinterpret_cast<void *>(diagnostic_heap_base);
+    auto size = diagnostic_heap_extent;
     const auto status = state.api.allocate(self, &base, 0, &size, MEM_RESERVE, PAGE_NOACCESS);
     if (status < 0) {
         agent_log(state, "heap-handoff reservation skipped pid", pid);
         agent_log(state, "heap-handoff reservation skip status", static_cast<ULONG>(status));
         return;
     }
-    if (reinterpret_cast<uintptr_t>(base) != low || size != extent) {
+    if (reinterpret_cast<uintptr_t>(base) != diagnostic_heap_base || size != diagnostic_heap_extent) {
         size = 0;
         state.api.free(self, &base, &size, MEM_RELEASE);
         agent_log(state, "heap-handoff reservation unexpected range pid", pid);
@@ -93,14 +92,15 @@ void reserve_until_runtime_load(AgentState &state) {
 }
 } // namespace
 
-void release_diagnostic_heap(AgentState &state, const char *match_event) {
+bool release_diagnostic_heap(AgentState &state, const char *match_event) {
     auto &reservation = state.local.diagnostic_heap.base;
     const auto owned = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
     if (!owned || _InterlockedCompareExchange(&state.local.diagnostic_heap.releasing, 1, 0))
-        return;
+        return false;
 
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
-    agent_log(state, match_event, pid);
+    if (match_event)
+        agent_log(state, match_event, pid);
     auto *base = owned;
     SIZE_T size = 0;
     const auto status = state.api.free(current_process(), &base, &size, MEM_RELEASE);
@@ -108,10 +108,12 @@ void release_diagnostic_heap(AgentState &state, const char *match_event) {
         agent_log(state, "heap-handoff reservation release failed pid", pid);
         agent_log(state, "heap-handoff reservation release status", static_cast<ULONG>(status));
         _InterlockedExchange(&state.local.diagnostic_heap.releasing, 0);
-        return;
+        return false;
     }
     _InterlockedCompareExchangePointer(&reservation, nullptr, owned);
-    agent_log(state, "heap-handoff reservation released pid", pid);
+    if (match_event)
+        agent_log(state, "heap-handoff reservation released pid", pid);
+    return true;
 }
 
 extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, void *arg2, void *arg3,
@@ -136,6 +138,6 @@ extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, vo
         __fastfail(FAST_FAIL_FATAL_APP_EXIT);
     }
     trace_cygheap_window(state, "cygheap occupied before original loader pid", true);
-    reserve_until_runtime_load(state);
+    reserve_diagnostic_heap(state);
     reinterpret_cast<decltype(&start_agent)>(entry)(saved, arg2, arg3, arg4);
 }

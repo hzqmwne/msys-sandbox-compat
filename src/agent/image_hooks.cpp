@@ -427,6 +427,57 @@ void handle_runtime_map(AgentState &state, HANDLE process, const PVOID *base) {
                                               : "mapview matched msys-2.0.dll pid");
 }
 
+struct FixedAllocation {
+    uintptr_t base;
+    SIZE_T size;
+};
+
+FixedAllocation handoff_for_fixed_allocation(AgentState &state, HANDLE process, const PVOID *base,
+                                             const SIZE_T *size, ULONG type) {
+    auto &heap = state.local.diagnostic_heap;
+    if (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::fixed_alloc ||
+        !(type & (MEM_RESERVE | MEM_COMMIT)) || (type & (MEM_RESET | MEM_RESET_UNDO)) ||
+        !base || !size || base == reinterpret_cast<const PVOID *>(size) ||
+        !_InterlockedCompareExchangePointer(&heap.base, nullptr, nullptr))
+        return {};
+
+    constexpr auto high = diagnostic_heap_base + diagnostic_heap_extent;
+    const auto self = current_process();
+    const auto &api = state.api;
+    uintptr_t address = 0;
+    SIZE_T extent = 0, received = 0;
+    if (api.read(self, base, &address, sizeof(address), &received) < 0 || received != sizeof(address) ||
+        !address || address >= high ||
+        api.read(self, size, &extent, sizeof(extent), &received) < 0 || received != sizeof(extent) ||
+        !extent || extent > UINTPTR_MAX - address || address + extent <= diagnostic_heap_base ||
+        !is_self_process(api, process))
+        return {};
+
+    // Keep tracing out of the interval between the release and the native allocation.
+    if (release_diagnostic_heap(state, nullptr))
+        return {address, extent};
+
+    // If another actor took ownership, let it finish the current release.
+    while (_InterlockedCompareExchangePointer(&heap.base, nullptr, nullptr) &&
+           _InterlockedCompareExchange(&heap.releasing, 0, 0))
+        YieldProcessor();
+    return {};
+}
+
+void report_fixed_allocation(AgentState &state, const FixedAllocation &request,
+                             NTSTATUS status, const char *event) {
+    if (!request.base)
+        return;
+    const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
+    agent_log(state, event, pid);
+    agent_log(state, "heap-handoff reservation released pid", pid);
+    agent_log(state, "alloc handoff requested base", request.base);
+    agent_log(state, "alloc handoff requested bytes", request.size);
+    agent_log(state, status < 0 ? "alloc requested after release failed pid"
+                                : "alloc requested after release succeeded pid", pid);
+    agent_log(state, "alloc requested after release status", static_cast<ULONG>(status));
+}
+
 void trace_call_result(AgentState &state, const void *caller, NTSTATUS status, const void *output) {
     agent_log(state, "cygheap snapshot syscall caller", reinterpret_cast<ULONG_PTR>(caller));
     agent_log(state, "cygheap snapshot syscall status", static_cast<ULONG>(status));
@@ -444,7 +495,9 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
     const bool self = trace_self(state, process);
     if (self && trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemory pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
+    const auto request = handoff_for_fixed_allocation(state, process, base, size, type);
     const auto status = state.api.allocate(process, base, zero, size, type, protection);
+    report_fixed_allocation(state, request, status, "alloc matched NtAllocateVirtualMemory pid");
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemory pid")) {
         trace_call_result(state, caller, status, base);
         agent_log(state, "cygheap snapshot allocation type", type);
@@ -460,7 +513,9 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
     const bool self = trace_self(state, process);
     if (self && trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemoryEx pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
+    const auto request = handoff_for_fixed_allocation(state, process, base, size, type);
     const auto status = state.api.allocate_ex(process, base, size, type, protection, parameters, count);
+    report_fixed_allocation(state, request, status, "alloc matched NtAllocateVirtualMemoryEx pid");
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemoryEx pid")) {
         trace_call_result(state, caller, status, base);
         agent_log(state, "cygheap snapshot allocation type", type);
