@@ -98,8 +98,8 @@ NTSTATUS ProcessNtdll::open(HANDLE process, uintptr_t hint) {
     return abi_ == ImageAbi::arm64 || abi_ == ImageAbi::arm64ec ? status_success : status_not_supported;
 }
 
-uintptr_t ProcessNtdll::entry(const char *name) const {
-    const auto rva = PeView(image_.as<BYTE>(), size_).entry_rva(name, base_, abi_);
+uintptr_t ProcessNtdll::entry(const char *name, ImageAbi instructions) const {
+    const auto rva = PeView(image_.as<BYTE>(), size_).entry_rva(name, base_, instructions);
     return rva ? base_ + rva : 0;
 }
 } // namespace msys_sandbox_compat

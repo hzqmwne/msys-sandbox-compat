@@ -211,6 +211,12 @@ void inject_root(HANDLE process, uint32_t installed, const AgentState &host_stat
     const NativeApi &originals = host_state.api;
     if (abi != ImageAbi::x64)
         state.api = resolve_target_api(state, target);
+    if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::dll_entry) {
+        if (abi == ImageAbi::x64)
+            state.diagnostic_x64_free = reinterpret_cast<uintptr_t>(state.api.free);
+        else if (abi == ImageAbi::arm64ec)
+            state.diagnostic_x64_free = target.x64_entry("NtFreeVirtualMemory");
+    }
     const auto startup = target.entry("LdrInitializeThunk");
     const auto stack_probe = abi == ImageAbi::arm64ec ? 0 : target.entry("__chkstk");
     check(startup != 0, "loader startup entry");

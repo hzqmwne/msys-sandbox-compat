@@ -137,6 +137,9 @@ NTSTATUS install_arm_descendant(HANDLE process, AgentState &source, USHORT machi
     if (bind_agent_api(staged, abi, staged.trace != 0,
                        [&](const char *name) { return target.entry(name); }, staged.api))
         return status_not_supported;
+    if (staged.diagnostic_heap_handoff == DiagnosticHeapHandoff::dll_entry)
+        staged.diagnostic_x64_free = abi == ImageAbi::arm64ec
+                                        ? target.entry("NtFreeVirtualMemory", ImageAbi::x64) : 0;
     staged.self_base = allocate_agent_near(api, process, abi, target.base(), size);
     if (!staged.self_base)
         return status_unsuccessful;

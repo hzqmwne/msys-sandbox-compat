@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 19;
+constexpr uint32_t agent_abi = 20;
 
 enum class DiagnosticHeapHandoff : uint32_t { early, open_file, map_view, dll_entry };
 
@@ -113,17 +113,25 @@ struct ParentStartData {
 };
 
 struct DiagnosticDllEntry {
-    PVOID volatile address;
-    ULONG original;
+    PVOID address;
+    BYTE patch[hook_patch_bytes];
 };
+
+struct DiagnosticHeapReservation {
+    PVOID volatile base;
+    volatile LONG releasing;
+    volatile LONG detour_status;
+    volatile LONG detour_completed;
+};
+static_assert(offsetof(DiagnosticHeapReservation, releasing) == 8);
+static_assert(offsetof(DiagnosticHeapReservation, detour_status) == 12);
+static_assert(offsetof(DiagnosticHeapReservation, detour_completed) == 16);
 
 struct ProcessState {
     volatile LONG unwind_state;
     volatile LONG diagnostic_observed;
-    volatile LONG diagnostic_releasing;
-    PVOID volatile diagnostic_heap_reservation;
+    DiagnosticHeapReservation diagnostic_heap;
     volatile LONG diagnostic_entry_installing;
-    PVOID diagnostic_entry_handler;
     DiagnosticDllEntry diagnostic_entries[8];
     RuntimeKind runtime;
     BYTE loader_entry[hook_patch_bytes];
@@ -142,6 +150,7 @@ struct AgentState {
     uint32_t trace;
     uint32_t native_relay;
     DiagnosticHeapHandoff diagnostic_heap_handoff;
+    uintptr_t diagnostic_x64_free;
     uintptr_t self_base;
     uint32_t self_size;
     uintptr_t ntdll_base;

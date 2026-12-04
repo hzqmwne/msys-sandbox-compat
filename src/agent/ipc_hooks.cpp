@@ -47,7 +47,7 @@ bool is_runtime_dll_open(AgentState &state, POBJECT_ATTRIBUTES attributes) {
 }
 
 void release_on_runtime_open(AgentState &state, POBJECT_ATTRIBUTES attributes) {
-    if (_InterlockedCompareExchangePointer(&state.local.diagnostic_heap_reservation, nullptr, nullptr) &&
+    if (_InterlockedCompareExchangePointer(&state.local.diagnostic_heap.base, nullptr, nullptr) &&
         is_runtime_dll_open(state, attributes))
         release_diagnostic_heap(state, state.local.runtime == RuntimeKind::cygwin
                                           ? "openfile matched cygwin1.dll pid"

@@ -11,6 +11,7 @@ class TargetNtdll {
     ImageAbi abi() const { return abi_; }
     uintptr_t base() const { return base_; }
     uintptr_t entry(const char *name) const;
+    uintptr_t x64_entry(const char *name) const { return mapped_.entry(name, ImageAbi::x64); }
 
   private:
     HMODULE local_;

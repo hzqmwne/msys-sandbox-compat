@@ -1,4 +1,6 @@
 #include "agent_runtime.h"
+#include "msys_sandbox_compat/agent_payload.h"
+#include <string.h>
 #include "msys_sandbox_compat/pe_view.h"
 #include <intrin.h>
 
@@ -100,7 +102,7 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
             return false;
         }
         const auto held = _InterlockedCompareExchangePointer(
-            &state.local.diagnostic_heap_reservation, nullptr, nullptr);
+            &state.local.diagnostic_heap.base, nullptr, nullptr);
         if (info.State != MEM_FREE && (!held || info.AllocationBase != held)) {
             if (_InterlockedExchange(&observed, 1))
                 return false;
@@ -178,106 +180,166 @@ bool is_self_process(const NativeApi &api, HANDLE process) {
            target.UniqueProcessId == self.UniqueProcessId;
 }
 
+void report_dll_entry_handoff(AgentState &state) {
+    auto &heap = state.local.diagnostic_heap;
+    if (!state.trace || state.diagnostic_heap_handoff != DiagnosticHeapHandoff::dll_entry ||
+        _InterlockedCompareExchange(&heap.detour_completed, 2, 1) != 1)
+        return;
+    const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
+    agent_log(state, state.local.runtime == RuntimeKind::cygwin
+                         ? "dllentry matched cygwin1.dll pid" : "dllentry matched msys-2.0.dll pid", pid);
+    if (heap.detour_status >= 0) {
+        agent_log(state, "heap-handoff reservation released pid", pid);
+    } else {
+        agent_log(state, "heap-handoff reservation release failed pid", pid);
+        agent_log(state, "heap-handoff reservation release status", static_cast<ULONG>(heap.detour_status));
+    }
+}
+
 bool trace_self(AgentState &state, HANDLE process) {
+    report_dll_entry_handoff(state);
     return state.trace && state.local.runtime != RuntimeKind::native &&
            !_InterlockedCompareExchange(&state.local.diagnostic_observed, 0, 0) &&
            is_self_process(state.api, process);
 }
 
-#if defined(_M_ARM64) && !defined(_M_ARM64EC)
-constexpr USHORT diagnostic_runtime_machine = IMAGE_FILE_MACHINE_ARM64;
-constexpr ULONG entry_breakpoint = 0xd43e0000; // brk #0xf000
-constexpr SIZE_T entry_patch_size = sizeof(ULONG);
-#else
-constexpr USHORT diagnostic_runtime_machine = IMAGE_FILE_MACHINE_AMD64;
-constexpr ULONG entry_breakpoint = 0xcc;
-constexpr SIZE_T entry_patch_size = sizeof(BYTE);
-#endif
+// The ARM64EC agent only installs this bridge. Its bytes execute in x64 memory
+// and use the x64 ntdll export and the existing x64 Detours trampoline.
+constexpr BYTE x64_dll_entry_bridge[] = {
+    0x83, 0xfa, 0x01,                                         // cmp edx, DLL_PROCESS_ATTACH
+    0x0f, 0x85, 0x91, 0x00, 0x00, 0x00,                       // jne resume
+    0x4c, 0x8b, 0x15, 0xd0, 0x00, 0x00, 0x00,                 // mov r10, [rip + state]
+    0x33, 0xc0,                                               // xor eax, eax
+    0x41, 0xbb, 0x01, 0x00, 0x00, 0x00,                       // mov r11d, 1
+    0xf0, 0x45, 0x0f, 0xb1, 0x5a, 0x08,                       // lock cmpxchg [r10+8], r11d
+    0x75, 0x7a,                                               // jne resume
+    0x49, 0x8b, 0x02,                                         // mov rax, [r10]
+    0x48, 0x85, 0xc0,                                         // test rax, rax
+    0x74, 0x72,                                               // jz resume
+    0x48, 0x83, 0xec, 0x58,                                   // sub rsp, 0x58
+    0x48, 0x89, 0x44, 0x24, 0x20,                             // mov [rsp+0x20], rax (base)
+    0x48, 0xc7, 0x44, 0x24, 0x28, 0x00, 0x00, 0x00, 0x00,     // mov qword ptr [rsp+0x28], 0 (size)
+    0x48, 0x89, 0x4c, 0x24, 0x30,                             // mov [rsp+0x30], rcx
+    0x48, 0x89, 0x54, 0x24, 0x38,                             // mov [rsp+0x38], rdx
+    0x4c, 0x89, 0x44, 0x24, 0x40,                             // mov [rsp+0x40], r8
+    0x4c, 0x89, 0x54, 0x24, 0x48,                             // mov [rsp+0x48], r10
+    0x48, 0xc7, 0xc1, 0xff, 0xff, 0xff, 0xff,                 // mov rcx, -1 (current process)
+    0x48, 0x8d, 0x54, 0x24, 0x20,                             // lea rdx, [rsp+0x20]
+    0x4c, 0x8d, 0x44, 0x24, 0x28,                             // lea r8, [rsp+0x28]
+    0x41, 0xb9, 0x00, 0x80, 0x00, 0x00,                       // mov r9d, MEM_RELEASE
+    0xff, 0x15, 0x7d, 0x00, 0x00, 0x00,                       // call [rip + free_memory]
+    0x4c, 0x8b, 0x54, 0x24, 0x48,                             // mov r10, [rsp+0x48]
+    0x85, 0xc0,                                               // test eax, eax
+    0x78, 0x07,                                               // js record_result
+    0x49, 0xc7, 0x02, 0x00, 0x00, 0x00, 0x00,                 // mov qword ptr [r10], 0
+    0x41, 0x89, 0x42, 0x0c,                                   // mov [r10+12], eax (record_result)
+    0x41, 0xc7, 0x42, 0x10, 0x01, 0x00, 0x00, 0x00,           // mov dword ptr [r10+16], 1
+    0x48, 0x8b, 0x4c, 0x24, 0x30,                             // mov rcx, [rsp+0x30]
+    0x48, 0x8b, 0x54, 0x24, 0x38,                             // mov rdx, [rsp+0x38]
+    0x4c, 0x8b, 0x44, 0x24, 0x40,                             // mov r8, [rsp+0x40]
+    0x48, 0x83, 0xc4, 0x58,                                   // add rsp, 0x58
+    0xeb, 0x04,                                               // jmp trampoline (resume)
+    0x0f, 0x1f, 0x40, 0x00,                                   // alignment
+};
 
-NTSTATUS write_dll_entry(AgentState &state, void *entry, const ULONG &instruction) {
+struct DllEntryDetour {
+    BYTE bridge[sizeof(x64_dll_entry_bridge)];
+    BYTE trampoline[hook_trampoline_bytes];
+    DiagnosticHeapReservation *state;
+    uintptr_t free_memory;
+};
+static_assert(offsetof(DllEntryDetour, trampoline) == 0xa0);
+static_assert(offsetof(DllEntryDetour, state) == 0xe0);
+static_assert(offsetof(DllEntryDetour, free_memory) == 0xe8);
+
+NTSTATUS write_entry_detour(AgentState &state, PVOID entry, const BYTE *source,
+                            DiagnosticDllEntry &slot) {
     const auto self = current_process();
-    const auto status = replace_entry(state.api, self, entry,
-                                      reinterpret_cast<const BYTE *>(&instruction), entry_patch_size);
-    return status < 0 ? status : state.api.flush_code(self, entry, entry_patch_size);
-}
+    const auto &api = state.api;
+    const auto target = reinterpret_cast<uintptr_t>(entry);
+    const auto stub = allocate_agent_near(api, self, ImageAbi::x64, target, sizeof(DllEntryDetour));
+    if (!stub)
+        return status_unsuccessful;
 
-LONG NTAPI diagnostic_dll_entry_handler(EXCEPTION_POINTERS *exception) {
-    const auto record = exception->ExceptionRecord;
-    if (record->ExceptionCode != EXCEPTION_BREAKPOINT)
-        return EXCEPTION_CONTINUE_SEARCH;
-    auto &state = g_agent_state;
-    const auto entry = record->ExceptionAddress;
-    for (auto &slot : state.local.diagnostic_entries) {
-        if (_InterlockedCompareExchangePointer(&slot.address, nullptr, nullptr) != entry)
-            continue;
-        const auto status = write_dll_entry(state, entry, slot.original);
-        if (status < 0) {
-            agent_log(state, "dllentry restore status", static_cast<ULONG>(status));
-            return EXCEPTION_CONTINUE_SEARCH;
+    DllEntryDetour detour{};
+    detour.state = &state.local.diagnostic_heap;
+    detour.free_memory = state.diagnostic_x64_free;
+    memcpy(detour.bridge, x64_dll_entry_bridge, sizeof(detour.bridge));
+    const HookRequest request{target, stub, stub + offsetof(DllEntryDetour, trampoline),
+                              source, hook_source_bytes};
+    HookPlan plan{};
+    const auto error = plan_inline_hook(request, plan);
+    auto status = status_not_supported;
+    if (error == HookPlanError::none) {
+        memcpy(detour.trampoline, plan.trampoline, sizeof(detour.trampoline));
+        auto *page = reinterpret_cast<void *>(stub);
+        SIZE_T size = sizeof(detour), written = 0;
+        ULONG previous = 0;
+        status = api.write(self, page, &detour, size, &written);
+        if (status >= 0 && written != size)
+            status = status_unsuccessful;
+        if (status >= 0)
+            status = api.protect(self, &page, &size, PAGE_EXECUTE_READ, &previous);
+        if (status >= 0)
+            status = api.flush_code(self, reinterpret_cast<void *>(stub), sizeof(detour));
+        if (status >= 0) {
+            status = replace_entry(api, self, entry, plan.patch, sizeof(plan.patch));
+            if (status >= 0)
+                status = api.flush_code(self, entry, sizeof(plan.patch));
+            if (status >= 0) {
+                slot.address = entry;
+                memcpy(slot.patch, plan.patch, sizeof(slot.patch));
+            } else if (replace_entry(api, self, entry, source, sizeof(plan.patch)) >= 0) {
+                api.flush_code(self, entry, sizeof(plan.patch));
+            }
+            // Keep the bridge valid even if the patch was written before a protection error.
+            return status;
         }
-        _InterlockedCompareExchangePointer(&slot.address, nullptr, entry);
-        auto &context = *exception->ContextRecord;
-#if defined(_M_ARM64) && !defined(_M_ARM64EC)
-        const auto reason = static_cast<DWORD>(context.X1);
-        context.Pc = reinterpret_cast<ULONG_PTR>(entry);
-#else
-        const auto reason = static_cast<DWORD>(context.Rdx);
-        context.Rip = reinterpret_cast<ULONG_PTR>(entry);
-#endif
-        if (reason == DLL_PROCESS_ATTACH)
-            release_diagnostic_heap(state, state.local.runtime == RuntimeKind::cygwin
-                                              ? "dllentry matched cygwin1.dll pid"
-                                              : "dllentry matched msys-2.0.dll pid");
-        else
-            agent_log(state, "dllentry unexpected reason", reason);
-        return EXCEPTION_CONTINUE_EXECUTION;
+    } else {
+        agent_log(state, "dllentry Detours plan rejected", static_cast<ULONG>(error));
     }
-    return EXCEPTION_CONTINUE_SEARCH;
+
+    auto *page = reinterpret_cast<void *>(stub);
+    SIZE_T size = 0;
+    api.free(self, &page, &size, MEM_RELEASE);
+    return status;
 }
 
-NTSTATUS install_dll_entry_breakpoint(AgentState &state, void *entry) {
+NTSTATUS install_dll_entry_detour(AgentState &state, void *entry) {
+    if (!state.diagnostic_x64_free)
+        return status_not_supported;
     auto &local = state.local;
-    // Parallel loader workers can map the same runtime before choosing a view.
-    // Each mapping must leave its entry armed before returning to the loader.
     while (_InterlockedCompareExchange(&local.diagnostic_entry_installing, 1, 0))
         YieldProcessor();
     const auto install = [&]() -> NTSTATUS {
         DiagnosticDllEntry *available = nullptr;
         for (auto &slot : local.diagnostic_entries) {
-            const auto address = _InterlockedCompareExchangePointer(&slot.address, nullptr, nullptr);
-            if (address == entry) {
-                available = &slot; // A new view can reuse an address from an unmapped candidate.
+            if (slot.address == entry) {
+                available = &slot;
                 break;
             }
-            if (!address && !available)
+            if (!slot.address && !available)
                 available = &slot;
         }
         if (!available)
             return status_buffer_too_small;
-        ULONG original = 0;
+        BYTE source[hook_source_bytes]{};
         SIZE_T received = 0;
-        const auto self = current_process();
-        const auto status = state.api.read(self, entry, &original, entry_patch_size, &received);
-        if (status < 0 || received != entry_patch_size)
+        const auto status = state.api.read(current_process(), entry, source, sizeof(source), &received);
+        if (status < 0 || received != sizeof(source))
             return status < 0 ? status : status_unsuccessful;
-        if (original == entry_breakpoint)
-            return available->address == entry ? status_success : status_not_supported;
-        if (!local.diagnostic_entry_handler) {
-            local.diagnostic_entry_handler = state.api.add_vectored_handler(1, diagnostic_dll_entry_handler);
-            if (!local.diagnostic_entry_handler)
-                return status_unsuccessful;
+        if (available->address == entry) {
+            size_t byte = 0;
+            while (byte < sizeof(available->patch) && available->patch[byte] == source[byte])
+                ++byte;
+            if (byte == sizeof(available->patch))
+                return status_success;
         }
-        available->original = original;
-        _InterlockedCompareExchangePointer(&available->address, entry, nullptr);
-        const auto patched = write_dll_entry(state, entry, entry_breakpoint);
-        if (patched < 0) {
-            if (write_dll_entry(state, entry, original) >= 0)
-                _InterlockedCompareExchangePointer(&available->address, nullptr, entry);
-            return patched;
-        }
-        agent_log(state, "dllentry hook armed pid",
-                  reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40)));
-        return status_success;
+        const auto patched = write_entry_detour(state, entry, source, *available);
+        if (patched >= 0)
+            agent_log(state, "dllentry hook armed pid",
+                      reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40)));
+        return patched;
     };
     const auto status = install();
     _InterlockedExchange(&local.diagnostic_entry_installing, 0);
@@ -295,7 +357,7 @@ void arm_runtime_entry(AgentState &state, void *mapped, SIZE_T header_region_siz
         dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
         static_cast<SIZE_T>(dos.e_lfanew) > header_region_size - sizeof(pe) ||
         api.read(self, image + dos.e_lfanew, &pe, sizeof(pe), nullptr) < 0 ||
-        pe.Signature != IMAGE_NT_SIGNATURE || pe.FileHeader.Machine != diagnostic_runtime_machine ||
+        pe.Signature != IMAGE_NT_SIGNATURE || pe.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64 ||
         !(pe.FileHeader.Characteristics & IMAGE_FILE_DLL) ||
         pe.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
         !pe.OptionalHeader.AddressOfEntryPoint ||
@@ -311,7 +373,7 @@ void arm_runtime_entry(AgentState &state, void *mapped, SIZE_T header_region_siz
     if (api.query_memory(self, entry, 0, &region, sizeof(region), nullptr) < 0 ||
         region.AllocationBase != mapped || !(region.Protect & executable))
         return; // A nonexecutable image view is only a loader probe.
-    const auto status = install_dll_entry_breakpoint(state, entry);
+    const auto status = install_dll_entry_detour(state, entry);
     if (status < 0) {
         agent_log(state, "dllentry hook install status", static_cast<ULONG>(status));
         release_diagnostic_heap(state, "dllentry fallback hook unavailable pid");
@@ -319,7 +381,7 @@ void arm_runtime_entry(AgentState &state, void *mapped, SIZE_T header_region_siz
 }
 
 void handle_runtime_map(AgentState &state, HANDLE process, const PVOID *base) {
-    if (!_InterlockedCompareExchangePointer(&state.local.diagnostic_heap_reservation, nullptr, nullptr) ||
+    if (!_InterlockedCompareExchangePointer(&state.local.diagnostic_heap.base, nullptr, nullptr) ||
         !base || !is_self_process(state.api, process))
         return;
 

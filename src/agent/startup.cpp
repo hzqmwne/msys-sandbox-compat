@@ -88,15 +88,15 @@ void reserve_until_runtime_load(AgentState &state) {
         agent_log(state, "heap-handoff reservation unexpected range pid", pid);
         return;
     }
-    _InterlockedCompareExchangePointer(&state.local.diagnostic_heap_reservation, base, nullptr);
+    _InterlockedCompareExchangePointer(&state.local.diagnostic_heap.base, base, nullptr);
     agent_log(state, "heap-handoff reservation owned pid", pid);
 }
 } // namespace
 
 void release_diagnostic_heap(AgentState &state, const char *match_event) {
-    auto &reservation = state.local.diagnostic_heap_reservation;
+    auto &reservation = state.local.diagnostic_heap.base;
     const auto owned = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
-    if (!owned || _InterlockedCompareExchange(&state.local.diagnostic_releasing, 1, 0))
+    if (!owned || _InterlockedCompareExchange(&state.local.diagnostic_heap.releasing, 1, 0))
         return;
 
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
@@ -107,7 +107,7 @@ void release_diagnostic_heap(AgentState &state, const char *match_event) {
     if (status < 0) {
         agent_log(state, "heap-handoff reservation release failed pid", pid);
         agent_log(state, "heap-handoff reservation release status", static_cast<ULONG>(status));
-        _InterlockedExchange(&state.local.diagnostic_releasing, 0);
+        _InterlockedExchange(&state.local.diagnostic_heap.releasing, 0);
         return;
     }
     _InterlockedCompareExchangePointer(&reservation, nullptr, owned);

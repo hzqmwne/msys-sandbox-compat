@@ -11,7 +11,8 @@ class ProcessNtdll {
     NTSTATUS open(HANDLE process, uintptr_t hint);
     ImageAbi abi() const { return abi_; }
     uintptr_t base() const { return base_; }
-    uintptr_t entry(const char *name) const;
+    uintptr_t entry(const char *name) const { return entry(name, abi_); }
+    uintptr_t entry(const char *name, ImageAbi instructions) const;
 
   private:
     const NativeApi &api_;
