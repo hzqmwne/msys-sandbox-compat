@@ -12,6 +12,7 @@ param(
     [switch]$Direct,
     [switch]$CompareRaw,
     [switch]$DiagnosticOpenFileHandoff,
+    [switch]$DiagnosticMapViewHandoff,
     [switch]$RuntimeOnly,
     [switch]$PackageOnly
 )
@@ -86,6 +87,7 @@ $mode = if ($Psec) { 'isolated' } else { 'ordinary' }
 $bashArgs = @($runtime.Bash,'--noprofile','--norc','./smoke.sh',$mode)
 $shimArgs = @('--terminal=inherit','--native-relay=on')
 if ($DiagnosticOpenFileHandoff) { $shimArgs += '--diagnostic-openfile-handoff' }
+if ($DiagnosticMapViewHandoff) { $shimArgs += '--diagnostic-mapview-handoff' }
 $target = $bashArgs
 if ($NativeBridge) {
     $NativeBridge = (Resolve-Path -LiteralPath $NativeBridge).Path

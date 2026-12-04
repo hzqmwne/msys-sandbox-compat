@@ -115,11 +115,12 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ -and $_ 
             WorkDirectory=$work; EvidenceDirectory=$caseEvidence; RuntimeOnly=$true; Fork=$true}
         if ($mode -eq 'Psec' -and $HostArchitecture -eq 'arm64' -and $name -in 'MSYS2','Cygwin') {
             foreach ($sample in 1..16) {
-                foreach ($variant in 'early','openfile') {
+                foreach ($variant in 'early','openfile','mapview') {
                     $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "$variant-$sample"
                     Invoke-MatrixCase "$name / $mode / $variant-$sample" {
                         & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge `
-                            -DiagnosticOpenFileHandoff:($variant -eq 'openfile')
+                            -DiagnosticOpenFileHandoff:($variant -eq 'openfile') `
+                            -DiagnosticMapViewHandoff:($variant -eq 'mapview')
                     }
                 }
             }
@@ -154,7 +155,7 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ -and $_ 
         }
     }
 }
-if ($HostArchitecture -eq 'arm64' -and $Runtime -in 'All','GitBash' -and
+if ($HostArchitecture -eq 'arm64' -and $Runtime -eq 'GitBash' -and (Test-Path -LiteralPath $runtimes.GitBash) -and
     ($psecAvailable -or $environments -contains 'Bare')) {
     Invoke-MatrixCase 'Git Bash / x64 shim / ARM64 relay' {
         $psec = if ($psecAvailable) { $launcher } else { '' }
@@ -162,7 +163,7 @@ if ($HostArchitecture -eq 'arm64' -and $Runtime -in 'All','GitBash' -and
             -WorkDirectory $work -EvidenceDirectory (Join-Path $evidence 'mixed-arm') -PsecLauncher $psec
     }
 }
-if ($psecAvailable -and $HostArchitecture -eq 'arm64' -and $Runtime -in 'All','GitBash') {
+if ($psecAvailable -and $HostArchitecture -eq 'arm64' -and $Runtime -eq 'GitBash') {
     Invoke-MatrixCase 'Git Bash rc0 / Psec / native bridge comparison' {
         $rcRoot = Join-Path $Root 'git-rc0'
         & (Join-Path $PSScriptRoot 'install-runtimes.ps1') -Root $rcRoot -Runtimes GitBash -GitReleaseTag 'v2.98.0-rc0.windows.1' `

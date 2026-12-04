@@ -99,7 +99,7 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
             return false;
         }
         const auto held = _InterlockedCompareExchangePointer(
-            &state.local.diagnostic_openfile_reservation, nullptr, nullptr);
+            &state.local.diagnostic_heap_reservation, nullptr, nullptr);
         if (info.State != MEM_FREE && (!held || info.AllocationBase != held)) {
             if (_InterlockedExchange(&observed, 1))
                 return false;
@@ -167,18 +167,59 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
 }
 
 namespace {
-bool trace_self(AgentState &state, HANDLE process) {
-    if (!state.trace || state.local.runtime == RuntimeKind::native ||
-        _InterlockedCompareExchange(&state.local.diagnostic_observed, 0, 0))
-        return false;
+bool is_self_process(const NativeApi &api, HANDLE process) {
     if (process == current_process())
         return true;
     PROCESS_BASIC_INFORMATION target{};
     PROCESS_BASIC_INFORMATION self{};
-    const auto &api = state.api;
     return api.query_process(process, ProcessBasicInformation, &target, sizeof(target), nullptr) >= 0 &&
            api.query_process(current_process(), ProcessBasicInformation, &self, sizeof(self), nullptr) >= 0 &&
            target.UniqueProcessId == self.UniqueProcessId;
+}
+
+bool trace_self(AgentState &state, HANDLE process) {
+    return state.trace && state.local.runtime != RuntimeKind::native &&
+           !_InterlockedCompareExchange(&state.local.diagnostic_observed, 0, 0) &&
+           is_self_process(state.api, process);
+}
+
+void release_on_runtime_map(AgentState &state, HANDLE process, const PVOID *base) {
+    if (!_InterlockedCompareExchangePointer(&state.local.diagnostic_heap_reservation, nullptr, nullptr) ||
+        !base || !is_self_process(state.api, process))
+        return;
+
+    const auto &api = state.api;
+    const auto self = current_process();
+    PVOID mapped = nullptr;
+    MEMORY_BASIC_INFORMATION region{};
+    if (api.read(self, base, &mapped, sizeof(mapped), nullptr) < 0 || !mapped ||
+        api.query_memory(self, mapped, 0, &region, sizeof(region), nullptr) < 0 ||
+        region.Type != MEM_IMAGE || region.AllocationBase != mapped)
+        return;
+
+    constexpr ULONG mapped_filename_information = 2;
+    struct MappedName {
+        UNICODE_STRING name;
+        wchar_t text[1024];
+    } path{};
+    if (api.query_memory(self, mapped, mapped_filename_information, &path, sizeof(path), nullptr) < 0)
+        return;
+
+    const auto start = reinterpret_cast<uintptr_t>(path.name.Buffer);
+    const auto first = reinterpret_cast<uintptr_t>(path.text);
+    if (start < first || start - first > sizeof(path.text) || start % alignof(wchar_t) ||
+        path.name.Length % sizeof(wchar_t) || path.name.Length > sizeof(path.text) - (start - first))
+        return;
+
+    const auto chars = path.name.Length / sizeof(wchar_t);
+    size_t last = chars;
+    while (last && path.name.Buffer[last - 1] != L'\\')
+        --last;
+    const bool cygwin = state.local.runtime == RuntimeKind::cygwin;
+    if (wide_equal(path.name.Buffer + last, chars - last,
+                   cygwin ? L"cygwin1.dll" : L"msys-2.0.dll", cygwin ? 11 : 12))
+        release_diagnostic_heap(state, cygwin ? "mapview matched cygwin1.dll pid"
+                                              : "mapview matched msys-2.0.dll pid");
 }
 
 void trace_call_result(AgentState &state, const void *caller, NTSTATUS status, const void *output) {
@@ -258,6 +299,8 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
                                             inherit, allocation, protection);
         if (self && trace_cygheap_window(state, "cygheap occupied after NtMapViewOfSection pid"))
             trace_call_result(state, caller, status, base);
+        if (status >= 0 && state.diagnostic_heap_handoff == DiagnosticHeapHandoff::map_view)
+            release_on_runtime_map(state, process, base);
         return status;
     };
     // Leave aliased in/out arguments to the original call.

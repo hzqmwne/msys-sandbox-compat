@@ -47,25 +47,11 @@ bool is_runtime_dll_open(AgentState &state, POBJECT_ATTRIBUTES attributes) {
 }
 
 void release_on_runtime_open(AgentState &state, POBJECT_ATTRIBUTES attributes) {
-    auto &reservation = state.local.diagnostic_openfile_reservation;
-    const auto owned = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
-    if (!owned || !is_runtime_dll_open(state, attributes) ||
-        _InterlockedCompareExchangePointer(&reservation, nullptr, owned) != owned)
-        return;
-
-    const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
-    agent_log(state, state.local.runtime == RuntimeKind::cygwin
-                       ? "openfile matched cygwin1.dll pid" : "openfile matched msys-2.0.dll pid", pid);
-    auto *base = owned;
-    SIZE_T size = 0;
-    const auto status = state.api.free(current_process(), &base, &size, MEM_RELEASE);
-    if (status < 0) {
-        _InterlockedCompareExchangePointer(&reservation, owned, nullptr);
-        agent_log(state, "openfile reservation release failed pid", pid);
-        agent_log(state, "openfile reservation release status", static_cast<ULONG>(status));
-    } else {
-        agent_log(state, "openfile reservation released pid", pid);
-    }
+    if (_InterlockedCompareExchangePointer(&state.local.diagnostic_heap_reservation, nullptr, nullptr) &&
+        is_runtime_dll_open(state, attributes))
+        release_diagnostic_heap(state, state.local.runtime == RuntimeKind::cygwin
+                                          ? "openfile matched cygwin1.dll pid"
+                                          : "openfile matched msys-2.0.dll pid");
 }
 
 constexpr wchar_t npfs_root[] = L"\\Device\\NamedPipe";
@@ -367,7 +353,7 @@ hook_open_pipe(PHANDLE handle, ACCESS_MASK access, POBJECT_ATTRIBUTES attributes
     LocalPipeName local(attributes);
     auto &state = g_agent_state;
     const auto status = state.api.open_file(handle, access, local.get(attributes), io, share, options);
-    if (state.diagnostic_openfile_handoff && status >= 0 && status != 0x103)
+    if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::open_file && status >= 0 && status != 0x103)
         release_on_runtime_open(state, attributes);
     return status;
 }

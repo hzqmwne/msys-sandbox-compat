@@ -8,5 +8,6 @@ extern "C" __declspec(dllexport) BYTE g_agent_thunks[msys_sandbox_compat::hook_c
 void register_unwind();
 NTSTATUS install_runtime_hooks(msys_sandbox_compat::AgentState &state, uint32_t installed);
 
-// Diagnostic worktree only. Observe the fixed heap window without changing it.
+// Diagnostic worktree only.
+void release_diagnostic_heap(msys_sandbox_compat::AgentState &state, const char *match_event);
 bool trace_cygheap_window(msys_sandbox_compat::AgentState &state, const char *phase, bool log_free = false);

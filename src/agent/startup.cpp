@@ -55,14 +55,18 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
             capture_parent_image(api, base, state.local.image);
     }
     auto installed = selected_hooks(modules);
-    if (state.diagnostic_openfile_handoff && image.runtime != RuntimeKind::native &&
-        state.enabled(Module::ipc))
-        installed |= bit(HookId::pipe_open);
+    if (image.runtime != RuntimeKind::native) {
+        if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::open_file && state.enabled(Module::ipc))
+            installed |= bit(HookId::pipe_open);
+        if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::map_view)
+            installed |= bit(HookId::map_view);
+    }
     return install_runtime_hooks(state, installed);
 }
-void reserve_until_runtime_open(AgentState &state) {
-    if (!state.diagnostic_openfile_handoff || state.local.runtime == RuntimeKind::native ||
-        !state.enabled(Module::ipc))
+void reserve_until_runtime_load(AgentState &state) {
+    const auto handoff = state.diagnostic_heap_handoff;
+    if (handoff == DiagnosticHeapHandoff::early || state.local.runtime == RuntimeKind::native ||
+        (handoff == DiagnosticHeapHandoff::open_file && !state.enabled(Module::ipc)))
         return;
 
     constexpr uintptr_t low = 0x800000000ULL;
@@ -73,20 +77,41 @@ void reserve_until_runtime_open(AgentState &state) {
     auto size = extent;
     const auto status = state.api.allocate(self, &base, 0, &size, MEM_RESERVE, PAGE_NOACCESS);
     if (status < 0) {
-        agent_log(state, "openfile reservation skipped pid", pid);
-        agent_log(state, "openfile reservation skip status", static_cast<ULONG>(status));
+        agent_log(state, "heap-handoff reservation skipped pid", pid);
+        agent_log(state, "heap-handoff reservation skip status", static_cast<ULONG>(status));
         return;
     }
     if (reinterpret_cast<uintptr_t>(base) != low || size != extent) {
         size = 0;
         state.api.free(self, &base, &size, MEM_RELEASE);
-        agent_log(state, "openfile reservation unexpected range pid", pid);
+        agent_log(state, "heap-handoff reservation unexpected range pid", pid);
         return;
     }
-    _InterlockedCompareExchangePointer(&state.local.diagnostic_openfile_reservation, base, nullptr);
-    agent_log(state, "openfile reservation owned pid", pid);
+    _InterlockedCompareExchangePointer(&state.local.diagnostic_heap_reservation, base, nullptr);
+    agent_log(state, "heap-handoff reservation owned pid", pid);
 }
 } // namespace
+
+void release_diagnostic_heap(AgentState &state, const char *match_event) {
+    auto &reservation = state.local.diagnostic_heap_reservation;
+    const auto owned = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
+    if (!owned || _InterlockedCompareExchange(&state.local.diagnostic_releasing, 1, 0))
+        return;
+
+    const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
+    agent_log(state, match_event, pid);
+    auto *base = owned;
+    SIZE_T size = 0;
+    const auto status = state.api.free(current_process(), &base, &size, MEM_RELEASE);
+    if (status < 0) {
+        agent_log(state, "heap-handoff reservation release failed pid", pid);
+        agent_log(state, "heap-handoff reservation release status", static_cast<ULONG>(status));
+        _InterlockedExchange(&state.local.diagnostic_releasing, 0);
+        return;
+    }
+    _InterlockedCompareExchangePointer(&reservation, nullptr, owned);
+    agent_log(state, "heap-handoff reservation released pid", pid);
+}
 
 extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, void *arg2, void *arg3,
                                                         void *arg4) {
@@ -110,6 +135,6 @@ extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, vo
         __fastfail(FAST_FAIL_FATAL_APP_EXIT);
     }
     trace_cygheap_window(state, "cygheap occupied before original loader pid", true);
-    reserve_until_runtime_open(state);
+    reserve_until_runtime_load(state);
     reinterpret_cast<decltype(&start_agent)>(entry)(saved, arg2, arg3, arg4);
 }
