@@ -54,8 +54,6 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - runner: windows-2025
-            abi: x64
           - runner: windows-11-arm
             abi: arm64
     name: Core / ${{ matrix.runner }}

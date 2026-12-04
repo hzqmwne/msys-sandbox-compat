@@ -46,7 +46,7 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
             modules &= ~acl_modules;
     }
     agent_log(state, "child modules", modules);
-    trace_cygheap_window(state, true);
+    trace_cygheap_window(state, "cygheap occupied during agent preparation pid");
     if (modules & bit(Module::exe_placement)) {
         status = prepare_exe_layout(state, peb, saved_entry, base, image);
         if (status < 0)
@@ -79,5 +79,6 @@ extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, vo
         api.terminate(process, status);
         __fastfail(FAST_FAIL_FATAL_APP_EXIT);
     }
+    trace_cygheap_window(state, "cygheap occupied before original loader pid", true);
     reinterpret_cast<decltype(&start_agent)>(entry)(saved, arg2, arg3, arg4);
 }

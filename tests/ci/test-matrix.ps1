@@ -114,12 +114,10 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ }) {
         $smokeArgs = @{PackageDirectory=$package; Version=$version; RuntimeRoot=$runtimeRoot;
             WorkDirectory=$work; EvidenceDirectory=$caseEvidence; RuntimeOnly=$true; Fork=$true}
         if ($mode -eq 'Psec' -and $HostArchitecture -eq 'arm64' -and $name -in 'MSYS2','Cygwin') {
-            foreach ($sample in 1..8) {
-                foreach ($hold in 'release','keep') {
-                    $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "$hold-$sample"
-                    Invoke-MatrixCase "$name / $mode / $hold-$sample" {
-                        & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge -DiagnosticKeepCygheap:($hold -eq 'keep')
-                    }
+            foreach ($sample in 1..20) {
+                $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "sample-$sample"
+                Invoke-MatrixCase "$name / $mode / sample-$sample" {
+                    & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge
                 }
             }
             continue

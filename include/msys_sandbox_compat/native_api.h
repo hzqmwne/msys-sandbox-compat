@@ -23,6 +23,8 @@ constexpr ULONG section_original_base_information = 3;
 using AllocateMemory = NTSTATUS(NTAPI *)(HANDLE, PVOID *, ULONG_PTR, PSIZE_T, ULONG, ULONG);
 using AllocateMemoryEx = NTSTATUS(NTAPI *)(HANDLE, PVOID *, PSIZE_T, ULONG, ULONG,
                                            PMEM_EXTENDED_PARAMETER, ULONG);
+using CreateThreadEx = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, HANDLE,
+                                          PVOID, PVOID, ULONG, ULONG_PTR, SIZE_T, SIZE_T, PVOID);
 using FreeMemory = NTSTATUS(NTAPI *)(HANDLE, PVOID *, PSIZE_T, ULONG);
 using ReadMemory = NTSTATUS(NTAPI *)(HANDLE, const void *, void *, SIZE_T, PSIZE_T);
 using WriteMemory = NTSTATUS(NTAPI *)(HANDLE, void *, const void *, SIZE_T, PSIZE_T);
@@ -103,6 +105,7 @@ struct NativeApi {
         decltype(&RtlAddGrowableFunctionTable) add_growable_function_table;
     };
     AllocateMemoryEx allocate_ex;
+    CreateThreadEx create_thread_ex;
 };
 
 } // namespace msys_sandbox_compat

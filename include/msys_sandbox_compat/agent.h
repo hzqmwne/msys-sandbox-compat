@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 13;
+constexpr uint32_t agent_abi = 15;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -58,6 +58,9 @@ enum class HookId : size_t {
     pipe_open,
     pipe_connect,
     startup,
+    allocate_memory,
+    allocate_memory_ex,
+    create_thread_ex,
     count
 };
 constexpr size_t hook_count = static_cast<size_t>(HookId::count);
@@ -70,6 +73,9 @@ template <typename Visit> void visit_hooks(NativeApi &api, Visit visit) {
     visit(HookId::symbolic_link, "hook_link", api.create_link);
     visit(HookId::named_pipe, "hook_pipe", api.create_pipe);
     visit(HookId::map_view, "hook_map", api.map_section);
+    visit(HookId::allocate_memory, "hook_trace_allocate", api.allocate);
+    visit(HookId::allocate_memory_ex, "hook_trace_allocate_ex", api.allocate_ex);
+    visit(HookId::create_thread_ex, "hook_trace_create_thread", api.create_thread_ex);
     visit(HookId::create_process, "hook_process", api.create_process);
     visit(HookId::set_token, "hook_set_token", api.set_token);
     visit(HookId::set_security, "hook_set_security", api.set_security);
@@ -106,6 +112,7 @@ struct ParentStartData {
 
 struct ProcessState {
     volatile LONG unwind_state;
+    volatile LONG diagnostic_observed;
     RuntimeKind runtime;
     BYTE loader_entry[hook_patch_bytes];
     PVOID volatile object_security;

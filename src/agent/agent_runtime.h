@@ -9,4 +9,4 @@ void register_unwind();
 NTSTATUS install_runtime_hooks(msys_sandbox_compat::AgentState &state, uint32_t installed);
 
 // Diagnostic worktree only. Observe the fixed heap window without changing it.
-void trace_cygheap_window(msys_sandbox_compat::AgentState &state, bool before_loader);
+bool trace_cygheap_window(msys_sandbox_compat::AgentState &state, const char *phase, bool log_free = false);
