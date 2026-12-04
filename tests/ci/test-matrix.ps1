@@ -118,12 +118,7 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ }) {
                 foreach ($hold in 'release','keep') {
                     $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "$hold-$sample"
                     Invoke-MatrixCase "$name / $mode / $hold-$sample" {
-                        try {
-                            if ($hold -eq 'keep') { $env:MSYS_SANDBOX_COMPAT_DIAG_KEEP_CYGHEAP = '1' }
-                            & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge
-                        } finally {
-                            Remove-Item Env:MSYS_SANDBOX_COMPAT_DIAG_KEEP_CYGHEAP -ErrorAction SilentlyContinue
-                        }
+                        & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge -DiagnosticKeepCygheap:($hold -eq 'keep')
                     }
                 }
             }

@@ -11,6 +11,7 @@ param(
     [switch]$Fork,
     [switch]$Direct,
     [switch]$CompareRaw,
+    [switch]$DiagnosticKeepCygheap,
     [switch]$RuntimeOnly,
     [switch]$PackageOnly
 )
@@ -84,6 +85,7 @@ exit 37
 $mode = if ($Psec) { 'isolated' } else { 'ordinary' }
 $bashArgs = @($runtime.Bash,'--noprofile','--norc','./smoke.sh',$mode)
 $shimArgs = @('--terminal=inherit','--native-relay=on')
+if ($DiagnosticKeepCygheap) { $shimArgs += '--diagnostic-keep-cygheap' }
 $target = $bashArgs
 if ($NativeBridge) {
     $NativeBridge = (Resolve-Path -LiteralPath $NativeBridge).Path
@@ -140,6 +142,9 @@ try {
             $result.Error -notmatch 'canary\.txt: Permission denied' -or
             [IO.File]::ReadAllText($canary) -cne 'release-canary')) -or (!$Psec -and $result.Error)) {
         throw "Smoke exit $($result.ExitCode) in $mode. Evidence: $EvidenceDirectory`n$($result.Output)$($result.Error)"
+    }
+    if ($DiagnosticKeepCygheap -and !(Select-String -LiteralPath (Join-Path $state 'shim.log') -SimpleMatch 'kept narrow cygheap window' -Quiet)) {
+        throw 'The experimental narrow reservation did not reach the child'
     }
     if ($Psec) { $result.Error -split '\r?\n' | Where-Object { $_ -match '^\[PSEC\] native contract=' } }
     Write-Output "RELEASE-SMOKE-PASS mode=$mode runtime=$($runtime.Root)"

@@ -135,6 +135,7 @@ int wmain(int argc, wchar_t **argv) try {
     const bool session_owner = argc > 1 && std::wstring_view(argv[1]) == session_stdio_option;
     bool explicit_options = session_owner || !allow_legacy_cli;
     bool separated = false;
+    bool diagnostic_keep_cygheap = false;
     int first = 1;
     if (session_owner) {
         if (argc < 7)
@@ -166,6 +167,10 @@ int wmain(int argc, wchar_t **argv) try {
             explicit_options = true;
             enable_native_relay |= value == L"on";
             disable_native_relay |= value == L"off";
+            ++first;
+        } else if (option == L"--diagnostic-keep-cygheap") {
+            explicit_options = true;
+            diagnostic_keep_cygheap = true;
             ++first;
         } else if (key == L"--disable-modules" && equals != std::wstring_view::npos) {
             explicit_options = true;
@@ -291,6 +296,7 @@ int wmain(int argc, wchar_t **argv) try {
     } else {
         state = std::make_unique<AgentState>();
         state->native_relay = native_relay;
+        state->diagnostic_keep_cygheap = diagnostic_keep_cygheap;
         state->disabled_modules = disabled_modules;
         if (state->modules()) {
             state->api = resolve_api(*state);
