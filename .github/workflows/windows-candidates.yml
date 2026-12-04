@@ -144,7 +144,7 @@ jobs:
       git_release_sha256: ${{ inputs.git_release_sha256 }}
 
   workloads:
-    if: inputs.suite == 'fork-stress' || inputs.suite == 'msys2-build' || inputs.suite == 'all'
+    if: inputs.suite == 'fork-stress' || inputs.suite == 'fork-soak' || inputs.suite == 'msys2-build' || inputs.suite == 'all'
     needs: build
     uses: ./.github/workflows/windows-workloads.yml
     with:

@@ -18,19 +18,15 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-2025
-            abi: x64
-            mode: Token
-          - runner: windows-11-arm
-            abi: arm64
-            mode: Psec
+        runner: [windows-2025, windows-11-arm]
+        exclude:
+          - runner: ${{ inputs.suite == 'fork-soak' && 'windows-2025' || 'none' }}
     name: Workloads / ${{ matrix.runner }}
     runs-on: ${{ matrix.runner }}
     timeout-minutes: 55
     env:
-      HOST_ABI: ${{ matrix.abi }}
-      CI_MODE: ${{ matrix.mode }}
+      HOST_ABI: ${{ matrix.runner == 'windows-11-arm' && 'arm64' || 'x64' }}
+      CI_MODE: ${{ matrix.runner == 'windows-11-arm' && 'Psec' || 'Token' }}
       CI_RUNTIME: ${{ inputs.runtime }}
     steps:
       - uses: actions/checkout@v7
@@ -69,7 +65,7 @@ jobs:
           persist-credentials: false
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         id: msys2
-        if: steps.recipe.outcome == 'success' || contains(fromJSON('["all","msys2"]'), inputs.runtime)
+        if: inputs.suite == 'fork-soak' || steps.recipe.outcome == 'success' || contains(fromJSON('["all","msys2"]'), inputs.runtime)
         with:
           msystem: MSYS
           location: ${{ steps.workspace.outputs.root }}/msys
@@ -100,6 +96,14 @@ jobs:
             }
           }
           if ($failed.Count) { throw "Fork stress failed: $($failed -join ', ')" }
+      - name: Soak MSYS2 fork across fresh native PSEC launches
+        if: inputs.suite == 'fork-soak'
+        shell: pwsh
+        env:
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          ./tests/ci/run-fork-soak.ps1 -PackageDirectory "$env:CI_ROOT/packages/$env:HOST_ABI" `
+            -RuntimeRoot $env:MSYS2_ROOT -WorkDirectory "$env:CI_ROOT/work" -EvidenceDirectory 'build/workload-evidence/fork-soak'
       - name: Build and run the official MSYS2 m4 package
         if: "!cancelled() && steps.recipe.outcome == 'success' && steps.msys2.outcome == 'success'"
         shell: pwsh
@@ -113,6 +117,6 @@ jobs:
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: workloads-${{ matrix.abi }}-evidence
+          name: workloads-${{ env.HOST_ABI }}-evidence
           path: build/workload-evidence/
           if-no-files-found: ignore
