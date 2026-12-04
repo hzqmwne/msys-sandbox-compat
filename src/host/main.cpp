@@ -176,6 +176,10 @@ int wmain(int argc, wchar_t **argv) try {
             explicit_options = true;
             diagnostic_heap_handoff = DiagnosticHeapHandoff::map_view;
             ++first;
+        } else if (option == L"--diagnostic-dllentry-handoff") {
+            explicit_options = true;
+            diagnostic_heap_handoff = DiagnosticHeapHandoff::dll_entry;
+            ++first;
         } else if (key == L"--disable-modules" && equals != std::wstring_view::npos) {
             explicit_options = true;
             disabled_modules |= module_list(value);

@@ -58,7 +58,8 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
     if (image.runtime != RuntimeKind::native) {
         if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::open_file && state.enabled(Module::ipc))
             installed |= bit(HookId::pipe_open);
-        if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::map_view)
+        if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::map_view ||
+            state.diagnostic_heap_handoff == DiagnosticHeapHandoff::dll_entry)
             installed |= bit(HookId::map_view);
     }
     return install_runtime_hooks(state, installed);

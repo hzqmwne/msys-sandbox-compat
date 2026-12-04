@@ -184,7 +184,139 @@ bool trace_self(AgentState &state, HANDLE process) {
            is_self_process(state.api, process);
 }
 
-void release_on_runtime_map(AgentState &state, HANDLE process, const PVOID *base) {
+#if defined(_M_ARM64) && !defined(_M_ARM64EC)
+constexpr USHORT diagnostic_runtime_machine = IMAGE_FILE_MACHINE_ARM64;
+constexpr ULONG entry_breakpoint = 0xd43e0000; // brk #0xf000
+constexpr SIZE_T entry_patch_size = sizeof(ULONG);
+#else
+constexpr USHORT diagnostic_runtime_machine = IMAGE_FILE_MACHINE_AMD64;
+constexpr ULONG entry_breakpoint = 0xcc;
+constexpr SIZE_T entry_patch_size = sizeof(BYTE);
+#endif
+
+NTSTATUS write_dll_entry(AgentState &state, void *entry, const ULONG &instruction) {
+    const auto self = current_process();
+    const auto status = replace_entry(state.api, self, entry,
+                                      reinterpret_cast<const BYTE *>(&instruction), entry_patch_size);
+    return status < 0 ? status : state.api.flush_code(self, entry, entry_patch_size);
+}
+
+LONG NTAPI diagnostic_dll_entry_handler(EXCEPTION_POINTERS *exception) {
+    const auto record = exception->ExceptionRecord;
+    if (record->ExceptionCode != EXCEPTION_BREAKPOINT)
+        return EXCEPTION_CONTINUE_SEARCH;
+    auto &state = g_agent_state;
+    const auto entry = record->ExceptionAddress;
+    for (auto &slot : state.local.diagnostic_entries) {
+        if (_InterlockedCompareExchangePointer(&slot.address, nullptr, nullptr) != entry)
+            continue;
+        const auto status = write_dll_entry(state, entry, slot.original);
+        if (status < 0) {
+            agent_log(state, "dllentry restore status", static_cast<ULONG>(status));
+            return EXCEPTION_CONTINUE_SEARCH;
+        }
+        _InterlockedCompareExchangePointer(&slot.address, nullptr, entry);
+        auto &context = *exception->ContextRecord;
+#if defined(_M_ARM64) && !defined(_M_ARM64EC)
+        const auto reason = static_cast<DWORD>(context.X1);
+        context.Pc = reinterpret_cast<ULONG_PTR>(entry);
+#else
+        const auto reason = static_cast<DWORD>(context.Rdx);
+        context.Rip = reinterpret_cast<ULONG_PTR>(entry);
+#endif
+        if (reason == DLL_PROCESS_ATTACH)
+            release_diagnostic_heap(state, state.local.runtime == RuntimeKind::cygwin
+                                              ? "dllentry matched cygwin1.dll pid"
+                                              : "dllentry matched msys-2.0.dll pid");
+        else
+            agent_log(state, "dllentry unexpected reason", reason);
+        return EXCEPTION_CONTINUE_EXECUTION;
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+NTSTATUS install_dll_entry_breakpoint(AgentState &state, void *entry) {
+    auto &local = state.local;
+    if (_InterlockedCompareExchange(&local.diagnostic_entry_installing, 1, 0))
+        return status_unsuccessful;
+    const auto install = [&]() -> NTSTATUS {
+        DiagnosticDllEntry *available = nullptr;
+        for (auto &slot : local.diagnostic_entries) {
+            const auto address = _InterlockedCompareExchangePointer(&slot.address, nullptr, nullptr);
+            if (address == entry) {
+                available = &slot; // A new view can reuse an address from an unmapped candidate.
+                break;
+            }
+            if (!address && !available)
+                available = &slot;
+        }
+        if (!available)
+            return status_buffer_too_small;
+        ULONG original = 0;
+        SIZE_T received = 0;
+        const auto self = current_process();
+        const auto status = state.api.read(self, entry, &original, entry_patch_size, &received);
+        if (status < 0 || received != entry_patch_size)
+            return status < 0 ? status : status_unsuccessful;
+        if (original == entry_breakpoint)
+            return available->address == entry ? status_success : status_not_supported;
+        if (!local.diagnostic_entry_handler) {
+            local.diagnostic_entry_handler = state.api.add_vectored_handler(1, diagnostic_dll_entry_handler);
+            if (!local.diagnostic_entry_handler)
+                return status_unsuccessful;
+        }
+        available->original = original;
+        _InterlockedCompareExchangePointer(&available->address, entry, nullptr);
+        const auto patched = write_dll_entry(state, entry, entry_breakpoint);
+        if (patched < 0) {
+            if (write_dll_entry(state, entry, original) >= 0)
+                _InterlockedCompareExchangePointer(&available->address, nullptr, entry);
+            return patched;
+        }
+        agent_log(state, "dllentry hook armed pid",
+                  reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40)));
+        return status_success;
+    };
+    const auto status = install();
+    _InterlockedExchange(&local.diagnostic_entry_installing, 0);
+    return status;
+}
+
+void arm_runtime_entry(AgentState &state, void *mapped, SIZE_T header_region_size) {
+    const auto self = current_process();
+    const auto &api = state.api;
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 pe{};
+    auto *image = static_cast<BYTE *>(mapped);
+    if (header_region_size < sizeof(pe) ||
+        api.read(self, image, &dos, sizeof(dos), nullptr) < 0 ||
+        dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
+        static_cast<SIZE_T>(dos.e_lfanew) > header_region_size - sizeof(pe) ||
+        api.read(self, image + dos.e_lfanew, &pe, sizeof(pe), nullptr) < 0 ||
+        pe.Signature != IMAGE_NT_SIGNATURE || pe.FileHeader.Machine != diagnostic_runtime_machine ||
+        !(pe.FileHeader.Characteristics & IMAGE_FILE_DLL) ||
+        pe.OptionalHeader.Magic != IMAGE_NT_OPTIONAL_HDR64_MAGIC ||
+        !pe.OptionalHeader.AddressOfEntryPoint ||
+        pe.OptionalHeader.AddressOfEntryPoint >= pe.OptionalHeader.SizeOfImage) {
+        release_diagnostic_heap(state, "dllentry fallback invalid image pid");
+        return;
+    }
+
+    auto *entry = image + pe.OptionalHeader.AddressOfEntryPoint;
+    MEMORY_BASIC_INFORMATION region{};
+    constexpr ULONG executable = PAGE_EXECUTE | PAGE_EXECUTE_READ |
+                                 PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
+    if (api.query_memory(self, entry, 0, &region, sizeof(region), nullptr) < 0 ||
+        region.AllocationBase != mapped || !(region.Protect & executable))
+        return; // A nonexecutable image view is only a loader probe.
+    const auto status = install_dll_entry_breakpoint(state, entry);
+    if (status < 0) {
+        agent_log(state, "dllentry hook install status", static_cast<ULONG>(status));
+        release_diagnostic_heap(state, "dllentry fallback hook unavailable pid");
+    }
+}
+
+void handle_runtime_map(AgentState &state, HANDLE process, const PVOID *base) {
     if (!_InterlockedCompareExchangePointer(&state.local.diagnostic_heap_reservation, nullptr, nullptr) ||
         !base || !is_self_process(state.api, process))
         return;
@@ -217,8 +349,12 @@ void release_on_runtime_map(AgentState &state, HANDLE process, const PVOID *base
     while (last && path.name.Buffer[last - 1] != L'\\')
         --last;
     const bool cygwin = state.local.runtime == RuntimeKind::cygwin;
-    if (wide_equal(path.name.Buffer + last, chars - last,
-                   cygwin ? L"cygwin1.dll" : L"msys-2.0.dll", cygwin ? 11 : 12))
+    if (!wide_equal(path.name.Buffer + last, chars - last,
+                    cygwin ? L"cygwin1.dll" : L"msys-2.0.dll", cygwin ? 11 : 12))
+        return;
+    if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::dll_entry)
+        arm_runtime_entry(state, mapped, region.RegionSize);
+    else
         release_diagnostic_heap(state, cygwin ? "mapview matched cygwin1.dll pid"
                                               : "mapview matched msys-2.0.dll pid");
 }
@@ -300,8 +436,10 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
                                             inherit, allocation, protection);
         if (self && trace_cygheap_window(state, "cygheap occupied after NtMapViewOfSection pid"))
             trace_call_result(state, caller, status, base);
-        if (status >= 0 && state.diagnostic_heap_handoff == DiagnosticHeapHandoff::map_view)
-            release_on_runtime_map(state, process, base);
+        const auto handoff = state.diagnostic_heap_handoff;
+        if (status >= 0 && (handoff == DiagnosticHeapHandoff::map_view ||
+                            handoff == DiagnosticHeapHandoff::dll_entry))
+            handle_runtime_map(state, process, base);
         return status;
     };
     // Leave aliased in/out arguments to the original call.

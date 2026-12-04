@@ -115,12 +115,12 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ -and $_ 
             WorkDirectory=$work; EvidenceDirectory=$caseEvidence; RuntimeOnly=$true; Fork=$true}
         if ($mode -eq 'Psec' -and $HostArchitecture -eq 'arm64' -and $name -in 'MSYS2','Cygwin') {
             foreach ($sample in 1..16) {
-                foreach ($variant in 'early','openfile','mapview') {
+                foreach ($variant in 'mapview','dllentry') {
                     $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "$variant-$sample"
                     Invoke-MatrixCase "$name / $mode / $variant-$sample" {
                         & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge `
-                            -DiagnosticOpenFileHandoff:($variant -eq 'openfile') `
-                            -DiagnosticMapViewHandoff:($variant -eq 'mapview')
+                            -DiagnosticMapViewHandoff:($variant -eq 'mapview') `
+                            -DiagnosticDllEntryHandoff:($variant -eq 'dllentry')
                     }
                 }
             }

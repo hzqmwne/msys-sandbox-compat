@@ -106,6 +106,7 @@ struct NativeApi {
     };
     AllocateMemoryEx allocate_ex;
     CreateThreadEx create_thread_ex;
+    PVOID (NTAPI *add_vectored_handler)(ULONG, PVECTORED_EXCEPTION_HANDLER);
 };
 
 } // namespace msys_sandbox_compat

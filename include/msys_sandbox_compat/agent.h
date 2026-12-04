@@ -9,9 +9,9 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 18;
+constexpr uint32_t agent_abi = 19;
 
-enum class DiagnosticHeapHandoff : uint32_t { early, open_file, map_view };
+enum class DiagnosticHeapHandoff : uint32_t { early, open_file, map_view, dll_entry };
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -112,11 +112,19 @@ struct ParentStartData {
     wchar_t image_path[image_path_chars];
 };
 
+struct DiagnosticDllEntry {
+    PVOID volatile address;
+    ULONG original;
+};
+
 struct ProcessState {
     volatile LONG unwind_state;
     volatile LONG diagnostic_observed;
     volatile LONG diagnostic_releasing;
     PVOID volatile diagnostic_heap_reservation;
+    volatile LONG diagnostic_entry_installing;
+    PVOID diagnostic_entry_handler;
+    DiagnosticDllEntry diagnostic_entries[8];
     RuntimeKind runtime;
     BYTE loader_entry[hook_patch_bytes];
     PVOID volatile object_security;
