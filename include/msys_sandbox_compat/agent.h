@@ -9,11 +9,28 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 21;
+constexpr uint32_t agent_abi = 22;
 
-enum class DiagnosticHeapHandoff : uint32_t { early, open_file, map_view, dll_entry, fixed_alloc };
+enum class DiagnosticHeapHandoff : uint32_t {
+    early, open_file, map_view, dll_entry, fixed_alloc, split_heap, three_windows
+};
 constexpr uintptr_t diagnostic_heap_base = 0x800000000ULL;
 constexpr SIZE_T diagnostic_heap_extent = 0x800000000ULL;
+
+struct DiagnosticAddressRange {
+    uintptr_t begin;
+    uintptr_t end;
+};
+constexpr DiagnosticAddressRange diagnostic_address_ranges[] = {
+    {0x200000000ULL, 0x800000000ULL},
+    {0x800000000ULL, 0xa00000000ULL},
+    {0xa00000000ULL, 0x1000000000ULL},
+};
+constexpr size_t diagnostic_address_range_count = sizeof(diagnostic_address_ranges) / sizeof(DiagnosticAddressRange);
+
+inline bool diagnostic_split_windows(DiagnosticHeapHandoff mode) {
+    return mode == DiagnosticHeapHandoff::split_heap || mode == DiagnosticHeapHandoff::three_windows;
+}
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -129,10 +146,16 @@ static_assert(offsetof(DiagnosticHeapReservation, releasing) == 8);
 static_assert(offsetof(DiagnosticHeapReservation, detour_status) == 12);
 static_assert(offsetof(DiagnosticHeapReservation, detour_completed) == 16);
 
+struct DiagnosticReservation {
+    PVOID volatile base;
+    volatile LONG releasing;
+};
+
 struct ProcessState {
     volatile LONG unwind_state;
     volatile LONG diagnostic_observed;
     DiagnosticHeapReservation diagnostic_heap;
+    DiagnosticReservation diagnostic_windows[diagnostic_address_range_count];
     volatile LONG diagnostic_entry_installing;
     DiagnosticDllEntry diagnostic_entries[8];
     RuntimeKind runtime;

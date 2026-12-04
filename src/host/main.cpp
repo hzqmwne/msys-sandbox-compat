@@ -184,6 +184,14 @@ int wmain(int argc, wchar_t **argv) try {
             explicit_options = true;
             diagnostic_heap_handoff = DiagnosticHeapHandoff::fixed_alloc;
             ++first;
+        } else if (option == L"--diagnostic-split-heap-handoff") {
+            explicit_options = true;
+            diagnostic_heap_handoff = DiagnosticHeapHandoff::split_heap;
+            ++first;
+        } else if (option == L"--diagnostic-three-window-handoff") {
+            explicit_options = true;
+            diagnostic_heap_handoff = DiagnosticHeapHandoff::three_windows;
+            ++first;
         } else if (key == L"--disable-modules" && equals != std::wstring_view::npos) {
             explicit_options = true;
             disabled_modules |= module_list(value);

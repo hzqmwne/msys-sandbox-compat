@@ -5,9 +5,11 @@ param(
     [Parameter(Mandatory)][string]$WorkDirectory,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
     [ValidateRange(1,8)][int]$Lanes = 4,
-    [ValidateRange(1,100)][int]$Rounds = 100,
+    [ValidateRange(1,150)][int]$Rounds = 150,
     [ValidateRange(1,100)][int]$ThreadForks = 20,
-    [string]$NativeBridge
+    [ValidateSet('alloc','split','three','plain','raw')][string[]]$Variants = @('alloc','split','three'),
+    [string]$NativeBridge,
+    [switch]$TraceSample
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
@@ -22,8 +24,16 @@ $evidence = (Resolve-Path -LiteralPath $EvidenceDirectory).Path
 $common = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../common.ps1')).Path
 $fixture = Join-Path $PSScriptRoot '../fixtures/fork.pl'
 $files = @($launcher,$shim,$runtime.Dll,$perl,$fixture)
+$images = @($runtime.Dll,$runtime.Bash,$perl)
+$images += @(Get-ChildItem -LiteralPath $runtime.Bin -File | Where-Object Name -Match '^(msys|cyg)perl.*\.dll$' |
+    Select-Object -ExpandProperty FullName)
+$pe = foreach ($path in $images) {
+    $data = [IO.File]::ReadAllBytes($path)
+    $characteristics = [BitConverter]::ToUInt16($data, [BitConverter]::ToInt32($data, 0x3c) + 94)
+    @{Path=$path; DynamicBase=[bool]($characteristics -band 0x40); Version=(Get-Item -LiteralPath $path).VersionInfo.FileVersion}
+}
 Write-TestJson (Join-Path $evidence 'runtime.json') @{
-    Files=@(Get-FileHash -LiteralPath $files | Select-Object Path,Hash)
+    Files=@(Get-FileHash -LiteralPath $files | Select-Object Path,Hash); Images=@($pe); Variants=$Variants
     Host=[Environment]::OSVersion.Version.ToString(); Lanes=$Lanes; RoundsPerLane=$Rounds; ThreadForks=$ThreadForks
 }
 if ($NativeBridge) { $NativeBridge = (Resolve-Path -LiteralPath $NativeBridge).Path }
@@ -42,35 +52,52 @@ try {
             readonlyPaths=$readonly
             readwritePaths=@($state)
         }}
-        $prefix = @("--policy=$policy",'--psec-version=auto','--log-level=info','--',
-            $shim,'--terminal=inherit')
+        $psec = @("--policy=$policy",'--psec-version=auto','--log-level=info','--')
+        $prefix = @($shim,'--terminal=inherit')
         $target = @('--')
+        $raw = @()
         if ($NativeBridge) {
             $prefix += '--native-relay=on'
             $target += @($NativeBridge,'--relay','1')
+            $raw += @($NativeBridge,'1')
         }
-        $target += @($runtime.Bash,'--noprofile','--norc','-c',
+        $program = @($runtime.Bash,'--noprofile','--norc','-c',
             ('export PATH=/usr/bin:/bin; exec /usr/bin/perl ./fork.pl {0}' -f $ThreadForks))
+        $target += $program
+        $raw += $program
         $worker = {
-            param($CommonScript,$Launcher,$Prefix,$Target,$State,$Logs,$RuntimeBin,$Rounds,$Lane,$ThreadForks)
+            param($CommonScript,$Launcher,$Psec,$Prefix,$Target,$Raw,$State,$Logs,$RuntimeBin,$Rounds,$Lane,
+                  $ThreadForks,$Variants,$TraceSample)
             $ErrorActionPreference = 'Stop'
             . $CommonScript
             $testCount = 14 + $ThreadForks
             $expected = (1..$testCount) -join ','
-            $tests = @('dllentry','alloc')
-            $options = @{dllentry='--diagnostic-dllentry-handoff'; alloc='--diagnostic-fixed-alloc-handoff'}
-            $results = foreach ($round in 1..$Rounds) {
-                $variant = $tests[($Lane + $round) % $tests.Count]
-                $arguments = $Prefix + $options[$variant] + $Target
+            $options = @{
+                alloc='--diagnostic-fixed-alloc-handoff'
+                split='--diagnostic-split-heap-handoff'
+                three='--diagnostic-three-window-handoff'
+                plain=@()
+            }
+            function Invoke-SoakRound([string]$Variant, [string]$Log) {
+                $arguments = $Psec + $Raw
+                if ($Variant -ne 'raw') {
+                    $settings = @()
+                    if ($Log) { $settings += @('--log-level=trace',"--log-file=$Log") }
+                    $arguments = $Psec + $Prefix + $options[$Variant] + $settings + $Target
+                }
                 $info = New-TestProcessInfo $Launcher $arguments $State
                 foreach ($name in 'MSYS','CYGWIN','MSYSTEM','PERL5OPT','PERL5LIB','PERLLIB') {
                     $null = $info.EnvironmentVariables.Remove($name)
                 }
                 $info.EnvironmentVariables['PATH'] = $RuntimeBin + ';' + (Join-Path $env:SystemRoot 'System32')
                 $info.EnvironmentVariables['TMPDIR'] = (Join-Path $State 'tmp').Replace('\','/')
+                try { Invoke-TestProcess $info 120000 }
+                catch { [pscustomobject]@{ExitCode=-1; Output=''; Error=$_.Exception.Message} }
+            }
+            $results = foreach ($round in 1..$Rounds) {
+                $variant = $Variants[($Lane + $round) % $Variants.Count]
                 $timer = [Diagnostics.Stopwatch]::StartNew()
-                try { $result = Invoke-TestProcess $info 120000 }
-                catch { $result = [pscustomobject]@{ExitCode=-1; Output=''; Error=$_.Exception.Message} }
+                $result = Invoke-SoakRound $variant
                 Save-TestOutput $result $Logs ('{0}-{1:D4}' -f $variant,$round)
                 $numbers = ([regex]::Matches($result.Output, '(?m)^ok (\d+)\b') |
                     ForEach-Object { $_.Groups[1].Value }) -join ','
@@ -88,12 +115,21 @@ try {
             $passed = @($results | Where-Object Passed).Count
             $recoveries = @($results | Where-Object { $_.ExitCode -eq 0 -and $_.Tap -and $_.NativePsec -and $_.ForkDiagnostic }).Count
             Write-Output "$(Split-Path $Logs -Leaf) passed=$passed/$Rounds recovered-with-diagnostics=$recoveries"
+            if ($TraceSample -and $Lane -eq 1) {
+                foreach ($variant in $Variants | Where-Object { $_ -ne 'raw' }) {
+                    $trace = Join-Path $State "$variant-shim.log"
+                    $result = Invoke-SoakRound $variant $trace
+                    Save-TestOutput $result $Logs "$variant-trace"
+                    if (Test-Path -LiteralPath $trace) { Copy-Item -LiteralPath $trace -Destination $Logs }
+                }
+            }
             if ($passed -ne $Rounds) { throw "Fork soak failed; see $Logs" }
         }
         $engine = [PowerShell]::Create()
         $null = $engine.AddScript($worker.ToString()).AddArgument($common).AddArgument($launcher)
-        $null = $engine.AddArgument($prefix).AddArgument($target).AddArgument($state).AddArgument($logs)
-        $null = $engine.AddArgument($runtime.Bin).AddArgument($Rounds).AddArgument($lane).AddArgument($ThreadForks)
+        $null = $engine.AddArgument($psec).AddArgument($prefix).AddArgument($target).AddArgument($raw)
+        $null = $engine.AddArgument($state).AddArgument($logs).AddArgument($runtime.Bin).AddArgument($Rounds)
+        $null = $engine.AddArgument($lane).AddArgument($ThreadForks).AddArgument($Variants).AddArgument([bool]$TraceSample)
         $lanesRunning += [pscustomobject]@{Name=$name; Engine=$engine; Pending=$engine.BeginInvoke()}
     }
     $failed = foreach ($lane in $lanesRunning) {

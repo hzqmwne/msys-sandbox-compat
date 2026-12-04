@@ -8,6 +8,12 @@ using namespace msys_sandbox_compat;
 
 namespace {
 
+struct SectionBasic {
+    PVOID base;
+    ULONG attributes;
+    LARGE_INTEGER size;
+};
+
 struct SectionImageInformation {
     PVOID entry;
     ULONG zero_bits;
@@ -51,11 +57,7 @@ PVOID preferred_view_base(const NativeApi &api, HANDLE section, PVOID *base, ULO
         received != sizeof(requested) || requested)
         return nullptr;
 
-    struct SectionBasic {
-        PVOID base;
-        ULONG attributes;
-        LARGE_INTEGER size;
-    } basic{};
+    SectionBasic basic{};
     if (api.query_section(section, 0, &basic, sizeof(basic), nullptr) < 0 ||
         !(basic.attributes & SEC_IMAGE))
         return nullptr;
@@ -101,8 +103,9 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
             agent_log(state, "cygheap snapshot query status", static_cast<ULONG>(status));
             return false;
         }
-        const auto held = _InterlockedCompareExchangePointer(
-            &state.local.diagnostic_heap.base, nullptr, nullptr);
+        auto &reservation = diagnostic_split_windows(state.diagnostic_heap_handoff)
+                                ? state.local.diagnostic_windows[1].base : state.local.diagnostic_heap.base;
+        const auto held = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
         if (info.State != MEM_FREE && (!held || info.AllocationBase != held)) {
             if (_InterlockedExchange(&observed, 1))
                 return false;
@@ -430,15 +433,49 @@ void handle_runtime_map(AgentState &state, HANDLE process, const PVOID *base) {
 struct FixedAllocation {
     uintptr_t base;
     SIZE_T size;
+    unsigned released;
 };
+
+bool owns_split_window(AgentState &state) {
+    for (auto &window : state.local.diagnostic_windows)
+        if (_InterlockedCompareExchangePointer(&window.base, nullptr, nullptr))
+            return true;
+    return false;
+}
+
+bool handoff_window(AgentState &state, PVOID volatile &reservation, volatile LONG &releasing) {
+    // Keep tracing out of the interval between release and the original request.
+    if (release_diagnostic_reservation(state, reservation, releasing))
+        return true;
+    while (_InterlockedCompareExchangePointer(&reservation, nullptr, nullptr) &&
+           _InterlockedCompareExchange(&releasing, 0, 0))
+        YieldProcessor();
+    return false;
+}
+
+unsigned handoff_overlapping_windows(AgentState &state, uintptr_t address, SIZE_T size) {
+    unsigned released = 0;
+    for (size_t index = 0; index < diagnostic_address_range_count; ++index) {
+        const auto &range = diagnostic_address_ranges[index];
+        if (address >= range.end || address + size <= range.begin)
+            continue;
+        auto &window = state.local.diagnostic_windows[index];
+        if (handoff_window(state, window.base, window.releasing))
+            released |= 1u << index;
+    }
+    return released;
+}
 
 FixedAllocation handoff_for_fixed_allocation(AgentState &state, HANDLE process, const PVOID *base,
                                              const SIZE_T *size, ULONG type) {
+    const auto mode = state.diagnostic_heap_handoff;
+    const bool split = diagnostic_split_windows(mode);
     auto &heap = state.local.diagnostic_heap;
-    if (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::fixed_alloc ||
+    if ((mode != DiagnosticHeapHandoff::fixed_alloc && !split) ||
         !(type & (MEM_RESERVE | MEM_COMMIT)) || (type & (MEM_RESET | MEM_RESET_UNDO)) ||
         !base || !size || base == reinterpret_cast<const PVOID *>(size) ||
-        !_InterlockedCompareExchangePointer(&heap.base, nullptr, nullptr))
+        !(split ? owns_split_window(state)
+                : _InterlockedCompareExchangePointer(&heap.base, nullptr, nullptr) != nullptr))
         return {};
 
     constexpr auto high = diagnostic_heap_base + diagnostic_heap_extent;
@@ -449,34 +486,64 @@ FixedAllocation handoff_for_fixed_allocation(AgentState &state, HANDLE process, 
     if (api.read(self, base, &address, sizeof(address), &received) < 0 || received != sizeof(address) ||
         !address || address >= high ||
         api.read(self, size, &extent, sizeof(extent), &received) < 0 || received != sizeof(extent) ||
-        !extent || extent > UINTPTR_MAX - address || address + extent <= diagnostic_heap_base ||
-        !is_self_process(api, process))
+        !extent || extent > UINTPTR_MAX - address || !is_self_process(api, process))
         return {};
 
-    // Keep tracing out of the interval between the release and the native allocation.
-    if (release_diagnostic_heap(state, nullptr))
-        return {address, extent};
-
-    // If another actor took ownership, let it finish the current release.
-    while (_InterlockedCompareExchangePointer(&heap.base, nullptr, nullptr) &&
-           _InterlockedCompareExchange(&heap.releasing, 0, 0))
-        YieldProcessor();
+    if (split)
+        return {address, extent, handoff_overlapping_windows(state, address, extent)};
+    if (address + extent > diagnostic_heap_base && handoff_window(state, heap.base, heap.releasing))
+        return {address, extent, 1u << diagnostic_address_range_count};
     return {};
 }
 
-void report_fixed_allocation(AgentState &state, const FixedAllocation &request,
-                             NTSTATUS status, const char *event) {
-    if (!request.base)
+FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE process,
+                                       const PVOID *base, const LARGE_INTEGER *offset,
+                                       const SIZE_T *size) {
+    if (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::three_windows ||
+        !base || !size || reinterpret_cast<const void *>(base) == offset ||
+        reinterpret_cast<const void *>(base) == size || reinterpret_cast<const void *>(size) == offset ||
+        !owns_split_window(state))
+        return {};
+
+    const auto self = current_process();
+    const auto &api = state.api;
+    uintptr_t address = 0;
+    SIZE_T extent = 0;
+    if (api.read(self, base, &address, sizeof(address), nullptr) < 0 ||
+        !address || address >= diagnostic_address_ranges[diagnostic_address_range_count - 1].end ||
+        api.read(self, size, &extent, sizeof(extent), nullptr) < 0 ||
+        !is_self_process(api, process))
+        return {};
+
+    if (!extent) {
+        SectionBasic section_info{};
+        LARGE_INTEGER first{};
+        if ((offset && api.read(self, offset, &first, sizeof(first), nullptr) < 0) ||
+            first.QuadPart < 0 ||
+            api.query_section(section, 0, &section_info, sizeof(section_info), nullptr) < 0 ||
+            first.QuadPart >= section_info.size.QuadPart)
+            return {};
+        // The original service rounds the section offset down to allocation granularity.
+        extent = static_cast<SIZE_T>(section_info.size.QuadPart - (first.QuadPart & ~0xffffLL));
+    }
+    if (extent > UINTPTR_MAX - address)
+        return {};
+    return {address, extent, handoff_overlapping_windows(state, address, extent)};
+}
+
+void report_window_handoff(AgentState &state, const FixedAllocation &request,
+                           NTSTATUS status, const char *event) {
+    if (!request.released)
         return;
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
     agent_log(state, event, pid);
     agent_log(state, "heap-handoff reservation released pid", pid);
-    agent_log(state, "alloc handoff requested base", request.base);
-    agent_log(state, "alloc handoff requested bytes", request.size);
-    agent_log(state, status < 0 ? "alloc requested after release failed pid"
-                                : "alloc requested after release succeeded pid", pid);
-    agent_log(state, "alloc requested after release status", static_cast<ULONG>(status));
+    agent_log(state, "address handoff released windows", request.released);
+    agent_log(state, "address handoff requested base", request.base);
+    agent_log(state, "address handoff requested bytes", request.size);
+    agent_log(state, "address handoff request status", static_cast<ULONG>(status));
 }
+
 
 void trace_conflict_stack(AgentState &state, uintptr_t allocation, uintptr_t allocation_end) {
     const auto &api = state.api;
@@ -551,7 +618,8 @@ void trace_failed_dll_reservation(AgentState &state, HANDLE process, const PVOID
     constexpr uintptr_t low = 0x200000000ULL, high = 0x800000000ULL;
     const auto handoff = state.diagnostic_heap_handoff;
     if (status != conflicting_addresses || !(type & MEM_RESERVE) || !base || !size ||
-        (handoff != DiagnosticHeapHandoff::fixed_alloc && handoff != DiagnosticHeapHandoff::dll_entry))
+        (handoff != DiagnosticHeapHandoff::fixed_alloc && handoff != DiagnosticHeapHandoff::dll_entry &&
+         !diagnostic_split_windows(handoff)))
         return;
     const auto &api = state.api;
     const auto self = current_process();
@@ -625,7 +693,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
     const auto request = handoff_for_fixed_allocation(state, process, base, size, type);
     const auto status = state.api.allocate(process, base, zero, size, type, protection);
-    report_fixed_allocation(state, request, status, "alloc matched NtAllocateVirtualMemory pid");
+    report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemory pid");
     trace_failed_dll_reservation(state, process, base, size, type, status);
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemory pid")) {
         trace_call_result(state, caller, status, base);
@@ -644,7 +712,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
     const auto request = handoff_for_fixed_allocation(state, process, base, size, type);
     const auto status = state.api.allocate_ex(process, base, size, type, protection, parameters, count);
-    report_fixed_allocation(state, request, status, "alloc matched NtAllocateVirtualMemoryEx pid");
+    report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemoryEx pid");
     trace_failed_dll_reservation(state, process, base, size, type, status);
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemoryEx pid")) {
         trace_call_result(state, caller, status, base);
@@ -685,8 +753,10 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
     const auto map = [&] {
         if (self && trace_cygheap_window(state, "cygheap occupied before NtMapViewOfSection pid"))
             agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
+        const auto request = handoff_for_fixed_view(state, section, process, base, offset, size);
         const auto status = api.map_section(section, process, base, zero, commit, offset, size,
                                             inherit, allocation, protection);
+        report_window_handoff(state, request, status, "map view matched NtMapViewOfSection pid");
         if (self && trace_cygheap_window(state, "cygheap occupied after NtMapViewOfSection pid"))
             trace_call_result(state, caller, status, base);
         const auto handoff = state.diagnostic_heap_handoff;

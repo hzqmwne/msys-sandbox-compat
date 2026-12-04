@@ -64,38 +64,56 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
     }
     return install_runtime_hooks(state, installed);
 }
-void reserve_diagnostic_heap(AgentState &state) {
-    const auto handoff = state.diagnostic_heap_handoff;
-    if (handoff == DiagnosticHeapHandoff::early || state.local.runtime == RuntimeKind::native ||
-        (handoff == DiagnosticHeapHandoff::open_file && !state.enabled(Module::ipc)) ||
-        (handoff == DiagnosticHeapHandoff::fixed_alloc && !state.enabled(Module::dll_placement)))
-        return;
-
+void reserve_diagnostic_window(AgentState &state, PVOID volatile &reservation,
+                               uintptr_t begin, SIZE_T extent) {
     const auto self = current_process();
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
-    auto *base = reinterpret_cast<void *>(diagnostic_heap_base);
-    auto size = diagnostic_heap_extent;
+    auto *base = reinterpret_cast<void *>(begin);
+    auto size = extent;
     const auto status = state.api.allocate(self, &base, 0, &size, MEM_RESERVE, PAGE_NOACCESS);
     if (status < 0) {
         agent_log(state, "heap-handoff reservation skipped pid", pid);
+        agent_log(state, "heap-handoff reservation skipped base", begin);
         agent_log(state, "heap-handoff reservation skip status", static_cast<ULONG>(status));
         return;
     }
-    if (reinterpret_cast<uintptr_t>(base) != diagnostic_heap_base || size != diagnostic_heap_extent) {
+    if (reinterpret_cast<uintptr_t>(base) != begin || size != extent) {
         size = 0;
         state.api.free(self, &base, &size, MEM_RELEASE);
         agent_log(state, "heap-handoff reservation unexpected range pid", pid);
         return;
     }
-    _InterlockedCompareExchangePointer(&state.local.diagnostic_heap.base, base, nullptr);
+    _InterlockedCompareExchangePointer(&reservation, base, nullptr);
     agent_log(state, "heap-handoff reservation owned pid", pid);
+    agent_log(state, "heap-handoff reservation owned base", begin);
+}
+
+void reserve_diagnostic_heap(AgentState &state) {
+    const auto mode = state.diagnostic_heap_handoff;
+    const bool split = diagnostic_split_windows(mode);
+    if (mode == DiagnosticHeapHandoff::early || state.local.runtime == RuntimeKind::native ||
+        (mode == DiagnosticHeapHandoff::open_file && !state.enabled(Module::ipc)) ||
+        ((mode == DiagnosticHeapHandoff::fixed_alloc || split) && !state.enabled(Module::dll_placement)))
+        return;
+
+    if (split) {
+        const size_t first = mode == DiagnosticHeapHandoff::three_windows ? 0 : 1;
+        for (size_t index = first; index < diagnostic_address_range_count; ++index) {
+            const auto &range = diagnostic_address_ranges[index];
+            reserve_diagnostic_window(state, state.local.diagnostic_windows[index].base,
+                                       range.begin, range.end - range.begin);
+        }
+    } else {
+        reserve_diagnostic_window(state, state.local.diagnostic_heap.base,
+                                   diagnostic_heap_base, diagnostic_heap_extent);
+    }
 }
 } // namespace
 
-bool release_diagnostic_heap(AgentState &state, const char *match_event) {
-    auto &reservation = state.local.diagnostic_heap.base;
+bool release_diagnostic_reservation(AgentState &state, PVOID volatile &reservation,
+                                    volatile LONG &releasing, const char *match_event) {
     const auto owned = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
-    if (!owned || _InterlockedCompareExchange(&state.local.diagnostic_heap.releasing, 1, 0))
+    if (!owned || _InterlockedCompareExchange(&releasing, 1, 0))
         return false;
 
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
@@ -107,13 +125,18 @@ bool release_diagnostic_heap(AgentState &state, const char *match_event) {
     if (status < 0) {
         agent_log(state, "heap-handoff reservation release failed pid", pid);
         agent_log(state, "heap-handoff reservation release status", static_cast<ULONG>(status));
-        _InterlockedExchange(&state.local.diagnostic_heap.releasing, 0);
+        _InterlockedExchange(&releasing, 0);
         return false;
     }
     _InterlockedCompareExchangePointer(&reservation, nullptr, owned);
     if (match_event)
         agent_log(state, "heap-handoff reservation released pid", pid);
     return true;
+}
+
+bool release_diagnostic_heap(AgentState &state, const char *match_event) {
+    auto &heap = state.local.diagnostic_heap;
+    return release_diagnostic_reservation(state, heap.base, heap.releasing, match_event);
 }
 
 extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, void *arg2, void *arg3,
