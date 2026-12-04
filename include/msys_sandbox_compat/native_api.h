@@ -106,6 +106,8 @@ struct NativeApi {
     };
     AllocateMemoryEx allocate_ex;
     CreateThreadEx create_thread_ex;
+    NTSTATUS (NTAPI *next_thread)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
+    NTSTATUS (NTAPI *query_thread)(HANDLE, ULONG, void *, ULONG, PULONG);
 };
 
 } // namespace msys_sandbox_compat

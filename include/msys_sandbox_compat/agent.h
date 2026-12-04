@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 20;
+constexpr uint32_t agent_abi = 21;
 
 enum class DiagnosticHeapHandoff : uint32_t { early, open_file, map_view, dll_entry, fixed_alloc };
 constexpr uintptr_t diagnostic_heap_base = 0x800000000ULL;
@@ -195,6 +195,6 @@ NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry
                             const ImageRecord &image);
 NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const AgentState &state);
 NTSTATUS clone_agent(HANDLE process, AgentState &source);
-void agent_log(const AgentState &state, const char *event, ULONG_PTR number = 0);
+void agent_log(const AgentState &state, const char *event, ULONG_PTR number = 0, bool diagnostic = false);
 
 } // namespace msys_sandbox_compat

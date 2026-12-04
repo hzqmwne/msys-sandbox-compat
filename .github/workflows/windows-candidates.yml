@@ -48,17 +48,15 @@ jobs:
           if-no-files-found: error
 
   core:
-    if: contains(fromJSON('["core","psec","appcontainer","restrictedtoken","bare","all"]'), inputs.suite)
+    if: contains(fromJSON('["core","psec","appcontainer","restrictedtoken","bare","all","fork-soak"]'), inputs.suite)
     needs: build
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - runner: windows-11-arm
-            abi: arm64
-    name: Core / ${{ matrix.runner }}
-    runs-on: ${{ matrix.runner }}
-    timeout-minutes: 25
+        include: ${{ fromJSON(inputs.suite == 'fork-soak' && '[{"runtime":"msys2","shard":1},{"runtime":"msys2","shard":2},{"runtime":"msys2","shard":3},{"runtime":"msys2","shard":4},{"runtime":"cygwin","shard":1},{"runtime":"cygwin","shard":2}]' || '[{"runtime":"default","shard":0}]') }}
+    name: ${{ matrix.shard && format('Fork soak / {0} / {1}', matrix.runtime, matrix.shard) || 'Core / windows-11-arm' }}
+    runs-on: windows-11-arm
+    timeout-minutes: ${{ inputs.suite == 'fork-soak' && 55 || 25 }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -85,7 +83,7 @@ jobs:
         run: ./tests/ci/unpack-candidates.ps1 -Root $env:CI_ROOT
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         id: msys2
-        if: inputs.runtime == 'all' || inputs.runtime == 'msys2'
+        if: matrix.runtime == 'msys2' || (matrix.runtime == 'default' && (inputs.runtime == 'all' || inputs.runtime == 'msys2'))
         with:
           msystem: MSYS
           location: ${{ steps.workspace.outputs.root }}/msys
@@ -93,17 +91,18 @@ jobs:
           update: true
           install: perl
       - name: Prepare Cygwin
-        if: inputs.runtime != 'msys2'
+        if: matrix.runtime == 'cygwin' || (matrix.runtime == 'default' && inputs.runtime != 'msys2')
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
         run: |
           ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes Cygwin
       - name: Check packaged runtimes
+        if: inputs.suite != 'fork-soak'
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
-          HOST_ABI: ${{ matrix.abi }}
+          HOST_ABI: arm64
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location || steps.workspace.outputs.root }}
           CI_SUITE: ${{ inputs.suite }}
           CI_RUNTIME: ${{ inputs.runtime }}
@@ -119,10 +118,28 @@ jobs:
             Environment=$environment[$env:CI_SUITE]; Runtime=$runtime[$env:CI_RUNTIME]; EvidenceDirectory='build/evidence';
             Expanded=($env:CI_SUITE -eq 'all')}
           ./tests/ci/test-matrix.ps1 @argsForMatrix
+      - name: Run paired native PSEC fork soak
+        if: inputs.suite == 'fork-soak'
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location || steps.workspace.outputs.root }}
+          SOAK_RUNTIME: ${{ matrix.runtime }}
+        run: |
+          $root = $env:CI_ROOT
+          $runtimeRoot = Join-Path $root 'runtimes/cygwin'
+          if ($env:SOAK_RUNTIME -eq 'msys2') {
+            $runtimeRoot = $env:MSYS2_ROOT
+            $installed = & (Join-Path $runtimeRoot 'usr/bin/pacman.exe') -Q msys2-runtime
+            if ($LASTEXITCODE -or $installed -cne 'msys2-runtime 3.6.12-1') { throw "Unexpected MSYS2 runtime: $installed" }
+          }
+          ./tests/ci/run-fork-soak.ps1 -PackageDirectory "$root/packages/arm64" -RuntimeRoot $runtimeRoot `
+              -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" -WorkDirectory "$root/soak" `
+              -EvidenceDirectory 'build/evidence' -Lanes 4 -Rounds 100 -ThreadForks 20
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: compatibility-${{ matrix.abi }}-evidence
+          name: ${{ matrix.shard && format('fork-soak-{0}-{1}', matrix.runtime, matrix.shard) || 'compatibility-arm64-evidence' }}
           path: build/evidence/
           if-no-files-found: ignore
 
