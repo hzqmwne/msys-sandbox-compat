@@ -34,7 +34,7 @@ constexpr char options_help[] =
     "      conpty                     Start an inner ConPTY with VT input on stdin.\n"
     "  --conpty-size=COLSxROWS         Use a fixed inner ConPTY size.\n"
     "  --native-relay=on|off          Relay through native processes (default: on).\n"
-    "  --disable-modules=NAME[,NAME...]  Disable compatibility modules.\n"
+    "  --modules=NAME:MODE[,NAME:MODE...]  Set module modes (auto, on, off).\n"
     "  --log-level=off|error|warning|info|trace  Set diagnostic level (default: off).\n"
     "  --log-file=FILE               Append UTF-8 diagnostics to FILE instead of stderr.\n";
 
@@ -83,18 +83,29 @@ uint32_t module_option(std::wstring_view name) {
     return 0;
 }
 
-uint32_t module_list(std::wstring_view list) {
-    uint32_t modules = 0;
+void parse_modules(std::wstring_view list, ModulePolicy &policy, uint32_t &specified) {
     for (;;) {
         const auto comma = list.find(L',');
-        const auto name = list.substr(0, comma);
+        const auto entry = list.substr(0, comma);
+        const auto colon = entry.find(L':');
+        if (colon == 0 || colon == std::wstring_view::npos)
+            throw UsageError("--modules expects NAME:MODE");
+        const auto name = entry.substr(0, colon);
+        const auto mode = entry.substr(colon + 1);
         const auto module = module_option(name);
         if (!module)
-            throw UsageError(name.empty() ? "empty name in --disable-modules"
-                                          : "unknown compatibility module: " + fs::path(name).u8string());
-        modules |= module;
+            throw UsageError("unknown compatibility module: " + fs::path(name).u8string());
+        if (mode != L"auto" && mode != L"on" && mode != L"off")
+            throw UsageError("--modules mode must be auto, on or off");
+        const auto on = mode == L"on" ? module : 0;
+        const auto off = mode == L"off" ? module : 0;
+        if ((specified & module) && ((policy.on & module) != on || (policy.off & module) != off))
+            throw UsageError("conflicting modes for module: " + fs::path(name).u8string());
+        specified |= module;
+        policy.on |= on;
+        policy.off |= off;
         if (comma == std::wstring_view::npos)
-            return modules;
+            return;
         list.remove_prefix(comma + 1);
     }
 }
@@ -125,7 +136,8 @@ int wmain(int argc, wchar_t **argv) try {
     bool fixed_terminal_size = false;
     bool enable_native_relay = false;
     bool disable_native_relay = false;
-    uint32_t disabled_modules = 0;
+    ModulePolicy module_policy;
+    uint32_t specified_modules = 0;
     std::wstring input_script;
     COORD terminal_size{100, 30};
     StandardHandles stdio{GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE),
@@ -167,9 +179,9 @@ int wmain(int argc, wchar_t **argv) try {
             enable_native_relay |= value == L"on";
             disable_native_relay |= value == L"off";
             ++first;
-        } else if (key == L"--disable-modules" && equals != std::wstring_view::npos) {
+        } else if (key == L"--modules" && equals != std::wstring_view::npos) {
             explicit_options = true;
-            disabled_modules |= module_list(value);
+            parse_modules(value, module_policy, specified_modules);
             ++first;
         } else if (key == L"--conpty-size" && equals != std::wstring_view::npos) {
             if (session_owner || !parse_terminal_size(value, terminal_size))
@@ -196,14 +208,6 @@ int wmain(int argc, wchar_t **argv) try {
         } else if (allow_legacy_cli && option == L"--no-native-relay") {
             disable_native_relay = true;
             ++first;
-        } else if (allow_legacy_cli && option == L"--disable-module") {
-            if (first + 1 >= argc)
-                throw std::runtime_error("--disable-module requires a module name");
-            const auto module = module_option(argv[first + 1]);
-            if (!module)
-                throw std::runtime_error("unknown compatibility module");
-            disabled_modules |= module;
-            first += 2;
         } else if (allow_legacy_cli && option == L"--conpty") {
             force_conpty = true;
             ++first;
@@ -246,7 +250,7 @@ int wmain(int argc, wchar_t **argv) try {
         throw std::runtime_error("--no-conpty conflicts with --conpty or --conpty-script");
     if (enable_native_relay && disable_native_relay)
         throw std::runtime_error("--no-native-relay conflicts with --native-relay");
-    const bool propagation_disabled = (disabled_modules & bit(Module::propagation)) != 0;
+    const bool propagation_disabled = (module_policy.enabled() & bit(Module::propagation)) == 0;
     if (separated && enable_native_relay && propagation_disabled)
         throw UsageError("--native-relay=on requires the propagation module");
     if (enable_native_relay && propagation_disabled)
@@ -281,9 +285,11 @@ int wmain(int argc, wchar_t **argv) try {
     if (inherited) {
         if (disable_native_relay)
             throw std::runtime_error("--no-native-relay conflicts with inherited relay");
-        if (disabled_modules & ~inherited->disabled_modules)
-            throw std::runtime_error("module options conflict with inherited relay");
-        disabled_modules = inherited->disabled_modules;
+        const auto &parent_policy = inherited->module_policy;
+        if (specified_modules & ((module_policy.on ^ parent_policy.on) |
+                                 (module_policy.off ^ parent_policy.off)))
+            throw UsageError("module options conflict with inherited relay");
+        module_policy = parent_policy;
         if (inherited->trace_file)
             CloseHandle(inherited->trace_file);
         configure_agent_log(*inherited, trace || (!separated && inherited->trace));
@@ -291,7 +297,7 @@ int wmain(int argc, wchar_t **argv) try {
     } else {
         state = std::make_unique<AgentState>();
         state->native_relay = native_relay;
-        state->disabled_modules = disabled_modules;
+        state->module_policy = module_policy;
         if (state->modules()) {
             state->api = resolve_api(*state);
             configure_agent_log(*state, trace);
@@ -343,15 +349,18 @@ int wmain(int argc, wchar_t **argv) try {
         session_command += session_stdio.prepare(
             stdio, auto_conpty ? console : ConsoleStreams{true, true, true});
         session_command += native_relay ? L" --native-relay=on" : L" --native-relay=off";
-        std::wstring disabled_names;
-        for (const auto &option : module_options)
-            if (disabled_modules & bit(option.module)) {
-                if (!disabled_names.empty())
-                    disabled_names += L',';
-                disabled_names += option.name;
-            }
-        if (!disabled_names.empty())
-            session_command += L" --disable-modules=" + disabled_names;
+        std::wstring module_modes;
+        for (const auto &option : module_options) {
+            const auto module = bit(option.module);
+            if (!((module_policy.on | module_policy.off) & module))
+                continue;
+            if (!module_modes.empty())
+                module_modes += L',';
+            module_modes += option.name;
+            module_modes += (module_policy.on & module) ? L":on" : L":off";
+        }
+        if (!module_modes.empty())
+            session_command += L" --modules=" + module_modes;
         session_command += std::wstring(L" --log-level=") +
                            log_names[static_cast<size_t>(log_level)];
         if (host_log_file())

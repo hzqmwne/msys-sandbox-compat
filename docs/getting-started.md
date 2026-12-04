@@ -59,7 +59,7 @@ Launcher diagnostics default to `off` for both executables. Set `--log-level=err
 
 ### Compatibility modules
 
-All MSYS compatibility modules are enabled by default. To compare behavior, disable selected modules with `--disable-modules=NAME[,NAME...]`, for example `--disable-modules=dll-placement,exe-placement`. The demo equivalent is `-DisableModule dll-placement,exe-placement`. The choice applies to the current launch and its prepared descendants.
+Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. `auto` uses the default policy, which enables all current modules for MSYS targets. `on` enables a module where applicable and `off` disables it. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Prepared descendants inherit the policy.
 
 | Module | What disabling it skips |
 |---|---|

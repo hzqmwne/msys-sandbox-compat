@@ -14,7 +14,7 @@ if (@(Get-ChildItem -LiteralPath $deployment -Force).Count -ne 1) {
     throw 'The test deployment must contain only shim.exe'
 }
 
-foreach ($case in @(@('-h', '--disable-modules'), @('--help', '--disable-modules'), @('--version', '^\d+\.\d+\.\d+'))) {
+foreach ($case in @(@('-h', '--modules='), @('--help', '--modules='), @('--version', '^\d+\.\d+\.\d+'))) {
     $result = Invoke-TestProcess (New-TestProcessInfo $shim @($case[0]) $state)
     if ($result.ExitCode -ne 0 -or $result.Error -or $result.Output -notmatch $case[1]) {
         throw "Expected $($case[0]) on stdout with exit 0"
@@ -30,8 +30,20 @@ foreach ($size in '0x24','80x32768','4294967297x24','80x24extra') {
         throw "Expected the launcher to reject ConPTY dimensions $size"
     }
 }
+$moduleArguments = @(
+    @('--modules=ipc', 'expects NAME:MODE'),
+    @('--modules=ipc:invalid', 'mode must be auto, on or off'),
+    @('--modules=ipc:auto,ipc:off', 'conflicting modes for module'),
+    @('--modules=ipc:on,', 'expects NAME:MODE')
+)
+foreach ($case in $moduleArguments) {
+    $result = Invoke-TestProcess (New-TestProcessInfo $shim @($case[0],'--','cmd.exe') $state)
+    if ($result.ExitCode -ne 2 -or $result.Error -notmatch $case[1]) {
+        throw "Expected the launcher to reject $($case[0])"
+    }
+}
 $info = New-TestProcessInfo $shim @() $state
-$info.Arguments = '--disable-modules=ipc,heap-window --conpty-size=80x24 -- cmd /d /c "exit 37"'
+$info.Arguments = '--modules=ipc:off,heap-window:off --conpty-size=80x24 -- cmd /d /c "exit 37"'
 $result = Invoke-TestProcess $info
 if ($result.ExitCode -ne 37 -or $result.Error -or $result.Output) {
     throw 'The original cmd tail must be forwarded without shim output'

@@ -57,7 +57,7 @@ shim 可用普通令牌或在既有受限上下文中调用。`--` 后的原生�
 
 ### 兼容模块对照
 
-MSYS 兼容模块默认全部启用。用 `--disable-modules=NAME[,NAME...]` 关闭指定模块，例如 `--disable-modules=dll-placement,exe-placement`。演示脚本对应 `-DisableModule dll-placement,exe-placement`。开关对本次启动和兼容层传播到的后代有效。
+使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。`auto` 使用默认策略，当前会为 MSYS 目标启用所有模块。`on` 在适用时启用模块，`off` 关闭模块。例如 `--modules=dll-placement:off,exe-placement:off` 可关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。兼容层传播到的后代继承该策略。
 
 | 模块名 | 关闭时跳过的处理 |
 |---|---|
