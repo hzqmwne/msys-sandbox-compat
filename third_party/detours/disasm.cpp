@@ -174,6 +174,7 @@ class CDetourDis
   public:
     struct COPYENTRY;
     typedef const COPYENTRY * REFCOPYENTRY;
+    PBYTE CopyEntry(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc);
 
     typedef PBYTE (CDetourDis::* COPYFUNC)(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc);
 
@@ -367,6 +368,43 @@ CDetourDis::CDetourDis(_Out_opt_ PBYTE *ppbTarget, _Out_opt_ LONG *plExtra) :
     *m_plExtra = 0;
 }
 
+PBYTE CDetourDis::CopyEntry(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
+{
+#if defined(_M_ARM64EC) && defined(MSYS_COMPAT_DETOURS_X64)
+    // The freestanding agent's checker accepts native API calls and its
+    // trampolines. Dispatch this closed opcode table with direct calls.
+#define COPY_DIRECT(method) if (pEntry->pfCopy == &CDetourDis::method) return method(pEntry, pbDst, pbSrc)
+    COPY_DIRECT(CopyBytes);
+    COPY_DIRECT(CopyBytesJump);
+    COPY_DIRECT(CopyBytesPrefix);
+    COPY_DIRECT(CopyBytesSegment);
+    COPY_DIRECT(CopyBytesRax);
+    COPY_DIRECT(CopyF2);
+    COPY_DIRECT(CopyF3);
+    COPY_DIRECT(Copy0F);
+    COPY_DIRECT(Copy0F78);
+    COPY_DIRECT(Copy0F00);
+    COPY_DIRECT(Copy0FB8);
+    COPY_DIRECT(Copy66);
+    COPY_DIRECT(Copy67);
+    COPY_DIRECT(CopyF6);
+    COPY_DIRECT(CopyF7);
+    COPY_DIRECT(CopyFF);
+    COPY_DIRECT(CopyC7);
+    COPY_DIRECT(CopyVex2);
+    COPY_DIRECT(CopyVex3);
+    COPY_DIRECT(CopyEvex);
+    COPY_DIRECT(CopyXop);
+    COPY_DIRECT(CopyRex2);
+    COPY_DIRECT(Invalid);
+#undef COPY_DIRECT
+    return Invalid(pEntry, pbDst, pbSrc);
+#else
+    return (this->*pEntry->pfCopy)(pEntry, pbDst, pbSrc);
+#endif
+}
+
+
 PBYTE CDetourDis::CopyInstruction(PBYTE pbDst, PBYTE pbSrc)
 {
     // Configure scratch areas if real areas are not available.
@@ -385,7 +423,7 @@ PBYTE CDetourDis::CopyInstruction(PBYTE pbDst, PBYTE pbSrc)
     // and figure out what the target of the instruction is if any.
     //
     REFCOPYENTRY pEntry = &s_rceCopyTable[pbSrc[0]];
-    return (this->*pEntry->pfCopy)(pEntry, pbDst, pbSrc);
+    return CopyEntry(pEntry, pbDst, pbSrc);
 }
 
 PBYTE CDetourDis::CopyBytes(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
@@ -487,7 +525,7 @@ PBYTE CDetourDis::CopyBytesPrefix(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
 {
     pbDst[0] = pbSrc[0];
     pEntry = &s_rceCopyTable[pbSrc[1]];
-    return (this->*pEntry->pfCopy)(pEntry, pbDst + 1, pbSrc + 1);
+    return CopyEntry(pEntry, pbDst + 1, pbSrc + 1);
 }
 
 PBYTE CDetourDis::CopyBytesSegment(REFCOPYENTRY, PBYTE pbDst, PBYTE pbSrc)
@@ -772,7 +810,7 @@ PBYTE CDetourDis::Copy0F(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
 #endif
     pbDst[0] = pbSrc[0];
     pEntry = &s_rceCopyTable0F[pbSrc[1]];
-    return (this->*pEntry->pfCopy)(pEntry, pbDst + 1, pbSrc + 1);
+    return CopyEntry(pEntry, pbDst + 1, pbSrc + 1);
 }
 
 PBYTE CDetourDis::Copy0F78(REFCOPYENTRY, PBYTE pbDst, PBYTE pbSrc)
@@ -790,7 +828,7 @@ PBYTE CDetourDis::Copy0F78(REFCOPYENTRY, PBYTE pbDst, PBYTE pbSrc)
 
     REFCOPYENTRY const pEntry = ((m_bF2 || m_bOperandOverride) ? &extrq_insertq : &vmread);
 
-    return (this->*pEntry->pfCopy)(pEntry, pbDst, pbSrc);
+    return CopyEntry(pEntry, pbDst, pbSrc);
 }
 
 PBYTE CDetourDis::Copy0F00(REFCOPYENTRY, PBYTE pbDst, PBYTE pbSrc)
@@ -802,7 +840,7 @@ PBYTE CDetourDis::Copy0F00(REFCOPYENTRY, PBYTE pbDst, PBYTE pbSrc)
     static const COPYENTRY jmpe = /* B8 */ ENTRY_CopyBytes2ModDynamic; // jmpe/6 x86-on-IA64 syscalls
 
     REFCOPYENTRY const pEntry = (((6 << 3) == ((7 << 3) & pbSrc[1])) ?  &jmpe : &other);
-    return (this->*pEntry->pfCopy)(pEntry, pbDst, pbSrc);
+    return CopyEntry(pEntry, pbDst, pbSrc);
 }
 
 PBYTE CDetourDis::Copy0FB8(REFCOPYENTRY, PBYTE pbDst, PBYTE pbSrc)
@@ -812,7 +850,7 @@ PBYTE CDetourDis::Copy0FB8(REFCOPYENTRY, PBYTE pbDst, PBYTE pbSrc)
     static const COPYENTRY popcnt = /* B8 */ ENTRY_CopyBytes2Mod;
     static const COPYENTRY jmpe = /* B8 */ ENTRY_CopyBytes3Or5Dynamic; // jmpe x86-on-IA64 syscalls
     REFCOPYENTRY const pEntry = m_bF3 ? &popcnt : &jmpe;
-    return (this->*pEntry->pfCopy)(pEntry, pbDst, pbSrc);
+    return CopyEntry(pEntry, pbDst, pbSrc);
 }
 
 PBYTE CDetourDis::Copy66(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
@@ -848,7 +886,7 @@ PBYTE CDetourDis::CopyF6(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
     // now documented in both manuals).
     if (0x00 == (0x30 & pbSrc[1])) {    // reg(bits 543) of ModR/M == 000 or 001
         static const COPYENTRY ce = /* f6 */ ENTRY_CopyBytes2Mod1;
-        return (this->*ce.pfCopy)(&ce, pbDst, pbSrc);
+        return CopyEntry(&ce, pbDst, pbSrc);
     }
     // DIV /6
     // IDIV /7
@@ -858,7 +896,7 @@ PBYTE CDetourDis::CopyF6(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
     // NOT /2
 
     static const COPYENTRY ce = /* f6 */ ENTRY_CopyBytes2Mod;
-    return (this->*ce.pfCopy)(&ce, pbDst, pbSrc);
+    return CopyEntry(&ce, pbDst, pbSrc);
 }
 
 PBYTE CDetourDis::CopyF7(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
@@ -868,7 +906,7 @@ PBYTE CDetourDis::CopyF7(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
     // TEST WORD /0 and /1 (see CopyF6 for /1 rationale).
     if (0x00 == (0x30 & pbSrc[1])) {    // reg(bits 543) of ModR/M == 000 or 001
         static const COPYENTRY ce = /* f7 */ ENTRY_CopyBytes2ModOperand;
-        return (this->*ce.pfCopy)(&ce, pbDst, pbSrc);
+        return CopyEntry(&ce, pbDst, pbSrc);
     }
 
     // DIV /6
@@ -878,7 +916,7 @@ PBYTE CDetourDis::CopyF7(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
     // NEG /3
     // NOT /2
     static const COPYENTRY ce = /* f7 */ ENTRY_CopyBytes2Mod;
-    return (this->*ce.pfCopy)(&ce, pbDst, pbSrc);
+    return CopyEntry(&ce, pbDst, pbSrc);
 }
 
 PBYTE CDetourDis::CopyFF(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
@@ -893,7 +931,7 @@ PBYTE CDetourDis::CopyFF(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
     (void)pEntry;
 
     static const COPYENTRY ce = /* ff */ ENTRY_CopyBytes2Mod;
-    PBYTE pbOut = (this->*ce.pfCopy)(&ce, pbDst, pbSrc);
+    PBYTE pbOut = CopyEntry(&ce, pbDst, pbSrc);
 
 #ifndef MSYS_COMPAT_DETOURS_X64
     BYTE const b1 = pbSrc[1];
@@ -942,11 +980,11 @@ PBYTE CDetourDis::CopyC7(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
     // It has a relative displacement that must be relocated like CALL/JMP.
     if (0x38 == (0x38 & pbSrc[1])) {    // reg(bits 543) of ModR/M == 111
         static const COPYENTRY ce = /* c7 /7 */ { 6, 4, 0, 2, 0, &CDetourDis::CopyBytes };
-        return (this->*ce.pfCopy)(&ce, pbDst, pbSrc);
+        return CopyEntry(&ce, pbDst, pbSrc);
     }
     // MOV /0 r/m, imm16/32
     static const COPYENTRY ce = /* c7 /0 */ ENTRY_CopyBytes2ModOperand;
-    return (this->*ce.pfCopy)(&ce, pbDst, pbSrc);
+    return CopyEntry(&ce, pbDst, pbSrc);
 }
 
 PBYTE CDetourDis::CopyVexEvexCommon(BYTE m, PBYTE pbDst, PBYTE pbSrc, BYTE p, BYTE fp16)
@@ -977,13 +1015,13 @@ PBYTE CDetourDis::CopyVexEvexCommon(BYTE m, PBYTE pbDst, PBYTE pbSrc, BYTE p, BY
     default: return Invalid(&ceInvalid, pbDst, pbSrc);
     case 5:  // MAP5 (FP16) - opcode structure mirrors 0F (MAP1).
     case 1:  pEntry = &s_rceCopyTable0F[pbSrc[0]];
-             return (this->*pEntry->pfCopy)(pEntry, pbDst, pbSrc);
+             return CopyEntry(pEntry, pbDst, pbSrc);
     case 6:  // MAP6 (FP16) - opcode structure mirrors 0F 38 (MAP2).
     case 2:  return CopyBytes(&ceF38, pbDst, pbSrc);
     case 3:  return CopyBytes(&ceF3A, pbDst, pbSrc);
     case 4:  // MAP4 (APX) - promoted legacy MAP0 instructions.
              pEntry = &s_rceCopyTable[pbSrc[0]];
-             return (this->*pEntry->pfCopy)(pEntry, pbDst, pbSrc);
+             return CopyEntry(pEntry, pbDst, pbSrc);
     }
 }
 
@@ -1004,7 +1042,7 @@ PBYTE CDetourDis::CopyVex3(REFCOPYENTRY, PBYTE pbDst, PBYTE pbSrc)
     const static COPYENTRY ceLES = /* C4 */ ENTRY_CopyBytes2Mod;
     if ((pbSrc[1] & 0xC0) != 0xC0) {
         REFCOPYENTRY pEntry = &ceLES;
-        return (this->*pEntry->pfCopy)(pEntry, pbDst, pbSrc);
+        return CopyEntry(pEntry, pbDst, pbSrc);
     }
 #endif
     pbDst[0] = pbSrc[0];
@@ -1049,7 +1087,7 @@ PBYTE CDetourDis::CopyVex2(REFCOPYENTRY, PBYTE pbDst, PBYTE pbSrc)
     const static COPYENTRY ceLDS = /* C5 */ ENTRY_CopyBytes2Mod;
     if ((pbSrc[1] & 0xC0) != 0xC0) {
         REFCOPYENTRY pEntry = &ceLDS;
-        return (this->*pEntry->pfCopy)(pEntry, pbDst, pbSrc);
+        return CopyEntry(pEntry, pbDst, pbSrc);
     }
 #endif
     pbDst[0] = pbSrc[0];
@@ -1151,11 +1189,11 @@ PBYTE CDetourDis::CopyRex2(REFCOPYENTRY pEntry, PBYTE pbDst, PBYTE pbSrc)
     PBYTE pbOut;
     if (payload & 0x80) { // M bit (bit 7) - MAP1
         REFCOPYENTRY pEntry2 = &s_rceCopyTable0F[pbSrc[2]];
-        pbOut = (this->*pEntry2->pfCopy)(pEntry2, pbDst + 2, pbSrc + 2);
+        pbOut = CopyEntry(pEntry2, pbDst + 2, pbSrc + 2);
     }
     else { // MAP0
         REFCOPYENTRY pEntry2 = &s_rceCopyTable[pbSrc[2]];
-        pbOut = (this->*pEntry2->pfCopy)(pEntry2, pbDst + 2, pbSrc + 2);
+        pbOut = CopyEntry(pEntry2, pbDst + 2, pbSrc + 2);
     }
 
     // JMPABS: REX2 with payload=0x00 (M=0, W=0, all ext bits 0) and opcode A1.

@@ -268,7 +268,11 @@ NTSTATUS write_entry_detour(AgentState &state, PVOID entry, const BYTE *source,
     const HookRequest request{target, stub, stub + offsetof(DllEntryDetour, trampoline),
                               source, hook_source_bytes};
     HookPlan plan{};
+    const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
+    agent_log(state, "dllentry planning detour pid", pid);
     const auto error = plan_inline_hook(request, plan);
+    if (error == HookPlanError::none)
+        agent_log(state, "dllentry detour planned pid", pid);
     auto status = status_not_supported;
     if (error == HookPlanError::none) {
         memcpy(detour.trampoline, plan.trampoline, sizeof(detour.trampoline));
