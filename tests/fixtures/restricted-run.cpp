@@ -89,6 +89,18 @@ int wmain(int argc, wchar_t **argv) try {
     if (argc < 4 || (std::wstring(argv[1]) != L"write" && std::wstring(argv[1]) != L"full"))
         return 2;
     bool write_only = std::wstring(argv[1]) == L"write";
+    DWORD timeout = 90000;
+    int command_index = 3;
+    const std::wstring timeout_option(argv[command_index]);
+    const std::wstring timeout_prefix = L"--timeout-ms=";
+    if (timeout_option.rfind(timeout_prefix, 0) == 0) {
+        const auto milliseconds = timeout_option.substr(timeout_prefix.size());
+        check(!milliseconds.empty() && milliseconds.find_first_not_of(L"0123456789") == std::wstring::npos,
+              "invalid timeout");
+        timeout = std::stoul(milliseconds);
+        ++command_index;
+        check(timeout > 0 && timeout <= 3600000 && command_index < argc, "invalid timeout or missing command");
+    }
     auto workspace = std::filesystem::absolute(argv[2]);
     check(std::filesystem::is_directory(workspace) &&
               std::filesystem::exists(workspace / L".restricted-fixture") &&
@@ -164,8 +176,8 @@ int wmain(int argc, wchar_t **argv) try {
           "restricted non-AppContainer token");
     fprintf(stderr, "[restricted] mode=%ls flags=%lx restricting=4 appcontainer=0 default=%ls\n",
             argv[1], flags, object_sddl.c_str());
-    std::wstring command = quote(argv[3]);
-    for (int i = 4; i < argc; ++i)
+    std::wstring command = quote(argv[command_index]);
+    for (int i = command_index + 1; i < argc; ++i)
         command += L" " + quote(argv[i]);
     STARTUPINFOW startup{sizeof(startup)};
     startup.dwFlags = STARTF_USESTDHANDLES;
@@ -179,7 +191,7 @@ int wmain(int argc, wchar_t **argv) try {
     limits.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE;
     check(SetInformationJobObject(job, JobObjectExtendedLimitInformation, &limits, sizeof(limits)),
           "fixture job limits");
-    check(CreateProcessAsUserW(restricted, argv[3], command.data(), &attributes, &attributes, TRUE,
+    check(CreateProcessAsUserW(restricted, argv[command_index], command.data(), &attributes, &attributes, TRUE,
                                CREATE_SUSPENDED | CREATE_NO_WINDOW, nullptr, workspace.c_str(),
                                &startup, &child),
           "create restricted workload");
@@ -188,7 +200,7 @@ int wmain(int argc, wchar_t **argv) try {
         check(FALSE, "assign fixture job");
     }
     check(ResumeThread(child.hThread) != DWORD(-1), "resume fixture workload");
-    DWORD waited = WaitForSingleObject(child.hProcess, 90000);
+    DWORD waited = WaitForSingleObject(child.hProcess, timeout);
     if (waited != WAIT_OBJECT_0)
         TerminateJobObject(job, 4);
     DWORD result = 4;

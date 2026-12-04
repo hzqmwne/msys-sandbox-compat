@@ -142,3 +142,11 @@ jobs:
       suite: ${{ inputs.suite }}
       git_release_tag: ${{ inputs.git_release_tag }}
       git_release_sha256: ${{ inputs.git_release_sha256 }}
+
+  workloads:
+    if: inputs.suite == 'fork-stress' || inputs.suite == 'msys2-build' || inputs.suite == 'all'
+    needs: build
+    uses: ./.github/workflows/windows-workloads.yml
+    with:
+      suite: ${{ inputs.suite }}
+      runtime: ${{ inputs.runtime }}

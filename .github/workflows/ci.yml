@@ -9,7 +9,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, all]
+        options: [core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-stress, msys2-build, all]
         default: core
       runtime:
         type: choice
