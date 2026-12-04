@@ -159,8 +159,15 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
             return false;
         address = next;
     }
-    if (log_free)
+    if (log_free) {
         agent_log(state, "cygheap free before original loader pid", pid());
+        agent_log(state, "cygheap pre-loader tid",
+                  reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x48)));
+        agent_log(state, "cygheap pre-loader stack base",
+                  reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(offsetof(NT_TIB, StackBase))));
+        agent_log(state, "cygheap pre-loader stack limit",
+                  reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(offsetof(NT_TIB, StackLimit))));
+    }
     return false;
 }
 
@@ -177,6 +184,31 @@ bool trace_self(AgentState &state, HANDLE process) {
     return api.query_process(process, ProcessBasicInformation, &target, sizeof(target), nullptr) >= 0 &&
            api.query_process(current_process(), ProcessBasicInformation, &self, sizeof(self), nullptr) >= 0 &&
            target.UniqueProcessId == self.UniqueProcessId;
+}
+
+void trace_caller_image(AgentState &state, const void *caller) {
+    struct MappedName {
+        UNICODE_STRING name;
+        wchar_t storage[320];
+    } mapped{};
+    const auto status = state.api.query_memory(current_process(), caller, 2, &mapped, sizeof(mapped), nullptr);
+    const auto first = reinterpret_cast<uintptr_t>(mapped.name.Buffer);
+    const auto buffer = reinterpret_cast<uintptr_t>(&mapped);
+    if (status < 0 || first < buffer || first - buffer > sizeof(mapped) ||
+        mapped.name.Length > sizeof(mapped) - (first - buffer))
+        return;
+    char filename[96] = "cygheap snapshot next syscall image ";
+    constexpr size_t prefix = sizeof("cygheap snapshot next syscall image ") - 1;
+    auto used = prefix;
+    for (unsigned i = 0; i < mapped.name.Length / sizeof(wchar_t); ++i) {
+        const auto c = mapped.name.Buffer[i];
+        if (c == L'\\')
+            used = prefix;
+        else if (used + 1 < sizeof(filename))
+            filename[used++] = c >= 0x20 && c <= 0x7e ? static_cast<char>(c) : '?';
+    }
+    filename[used] = 0;
+    agent_log(state, filename, reinterpret_cast<ULONG_PTR>(caller));
 }
 
 void trace_call_result(AgentState &state, const void *caller, NTSTATUS status, const void *output) {
@@ -210,10 +242,15 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
     auto &state = g_agent_state;
     const auto caller = _ReturnAddress();
     const bool self = trace_self(state, process);
-    if (self && trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemoryEx pid"))
+    const bool before = self &&
+        trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemoryEx pid");
+    if (before) {
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
+        trace_caller_image(state, caller);
+        agent_log(state, "cygheap snapshot next syscall allocation type", type);
+    }
     const auto status = state.api.allocate_ex(process, base, size, type, protection, parameters, count);
-    if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemoryEx pid")) {
+    if (before || (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemoryEx pid"))) {
         trace_call_result(state, caller, status, base);
         agent_log(state, "cygheap snapshot allocation type", type);
     }
