@@ -221,7 +221,31 @@ void trace_address_image(AgentState &state, const char *label, const void *addre
 void trace_factory_stack(AgentState &state) {
     register_unwind();
     PVOID frames[12]{};
-    const auto count = state.api.capture_stack(1, ARRAYSIZE(frames), frames, nullptr);
+    auto count = state.api.capture_stack(1, ARRAYSIZE(frames), frames, nullptr);
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+    if (!count) {
+        // Windows ARM64 frame records contain the preceding x29 and saved LR.
+        // Stop when a frame leaves this thread's committed stack.
+        struct Frame {
+            ULONG_PTR previous;
+            PVOID return_address;
+        };
+        auto address = static_cast<ULONG_PTR>(__getReg(29));
+        const auto low = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(offsetof(NT_TIB, StackLimit)));
+        const auto high = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(offsetof(NT_TIB, StackBase)));
+        while (count < ARRAYSIZE(frames) && high > low && address >= low &&
+               address < high && high - address >= sizeof(Frame) && !(address & 15)) {
+            Frame frame{};
+            if (state.api.read(current_process(), reinterpret_cast<void *>(address),
+                               &frame, sizeof(frame), nullptr) < 0 || !frame.return_address)
+                break;
+            frames[count++] = frame.return_address;
+            if (frame.previous <= address)
+                break;
+            address = frame.previous;
+        }
+    }
+#endif
     agent_log(state, "cygheap worker factory captured frames", count);
     for (USHORT i = 0; i < count && i < ARRAYSIZE(frames); ++i)
         trace_address_image(state, "cygheap worker factory stack image ", frames[i]);
