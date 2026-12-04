@@ -52,9 +52,9 @@ jobs:
     runs-on: ${{ fromJSON(needs.upstream-config.outputs.entry).runner }}
     timeout-minutes: 30
     env:
-      CC: ${{ fromJSON(needs.upstream-config.outputs.entry).cc }}
-      CXX: ${{ fromJSON(needs.upstream-config.outputs.entry).cxx }}
-      FC: ${{ fromJSON(needs.upstream-config.outputs.entry).fc }}
+      CC: ${{ fromJSON(needs.upstream-config.outputs.entry || '{}').cc }}
+      CXX: ${{ fromJSON(needs.upstream-config.outputs.entry || '{}').cxx }}
+      FC: ${{ fromJSON(needs.upstream-config.outputs.entry || '{}').fc }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -121,7 +121,7 @@ jobs:
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         id: msys2
         env:
-          __SETUP_MSYS2_USE_STAGING: ${{ needs.upstream-config.result == 'success' && 'true' || '' }}
+          __SETUP_MSYS2_USE_STAGING: ${{ needs.upstream-config.result == 'success' && 'true' || 'false' }}
         with:
           msystem: MSYS
           location: ${{ steps.workspace.outputs.root }}/msys
@@ -135,9 +135,9 @@ jobs:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
           HOST_ABI: ${{ matrix.abi }}
           MSYS2_ROOT: ${{ steps.msys2.outputs.msys2-location }}
-          CC: ${{ fromJSON(needs.upstream-config.outputs.entry).cc }}
-          CXX: ${{ fromJSON(needs.upstream-config.outputs.entry).cxx }}
-          FC: ${{ fromJSON(needs.upstream-config.outputs.entry).fc }}
+          CC: ${{ fromJSON(needs.upstream-config.outputs.entry || '{}').cc }}
+          CXX: ${{ fromJSON(needs.upstream-config.outputs.entry || '{}').cxx }}
+          FC: ${{ fromJSON(needs.upstream-config.outputs.entry || '{}').fc }}
         run: |
           $mode = if ($env:HOST_ABI -eq 'arm64') { 'Psec' } else { 'Token' }
           $suiteArgs = @{PackageDirectory="$env:CI_ROOT/packages/$env:HOST_ABI";
