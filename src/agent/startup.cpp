@@ -46,6 +46,7 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
             modules &= ~acl_modules;
     }
     agent_log(state, "child modules", modules);
+    trace_cygheap_window(state, true);
     if (modules & bit(Module::exe_placement)) {
         status = prepare_exe_layout(state, peb, saved_entry, base, image);
         if (status < 0)

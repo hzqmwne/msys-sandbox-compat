@@ -113,6 +113,15 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ }) {
         $caseEvidence = Join-Path $evidence "$name-$mode"
         $smokeArgs = @{PackageDirectory=$package; Version=$version; RuntimeRoot=$runtimeRoot;
             WorkDirectory=$work; EvidenceDirectory=$caseEvidence; RuntimeOnly=$true; Fork=$true}
+        if ($mode -eq 'Psec' -and $HostArchitecture -eq 'arm64' -and $name -in 'MSYS2','Cygwin') {
+            foreach ($sample in 1..8) {
+                $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "sample-$sample"
+                Invoke-MatrixCase "$name / $mode / $sample" {
+                    & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge
+                }
+            }
+            continue
+        }
         Invoke-MatrixCase "$name / $mode" {
             switch ($mode) {
                 'Bare' {
