@@ -111,7 +111,7 @@ try {
                     $result.Output -notmatch '(?m)^(not ok\b|Bail out!)' -and
                     [regex]::Matches($result.Output, '(?m)^ok \d+ - fork from a secondary POSIX thread works\r?$').Count -eq $ThreadForks
                 $native = $result.Error -match '(?m)^\[PSEC\] native contract=1\.\d+\b'
-                $diagnostic = $result.Error -match 'child_copy:|dofork|fork:? retry|fork failed|unable to remap|address mismatch|loaded to different address|resource temporarily unavailable|cygheap|child_info_fork::abort|dll allocation conflict|\[exception\]|\[image-error\]|\[fatal\]'
+                $diagnostic = $result.Error -match 'child_copy:|dofork|fork:? retry|fork failed|unable to remap|address mismatch|loaded to different address|resource temporarily unavailable|cygheap|child_info_fork::abort|(?:dll|fixed) allocation conflict|\[exception\]|\[image-error\]|\[fatal\]'
                 [pscustomobject]@{Round=$round; Variant=$variant; ExitCode=$result.ExitCode; Tap=$tap; NativePsec=$native;
                     ForkDiagnostic=$diagnostic; Passed=($result.ExitCode -eq 0 -and $tap -and $native -and !$diagnostic);
                     Milliseconds=$timer.ElapsedMilliseconds}

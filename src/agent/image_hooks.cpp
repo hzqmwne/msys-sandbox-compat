@@ -575,9 +575,9 @@ void trace_conflict_stack(AgentState &state, uintptr_t allocation, uintptr_t all
         const auto top = reinterpret_cast<uintptr_t>(tib.StackBase);
         const auto limit = reinterpret_cast<uintptr_t>(tib.StackLimit);
         if (top == allocation_end && limit >= allocation && limit < top) {
-            agent_log(state, "dll allocation conflict stack tid", reinterpret_cast<ULONG_PTR>(info.thread), true);
-            agent_log(state, "dll allocation conflict stack base", top, true);
-            agent_log(state, "dll allocation conflict stack limit", limit, true);
+            agent_log(state, "fixed allocation conflict stack tid", reinterpret_cast<ULONG_PTR>(info.thread), true);
+            agent_log(state, "fixed allocation conflict stack base", top, true);
+            agent_log(state, "fixed allocation conflict stack limit", limit, true);
             break;
         }
     }
@@ -598,8 +598,8 @@ void trace_conflict_file(AgentState &state, uintptr_t address, ULONG_PTR pid) {
         start % alignof(wchar_t) || path.name.Length % sizeof(wchar_t) ||
         path.name.Length > sizeof(path.text) - (start - first))
         return;
-    char event[104] = "dll allocation conflict occupant file ";
-    constexpr auto prefix = sizeof("dll allocation conflict occupant file ") - 1;
+    char event[104] = "fixed allocation conflict occupant file ";
+    constexpr auto prefix = sizeof("fixed allocation conflict occupant file ") - 1;
     size_t used = prefix;
     for (size_t i = 0; i < path.name.Length / sizeof(wchar_t); ++i) {
         const auto c = path.name.Buffer[i];
@@ -612,28 +612,30 @@ void trace_conflict_file(AgentState &state, uintptr_t address, ULONG_PTR pid) {
     agent_log(state, event, pid, true);
 }
 
-void trace_failed_dll_reservation(AgentState &state, HANDLE process, const PVOID *base,
+void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVOID *base,
                                   const SIZE_T *size, ULONG type, NTSTATUS status) {
     constexpr NTSTATUS conflicting_addresses = static_cast<NTSTATUS>(0xc0000018);
     constexpr uintptr_t low = 0x200000000ULL, high = 0x800000000ULL;
     const auto handoff = state.diagnostic_heap_handoff;
-    if (status != conflicting_addresses || !(type & MEM_RESERVE) || !base || !size ||
-        (handoff != DiagnosticHeapHandoff::fixed_alloc && handoff != DiagnosticHeapHandoff::dll_entry &&
-         !diagnostic_split_windows(handoff)))
+    if (status != conflicting_addresses || !(type & MEM_RESERVE) || !base || !size)
         return;
+    const bool trace_dll = handoff == DiagnosticHeapHandoff::fixed_alloc ||
+                           handoff == DiagnosticHeapHandoff::dll_entry || diagnostic_split_windows(handoff);
     const auto &api = state.api;
     const auto self = current_process();
     uintptr_t address = 0;
     SIZE_T extent = 0;
-    if (api.read(self, base, &address, sizeof(address), nullptr) < 0 || address < low || address >= high ||
+    constexpr auto userheap_start = diagnostic_address_ranges[2].begin;
+    if (api.read(self, base, &address, sizeof(address), nullptr) < 0 ||
+        (address != userheap_start && !(trace_dll && address >= low && address < high)) ||
         api.read(self, size, &extent, sizeof(extent), nullptr) < 0 || !extent || extent > UINTPTR_MAX - address ||
         !is_self_process(api, process))
         return;
 
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
-    agent_log(state, "dll allocation conflict pid", pid, true);
-    agent_log(state, "dll allocation conflict requested base", address, true);
-    agent_log(state, "dll allocation conflict requested bytes", extent, true);
+    agent_log(state, "fixed allocation conflict pid", pid, true);
+    agent_log(state, "fixed allocation conflict requested base", address, true);
+    agent_log(state, "fixed allocation conflict requested bytes", extent, true);
     const auto end = address + extent;
     for (auto at = address; at < end;) {
         MEMORY_BASIC_INFORMATION region{};
@@ -647,9 +649,9 @@ void trace_failed_dll_reservation(AgentState &state, HANDLE process, const PVOID
             continue;
         }
         const auto allocation = reinterpret_cast<uintptr_t>(region.AllocationBase);
-        agent_log(state, "dll allocation conflict occupied address", at, true);
-        agent_log(state, "dll allocation conflict allocation base", allocation, true);
-        agent_log(state, "dll allocation conflict type and state",
+        agent_log(state, "fixed allocation conflict occupied address", at, true);
+        agent_log(state, "fixed allocation conflict allocation base", allocation, true);
+        agent_log(state, "fixed allocation conflict type and state",
                   (static_cast<ULONG_PTR>(region.Type) << 32) | region.State, true);
         if (region.Type == MEM_IMAGE || region.Type == MEM_MAPPED) {
             trace_conflict_file(state, at, pid);
@@ -658,7 +660,7 @@ void trace_failed_dll_reservation(AgentState &state, HANDLE process, const PVOID
             for (unsigned index = 0; index < 8; ++index) {
                 MEMORY_BASIC_INFORMATION next{};
                 if (region.Protect & PAGE_GUARD)
-                    agent_log(state, "dll allocation conflict guard page",
+                    agent_log(state, "fixed allocation conflict guard page",
                               reinterpret_cast<uintptr_t>(region.BaseAddress), true);
                 if (api.query_memory(self, reinterpret_cast<void *>(allocation_end), 0, &next,
                                      sizeof(next), nullptr) < 0 ||
@@ -667,7 +669,7 @@ void trace_failed_dll_reservation(AgentState &state, HANDLE process, const PVOID
                 region = next;
                 allocation_end += next.RegionSize;
             }
-            agent_log(state, "dll allocation conflict allocation end", allocation_end, true);
+            agent_log(state, "fixed allocation conflict allocation end", allocation_end, true);
             trace_conflict_stack(state, allocation, allocation_end);
         }
         return;
@@ -694,7 +696,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
     const auto request = handoff_for_fixed_allocation(state, process, base, size, type);
     const auto status = state.api.allocate(process, base, zero, size, type, protection);
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemory pid");
-    trace_failed_dll_reservation(state, process, base, size, type, status);
+    trace_failed_fixed_reservation(state, process, base, size, type, status);
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemory pid")) {
         trace_call_result(state, caller, status, base);
         agent_log(state, "cygheap snapshot allocation type", type);
@@ -713,7 +715,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
     const auto request = handoff_for_fixed_allocation(state, process, base, size, type);
     const auto status = state.api.allocate_ex(process, base, size, type, protection, parameters, count);
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemoryEx pid");
-    trace_failed_dll_reservation(state, process, base, size, type, status);
+    trace_failed_fixed_reservation(state, process, base, size, type, status);
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemoryEx pid")) {
         trace_call_result(state, caller, status, base);
         agent_log(state, "cygheap snapshot allocation type", type);

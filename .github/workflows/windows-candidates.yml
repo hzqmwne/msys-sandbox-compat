@@ -53,7 +53,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.suite == 'fork-soak' && '[{"runtime":"msys2","shard":1},{"runtime":"msys2","shard":2},{"runtime":"msys2","shard":3},{"runtime":"msys2","shard":4},{"runtime":"cygwin","shard":1},{"runtime":"cygwin","shard":2},{"runtime":"git-before","shard":1},{"runtime":"git-after","shard":1}]' || '[{"runtime":"default","shard":0}]') }}
+        include: ${{ fromJSON(inputs.suite == 'fork-soak' && inputs.runtime == 'git-bash' && '[{"runtime":"git-before","shard":1},{"runtime":"git-after","shard":1}]' || inputs.suite == 'fork-soak' && '[{"runtime":"msys2","shard":1},{"runtime":"msys2","shard":2},{"runtime":"msys2","shard":3},{"runtime":"msys2","shard":4},{"runtime":"cygwin","shard":1},{"runtime":"cygwin","shard":2},{"runtime":"git-before","shard":1},{"runtime":"git-after","shard":1}]' || '[{"runtime":"default","shard":0}]') }}
     name: ${{ matrix.shard && format('Fork soak / {0} / {1}', matrix.runtime, matrix.shard) || 'Core / windows-11-arm' }}
     runs-on: windows-11-arm
     timeout-minutes: ${{ inputs.suite == 'fork-soak' && 55 || 25 }}
