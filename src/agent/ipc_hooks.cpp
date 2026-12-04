@@ -17,6 +17,57 @@ bool starts_with(const wchar_t *value, size_t size, const wchar_t *prefix) {
     return true;
 }
 
+bool is_runtime_dll_open(AgentState &state, POBJECT_ATTRIBUTES attributes) {
+    OBJECT_ATTRIBUTES object{};
+    UNICODE_STRING name{};
+    const auto self = current_process();
+    const auto &api = state.api;
+    if (!attributes || api.read(self, attributes, &object, sizeof(object), nullptr) < 0 ||
+        object.Length != sizeof(object) || !object.ObjectName ||
+        api.read(self, object.ObjectName, &name, sizeof(name), nullptr) < 0 ||
+        !name.Buffer || name.Length % sizeof(wchar_t))
+        return false;
+
+    constexpr wchar_t msys[] = L"msys-2.0.dll";
+    constexpr wchar_t cygwin[] = L"cygwin1.dll";
+    const bool is_cygwin = state.local.runtime == RuntimeKind::cygwin;
+    const auto wanted = is_cygwin ? cygwin : msys;
+    const size_t count = is_cygwin ? _countof(cygwin) - 1 : _countof(msys) - 1;
+    const size_t chars = name.Length / sizeof(wchar_t);
+    if (chars < count)
+        return false;
+
+    wchar_t tail[_countof(msys)]{};
+    const size_t prefix = chars > count ? 1 : 0;
+    if (api.read(self, name.Buffer + chars - count - prefix, tail,
+                 (count + prefix) * sizeof(wchar_t), nullptr) < 0 ||
+        (prefix && tail[0] != L'\\' && tail[0] != L'/'))
+        return false;
+    return wide_equal(tail + prefix, count, wanted, count);
+}
+
+void release_on_runtime_open(AgentState &state, POBJECT_ATTRIBUTES attributes) {
+    auto &reservation = state.local.diagnostic_openfile_reservation;
+    const auto owned = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
+    if (!owned || !is_runtime_dll_open(state, attributes) ||
+        _InterlockedCompareExchangePointer(&reservation, nullptr, owned) != owned)
+        return;
+
+    const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
+    agent_log(state, state.local.runtime == RuntimeKind::cygwin
+                       ? "openfile matched cygwin1.dll pid" : "openfile matched msys-2.0.dll pid", pid);
+    auto *base = owned;
+    SIZE_T size = 0;
+    const auto status = state.api.free(current_process(), &base, &size, MEM_RELEASE);
+    if (status < 0) {
+        _InterlockedCompareExchangePointer(&reservation, owned, nullptr);
+        agent_log(state, "openfile reservation release failed pid", pid);
+        agent_log(state, "openfile reservation release status", static_cast<ULONG>(status));
+    } else {
+        agent_log(state, "openfile reservation released pid", pid);
+    }
+}
+
 constexpr wchar_t npfs_root[] = L"\\Device\\NamedPipe";
 
 bool is_npfs_root(const UNICODE_STRING &root) {
@@ -314,7 +365,11 @@ hook_open_pipe(PHANDLE handle, ACCESS_MASK access, POBJECT_ATTRIBUTES attributes
                ULONG share, ULONG options) {
     register_unwind();
     LocalPipeName local(attributes);
-    return g_agent_state.api.open_file(handle, access, local.get(attributes), io, share, options);
+    auto &state = g_agent_state;
+    const auto status = state.api.open_file(handle, access, local.get(attributes), io, share, options);
+    if (state.diagnostic_openfile_handoff && status >= 0 && status != 0x103)
+        release_on_runtime_open(state, attributes);
+    return status;
 }
 
 extern "C" __declspec(dllexport) NTSTATUS NTAPI

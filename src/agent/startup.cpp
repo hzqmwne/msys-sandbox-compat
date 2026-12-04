@@ -54,7 +54,37 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
         if ((modules & bit(Module::propagation)) && !state.local.image.image_base)
             capture_parent_image(api, base, state.local.image);
     }
-    return install_runtime_hooks(state, selected_hooks(modules));
+    auto installed = selected_hooks(modules);
+    if (state.diagnostic_openfile_handoff && image.runtime != RuntimeKind::native &&
+        state.enabled(Module::ipc))
+        installed |= bit(HookId::pipe_open);
+    return install_runtime_hooks(state, installed);
+}
+void reserve_until_runtime_open(AgentState &state) {
+    if (!state.diagnostic_openfile_handoff || state.local.runtime == RuntimeKind::native ||
+        !state.enabled(Module::ipc))
+        return;
+
+    constexpr uintptr_t low = 0x800000000ULL;
+    constexpr SIZE_T extent = 0x800000000ULL;
+    const auto self = current_process();
+    const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
+    auto *base = reinterpret_cast<void *>(low);
+    auto size = extent;
+    const auto status = state.api.allocate(self, &base, 0, &size, MEM_RESERVE, PAGE_NOACCESS);
+    if (status < 0) {
+        agent_log(state, "openfile reservation skipped pid", pid);
+        agent_log(state, "openfile reservation skip status", static_cast<ULONG>(status));
+        return;
+    }
+    if (reinterpret_cast<uintptr_t>(base) != low || size != extent) {
+        size = 0;
+        state.api.free(self, &base, &size, MEM_RELEASE);
+        agent_log(state, "openfile reservation unexpected range pid", pid);
+        return;
+    }
+    _InterlockedCompareExchangePointer(&state.local.diagnostic_openfile_reservation, base, nullptr);
+    agent_log(state, "openfile reservation owned pid", pid);
 }
 } // namespace
 
@@ -80,5 +110,6 @@ extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, vo
         __fastfail(FAST_FAIL_FATAL_APP_EXIT);
     }
     trace_cygheap_window(state, "cygheap occupied before original loader pid", true);
+    reserve_until_runtime_open(state);
     reinterpret_cast<decltype(&start_agent)>(entry)(saved, arg2, arg3, arg4);
 }

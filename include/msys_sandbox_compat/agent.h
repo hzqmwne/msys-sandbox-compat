@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 15;
+constexpr uint32_t agent_abi = 17;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -113,6 +113,7 @@ struct ParentStartData {
 struct ProcessState {
     volatile LONG unwind_state;
     volatile LONG diagnostic_observed;
+    PVOID volatile diagnostic_openfile_reservation;
     RuntimeKind runtime;
     BYTE loader_entry[hook_patch_bytes];
     PVOID volatile object_security;
@@ -129,7 +130,7 @@ using AgentPayloads = AgentPayload[agent_payload_count];
 struct AgentState {
     uint32_t trace;
     uint32_t native_relay;
-    uint32_t diagnostic_keep_cygheap;
+    uint32_t diagnostic_openfile_handoff;
     uintptr_t self_base;
     uint32_t self_size;
     uintptr_t ntdll_base;

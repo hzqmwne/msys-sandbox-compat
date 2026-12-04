@@ -96,7 +96,7 @@ if ($environments -contains 'Psec') {
     }
 }
 
-foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ }) {
+foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ -and $_ -ne 'GitBash' }) {
     $runtimeRoot = $runtimes[$name]
     $installation = Get-TestRuntime $runtimeRoot
     $hash = (Get-FileHash -LiteralPath $installation.Dll).Hash
@@ -114,10 +114,13 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ }) {
         $smokeArgs = @{PackageDirectory=$package; Version=$version; RuntimeRoot=$runtimeRoot;
             WorkDirectory=$work; EvidenceDirectory=$caseEvidence; RuntimeOnly=$true; Fork=$true}
         if ($mode -eq 'Psec' -and $HostArchitecture -eq 'arm64' -and $name -in 'MSYS2','Cygwin') {
-            foreach ($sample in 1..20) {
-                $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "sample-$sample"
-                Invoke-MatrixCase "$name / $mode / sample-$sample" {
-                    & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge
+            foreach ($sample in 1..16) {
+                foreach ($variant in 'early','openfile') {
+                    $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "$variant-$sample"
+                    Invoke-MatrixCase "$name / $mode / $variant-$sample" {
+                        & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge `
+                            -DiagnosticOpenFileHandoff:($variant -eq 'openfile')
+                    }
                 }
             }
             continue

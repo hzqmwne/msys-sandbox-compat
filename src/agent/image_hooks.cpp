@@ -98,7 +98,9 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
             agent_log(state, "cygheap snapshot query status", static_cast<ULONG>(status));
             return false;
         }
-        if (info.State != MEM_FREE) {
+        const auto held = _InterlockedCompareExchangePointer(
+            &state.local.diagnostic_openfile_reservation, nullptr, nullptr);
+        if (info.State != MEM_FREE && (!held || info.AllocationBase != held)) {
             if (_InterlockedExchange(&observed, 1))
                 return false;
             agent_log(state, phase, pid());

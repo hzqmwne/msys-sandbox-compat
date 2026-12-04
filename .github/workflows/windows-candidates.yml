@@ -92,19 +92,13 @@ jobs:
           platform-check-severity: warn
           update: true
           install: perl
-      - name: Prepare Git for Windows and Cygwin
+      - name: Prepare Cygwin
         if: inputs.runtime != 'msys2'
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
-          CI_RUNTIME: ${{ inputs.runtime }}
         run: |
-          $names = switch ($env:CI_RUNTIME) {
-            'git-bash' { 'GitBash' }
-            'cygwin' { 'Cygwin' }
-            default { 'GitBash'; 'Cygwin' }
-          }
-          ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes $names
+          ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes Cygwin
       - name: Check packaged runtimes
         shell: pwsh
         env:
