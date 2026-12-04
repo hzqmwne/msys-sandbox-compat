@@ -141,11 +141,11 @@ jobs:
         run: |
           $root = $env:CI_ROOT
           $runtimeRoot = Join-Path $root 'runtimes/cygwin'
-          $variants = @('alloc','split','three')
+          $variants = @('split','three','placeholder')
           $rounds = 150
           if ($env:SOAK_RUNTIME -like 'git-*') {
             $runtimeRoot = Join-Path $root 'runtimes/git'
-            $variants = @('raw','plain','three')
+            $variants = @('raw','three','placeholder')
             $rounds = 30
           }
           if ($env:SOAK_RUNTIME -eq 'msys2') {

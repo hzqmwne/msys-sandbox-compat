@@ -9,10 +9,10 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 22;
+constexpr uint32_t agent_abi = 23;
 
 enum class DiagnosticHeapHandoff : uint32_t {
-    early, open_file, map_view, dll_entry, fixed_alloc, split_heap, three_windows
+    early, open_file, map_view, dll_entry, fixed_alloc, split_heap, three_windows, placeholder
 };
 constexpr uintptr_t diagnostic_heap_base = 0x800000000ULL;
 constexpr SIZE_T diagnostic_heap_extent = 0x800000000ULL;
@@ -151,7 +151,17 @@ struct DiagnosticReservation {
     volatile LONG releasing;
 };
 
+constexpr size_t diagnostic_placeholder_capacity = 128;
+
+struct DiagnosticPlaceholderState {
+    volatile LONG active;
+    volatile LONG lock;
+    size_t count;
+    DiagnosticAddressRange ranges[diagnostic_placeholder_capacity];
+};
+
 struct ProcessState {
+    DiagnosticPlaceholderState diagnostic_placeholders;
     volatile LONG unwind_state;
     volatile LONG diagnostic_observed;
     DiagnosticHeapReservation diagnostic_heap;

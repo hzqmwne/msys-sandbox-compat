@@ -96,6 +96,12 @@ void reserve_diagnostic_heap(AgentState &state) {
         ((mode == DiagnosticHeapHandoff::fixed_alloc || split) && !state.enabled(Module::dll_placement)))
         return;
 
+    if (mode == DiagnosticHeapHandoff::placeholder) {
+        if (state.enabled(Module::dll_placement))
+            reserve_diagnostic_placeholders(state);
+        return;
+    }
+
     if (split) {
         const size_t first = mode == DiagnosticHeapHandoff::three_windows ? 0 : 1;
         for (size_t index = first; index < diagnostic_address_range_count; ++index) {

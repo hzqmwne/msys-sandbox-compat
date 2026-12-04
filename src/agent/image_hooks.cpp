@@ -98,6 +98,7 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
     constexpr uintptr_t end = 0xa00000000ULL;
     auto &observed = state.local.diagnostic_observed;
     if (!state.trace || state.local.runtime == RuntimeKind::native ||
+        _InterlockedCompareExchange(&state.local.diagnostic_placeholders.active, 0, 0) ||
         (_InterlockedCompareExchange(&observed, 0, 0) & cygheap_observed))
         return false;
 
@@ -450,6 +451,49 @@ struct FixedAllocation {
     unsigned released;
 };
 
+constexpr unsigned placeholder_replaced = 1u << 4;
+constexpr unsigned placeholder_released = 1u << 5;
+
+bool placeholder_active(AgentState &state) {
+    return state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder &&
+           _InterlockedCompareExchange(&state.local.diagnostic_placeholders.active, 0, 0) != 0;
+}
+
+DiagnosticAddressRange placeholder_request(uintptr_t base, SIZE_T size) {
+    constexpr uintptr_t allocation_mask = 0xffff;
+    constexpr uintptr_t page_mask = 0xfff;
+    if (!base || (base & allocation_mask) || !size ||
+        base >= msys_heap_base + msys_heap_extent ||
+        size > UINTPTR_MAX - base - page_mask)
+        return {};
+    return {base, (base + size + page_mask) & ~page_mask};
+}
+
+FixedAllocation handoff_placeholder_allocation(AgentState &state, HANDLE process, PVOID *base,
+                                               PSIZE_T size, ULONG type, ULONG protection,
+                                               bool can_replace, NTSTATUS &status) {
+    if (!(type & MEM_RESERVE) || (type & ~(MEM_RESERVE | MEM_COMMIT)) ||
+        !base || !size || base == reinterpret_cast<PVOID *>(size))
+        return {};
+
+    const auto self = current_process();
+    uintptr_t address = 0;
+    SIZE_T extent = 0;
+    if (state.api.read(self, base, &address, sizeof(address), nullptr) < 0 ||
+        state.api.read(self, size, &extent, sizeof(extent), nullptr) < 0)
+        return {};
+    const auto range = placeholder_request(address, extent);
+    if (!range.begin || !is_self_process(state.api, process))
+        return {};
+
+    if (can_replace && range.end - range.begin == extent &&
+        replace_diagnostic_placeholder(state, range, process, base, size, type, protection, status))
+        return {address, extent, placeholder_replaced};
+    if (release_diagnostic_placeholders(state, range))
+        return {address, extent, placeholder_released};
+    return {};
+}
+
 bool owns_split_window(AgentState &state) {
     for (auto &window : state.local.diagnostic_windows)
         if (_InterlockedCompareExchangePointer(&window.base, nullptr, nullptr))
@@ -513,10 +557,11 @@ FixedAllocation handoff_for_fixed_allocation(AgentState &state, HANDLE process, 
 FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE process,
                                        const PVOID *base, const LARGE_INTEGER *offset,
                                        const SIZE_T *size) {
-    if (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::three_windows ||
+    const bool placeholder = placeholder_active(state);
+    if ((!placeholder && (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::three_windows ||
+                          !owns_split_window(state))) ||
         !base || !size || reinterpret_cast<const void *>(base) == offset ||
-        reinterpret_cast<const void *>(base) == size || reinterpret_cast<const void *>(size) == offset ||
-        !owns_split_window(state))
+        reinterpret_cast<const void *>(base) == size || reinterpret_cast<const void *>(size) == offset)
         return {};
 
     const auto self = current_process();
@@ -542,6 +587,12 @@ FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE
     }
     if (extent > UINTPTR_MAX - address)
         return {};
+    if (placeholder) {
+        const auto range = placeholder_request(address, extent);
+        if (!range.begin || !release_diagnostic_placeholders(state, range))
+            return {};
+        return {address, extent, placeholder_released};
+    }
     return {address, extent, handoff_overlapping_windows(state, address, extent)};
 }
 
@@ -636,7 +687,8 @@ void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVO
     if (status != conflicting_addresses || !(type & MEM_RESERVE) || !base || !size)
         return;
     const bool trace_dll = handoff == DiagnosticHeapHandoff::fixed_alloc ||
-                           handoff == DiagnosticHeapHandoff::dll_entry || diagnostic_split_windows(handoff);
+                           handoff == DiagnosticHeapHandoff::dll_entry ||
+                           handoff == DiagnosticHeapHandoff::placeholder || diagnostic_split_windows(handoff);
     auto &observed = state.local.diagnostic_observed;
     if (!trace_dll && (_InterlockedCompareExchange(&observed, 0, 0) & userheap_conflict_observed))
         return;
@@ -716,8 +768,13 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
     const bool self = trace_self(state, process);
     if (self && trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemory pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
-    const auto request = handoff_for_fixed_allocation(state, process, base, size, type);
-    const auto status = state.api.allocate(process, base, zero, size, type, protection);
+    NTSTATUS replacement_status = status_unsuccessful;
+    const auto request = placeholder_active(state)
+        ? handoff_placeholder_allocation(state, process, base, size, type, protection, zero == 0,
+                                         replacement_status)
+        : handoff_for_fixed_allocation(state, process, base, size, type);
+    const auto status = request.released == placeholder_replaced
+        ? replacement_status : state.api.allocate(process, base, zero, size, type, protection);
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemory pid");
     trace_failed_fixed_reservation(state, process, base, size, type, status);
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemory pid")) {
@@ -735,8 +792,13 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
     const bool self = trace_self(state, process);
     if (self && trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemoryEx pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
-    const auto request = handoff_for_fixed_allocation(state, process, base, size, type);
-    const auto status = state.api.allocate_ex(process, base, size, type, protection, parameters, count);
+    NTSTATUS replacement_status = status_unsuccessful;
+    const auto request = placeholder_active(state)
+        ? handoff_placeholder_allocation(state, process, base, size, type, protection, count == 0,
+                                         replacement_status)
+        : handoff_for_fixed_allocation(state, process, base, size, type);
+    const auto status = request.released == placeholder_replaced
+        ? replacement_status : state.api.allocate_ex(process, base, size, type, protection, parameters, count);
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemoryEx pid");
     trace_failed_fixed_reservation(state, process, base, size, type, status);
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemoryEx pid")) {

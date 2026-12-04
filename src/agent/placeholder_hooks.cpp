@@ -1,0 +1,174 @@
+#include "agent_runtime.h"
+#include <intrin.h>
+
+using namespace msys_sandbox_compat;
+
+namespace {
+
+constexpr uintptr_t window_begin = msys_heap_base;
+constexpr uintptr_t window_end = msys_heap_base + msys_heap_extent;
+constexpr uintptr_t allocation_mask = 0xffff;
+constexpr NTSTATUS conflicting_addresses = static_cast<NTSTATUS>(0xc0000018);
+
+class PlaceholderLock {
+  public:
+    explicit PlaceholderLock(DiagnosticPlaceholderState &state) : state_(state) {
+        while (_InterlockedCompareExchange(&state_.lock, 1, 0))
+            YieldProcessor();
+    }
+    ~PlaceholderLock() { _InterlockedExchange(&state_.lock, 0); }
+
+  private:
+    DiagnosticPlaceholderState &state_;
+};
+
+void remove_range(DiagnosticPlaceholderState &state, size_t index) {
+    --state.count;
+    for (; index < state.count; ++index)
+        state.ranges[index] = state.ranges[index + 1];
+}
+
+NTSTATUS reserve_placeholder(AgentState &state, DiagnosticAddressRange range) {
+    auto &local = state.local.diagnostic_placeholders;
+    PVOID base = reinterpret_cast<void *>(range.begin);
+    SIZE_T size = range.end - range.begin;
+    const auto status = state.api.allocate_ex(current_process(), &base, &size,
+                                               MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                                               PAGE_NOACCESS, nullptr, 0);
+    if (status < 0)
+        return status;
+    if (reinterpret_cast<uintptr_t>(base) != range.begin || size != range.end - range.begin) {
+        size = 0;
+        state.api.free(current_process(), &base, &size, MEM_RELEASE);
+        return status_unsuccessful;
+    }
+    local.ranges[local.count++] = range;
+    agent_log(state, "placeholder reserved pid", reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40)));
+    agent_log(state, "placeholder reserved base", range.begin);
+    agent_log(state, "placeholder reserved bytes", range.end - range.begin);
+    return status;
+}
+
+bool split_placeholder(AgentState &state, size_t &index, DiagnosticAddressRange cut) {
+    auto &local = state.local.diagnostic_placeholders;
+    const auto owner = local.ranges[index];
+    const bool left = owner.begin != cut.begin;
+    const bool right = owner.end != cut.end;
+    const size_t extra = static_cast<size_t>(left) + static_cast<size_t>(right);
+    if (!extra)
+        return true;
+    if (local.count + extra > diagnostic_placeholder_capacity)
+        return false;
+
+    PVOID base = reinterpret_cast<void *>(cut.begin);
+    SIZE_T size = cut.end - cut.begin;
+    if (state.api.free(current_process(), &base, &size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) < 0)
+        return false;
+    for (size_t i = local.count; i > index + 1; --i)
+        local.ranges[i + extra - 1] = local.ranges[i - 1];
+    local.count += extra;
+    if (left)
+        local.ranges[index++] = {owner.begin, cut.begin};
+    local.ranges[index] = cut;
+    if (right)
+        local.ranges[index + 1] = {cut.end, owner.end};
+    return true;
+}
+
+bool isolate_placeholder(AgentState &state, size_t &index, DiagnosticAddressRange cut) {
+    if (split_placeholder(state, index, cut))
+        return true;
+
+    const auto owner = state.local.diagnostic_placeholders.ranges[index];
+    if (cut.begin == owner.begin || cut.end == owner.end)
+        return false;
+    size_t prefix = index;
+    if (!split_placeholder(state, prefix, {owner.begin, cut.begin}))
+        return false;
+    ++index;
+    return split_placeholder(state, index, cut);
+}
+
+size_t first_overlapping_range(const DiagnosticPlaceholderState &state, uintptr_t address) {
+    size_t index = 0;
+    while (index < state.count && state.ranges[index].end <= address)
+        ++index;
+    return index;
+}
+
+} // namespace
+
+void reserve_diagnostic_placeholders(AgentState &state) {
+    if (!state.api.allocate_ex)
+        return;
+    auto &local = state.local.diagnostic_placeholders;
+    const auto status = reserve_placeholder(state, {window_begin, window_end});
+    if (status == conflicting_addresses) {
+        // A parent or an earlier loader allocation may already own some of the window.
+        for (auto cursor = window_begin; cursor < window_end && local.count < diagnostic_placeholder_capacity;) {
+            MEMORY_BASIC_INFORMATION info{};
+            if (state.api.query_memory(current_process(), reinterpret_cast<void *>(cursor), 0,
+                                       &info, sizeof(info), nullptr) < 0)
+                break;
+            const auto region_base = reinterpret_cast<uintptr_t>(info.BaseAddress);
+            if (info.RegionSize > UINTPTR_MAX - region_base)
+                break;
+            auto next = region_base + info.RegionSize;
+            if (next <= cursor)
+                break;
+            if (next > window_end)
+                next = window_end;
+            const auto start = (cursor + allocation_mask) & ~allocation_mask;
+            if (info.State == MEM_FREE && start < next)
+                reserve_placeholder(state, {start, next});
+            cursor = next;
+        }
+    }
+    if (local.count)
+        _InterlockedExchange(&local.active, 1);
+    else
+        agent_log(state, "placeholder reservation unavailable status", static_cast<ULONG>(status));
+}
+
+bool replace_diagnostic_placeholder(AgentState &state, DiagnosticAddressRange request, HANDLE process,
+                                     PVOID *base, PSIZE_T size, ULONG type, ULONG protection,
+                                     NTSTATUS &status) {
+    auto &local = state.local.diagnostic_placeholders;
+    PlaceholderLock lock(local);
+    auto index = first_overlapping_range(local, request.begin);
+    if (index == local.count ||
+        local.ranges[index].begin > request.begin || local.ranges[index].end < request.end ||
+        !isolate_placeholder(state, index, request))
+        return false;
+
+    status = state.api.allocate_ex(process, base, size, type | MEM_REPLACE_PLACEHOLDER,
+                                   protection, nullptr, 0);
+    if (status < 0)
+        return false;
+    remove_range(local, index);
+    return true;
+}
+
+bool release_diagnostic_placeholders(AgentState &state, DiagnosticAddressRange request) {
+    auto &local = state.local.diagnostic_placeholders;
+    PlaceholderLock lock(local);
+    bool released = false;
+    for (auto cursor = request.begin; cursor < request.end;) {
+        auto index = first_overlapping_range(local, cursor);
+        if (index == local.count || local.ranges[index].begin >= request.end)
+            break;
+        const auto owner = local.ranges[index];
+        const DiagnosticAddressRange cut{cursor > owner.begin ? cursor : owner.begin,
+                                         request.end < owner.end ? request.end : owner.end};
+        cursor = cut.end;
+        if (!isolate_placeholder(state, index, cut))
+            continue;
+        PVOID base = reinterpret_cast<void *>(cut.begin);
+        SIZE_T size = 0;
+        if (state.api.free(current_process(), &base, &size, MEM_RELEASE) >= 0) {
+            remove_range(local, index);
+            released = true;
+        }
+    }
+    return released;
+}

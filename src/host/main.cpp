@@ -192,6 +192,10 @@ int wmain(int argc, wchar_t **argv) try {
             explicit_options = true;
             diagnostic_heap_handoff = DiagnosticHeapHandoff::three_windows;
             ++first;
+        } else if (option == L"--diagnostic-placeholder-handoff") {
+            explicit_options = true;
+            diagnostic_heap_handoff = DiagnosticHeapHandoff::placeholder;
+            ++first;
         } else if (key == L"--disable-modules" && equals != std::wstring_view::npos) {
             explicit_options = true;
             disabled_modules |= module_list(value);

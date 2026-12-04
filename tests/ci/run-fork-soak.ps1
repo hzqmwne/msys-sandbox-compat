@@ -7,7 +7,7 @@ param(
     [ValidateRange(1,8)][int]$Lanes = 4,
     [ValidateRange(1,150)][int]$Rounds = 150,
     [ValidateRange(1,100)][int]$ThreadForks = 20,
-    [ValidateSet('alloc','split','three','plain','raw')][string[]]$Variants = @('alloc','split','three'),
+    [ValidateSet('alloc','split','three','placeholder','plain','raw')][string[]]$Variants = @('split','three','placeholder'),
     [string]$NativeBridge,
     [switch]$TraceSample
 )
@@ -81,6 +81,7 @@ try {
                 alloc='--diagnostic-fixed-alloc-handoff'
                 split='--diagnostic-split-heap-handoff'
                 three='--diagnostic-three-window-handoff'
+                placeholder='--diagnostic-placeholder-handoff'
                 plain=@()
             }
             function Invoke-SoakRound([string]$Variant, [string]$Log) {
