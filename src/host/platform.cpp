@@ -34,6 +34,7 @@ void host_log(LogLevel level, const char *format, ...) {
 
 void configure_agent_log(AgentState &state, bool trace) {
     state.trace = trace;
+    state.diagnostic_keep_cygheap = GetEnvironmentVariableW(L"MSYS_SANDBOX_COMPAT_DIAG_KEEP_CYGHEAP", nullptr, 0) != 0;
     state.trace_file = trace ? host_log_file() : nullptr;
     if (!trace)
         return;

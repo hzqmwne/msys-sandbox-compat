@@ -110,8 +110,10 @@ if ($Psec) {
     $shimArgs += @('--log-level=trace',"--log-file=$state/shim.log")
 }
 if ($CompareRaw) {
-    $info = if ($Psec) { New-TestProcessInfo $launcher ($policyArgs + $target) $state }
-            else { New-TestProcessInfo $target[0] ($target | Select-Object -Skip 1) $state }
+    # The raw bridge verifies that the native process has no shim hooks.
+    $rawTarget = if ($NativeBridge) { @($NativeBridge,'1') + $bashArgs } else { $target }
+    $info = if ($Psec) { New-TestProcessInfo $launcher ($policyArgs + $rawTarget) $state }
+            else { New-TestProcessInfo $rawTarget[0] ($rawTarget | Select-Object -Skip 1) $state }
     try { $raw = Invoke-TestProcess $info 30000 }
     catch {
         if (!$Psec) { throw }

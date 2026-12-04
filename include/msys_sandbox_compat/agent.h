@@ -122,6 +122,7 @@ using AgentPayloads = AgentPayload[agent_payload_count];
 struct AgentState {
     uint32_t trace;
     uint32_t native_relay;
+    uint32_t diagnostic_keep_cygheap;
     uintptr_t self_base;
     uint32_t self_size;
     uintptr_t ntdll_base;

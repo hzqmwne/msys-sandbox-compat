@@ -115,9 +115,16 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ }) {
             WorkDirectory=$work; EvidenceDirectory=$caseEvidence; RuntimeOnly=$true; Fork=$true}
         if ($mode -eq 'Psec' -and $HostArchitecture -eq 'arm64' -and $name -in 'MSYS2','Cygwin') {
             foreach ($sample in 1..8) {
-                $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "sample-$sample"
-                Invoke-MatrixCase "$name / $mode / $sample" {
-                    & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge
+                foreach ($hold in 'release','keep') {
+                    $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence "$hold-$sample"
+                    Invoke-MatrixCase "$name / $mode / $hold-$sample" {
+                        try {
+                            if ($hold -eq 'keep') { $env:MSYS_SANDBOX_COMPAT_DIAG_KEEP_CYGHEAP = '1' }
+                            & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge
+                        } finally {
+                            Remove-Item Env:MSYS_SANDBOX_COMPAT_DIAG_KEEP_CYGHEAP -ErrorAction SilentlyContinue
+                        }
+                    }
                 }
             }
             continue
@@ -128,7 +135,7 @@ foreach ($name in $runtimes.Keys | Where-Object { $Runtime -in 'All',$_ }) {
                     & (Join-Path $tests 'release.ps1') @smokeArgs -Direct -CompareRaw
                 }
                 'Psec' {
-                    & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge -CompareRaw:$Expanded
+                    & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -NativeBridge $bridge -CompareRaw:$true
                     if ($Expanded) {
                         $smokeArgs.EvidenceDirectory = Join-Path $caseEvidence 'direct'
                         & (Join-Path $tests 'release.ps1') @smokeArgs -Psec -Direct -CompareRaw
@@ -157,6 +164,17 @@ if ($HostArchitecture -eq 'arm64' -and $Runtime -in 'All','GitBash' -and
         $psec = if ($psecAvailable) { $launcher } else { '' }
         & (Join-Path $PSScriptRoot 'run-mixed-arm.ps1') -BuildRoot $Root -GitRoot $runtimes.GitBash `
             -WorkDirectory $work -EvidenceDirectory (Join-Path $evidence 'mixed-arm') -PsecLauncher $psec
+    }
+}
+if ($psecAvailable -and $HostArchitecture -eq 'arm64' -and $Runtime -in 'All','GitBash') {
+    Invoke-MatrixCase 'Git Bash rc0 / Psec / native bridge comparison' {
+        $rcRoot = Join-Path $Root 'git-rc0'
+        & (Join-Path $PSScriptRoot 'install-runtimes.ps1') -Root $rcRoot -Runtimes GitBash -GitReleaseTag 'v2.98.0-rc0.windows.1' `
+            -GitReleaseSha256 'fc8b99722345eb6919713b455cd9054776f173f58c1304775f50936bb119cd99'
+        $rcArgs = @{PackageDirectory=$package; Version=$version; RuntimeRoot=(Join-Path $rcRoot 'git');
+            WorkDirectory=$work; EvidenceDirectory=(Join-Path $evidence 'git-rc0-relay'); RuntimeOnly=$true;
+            Fork=$true; Psec=$true; NativeBridge=$bridge; CompareRaw=$true}
+        & (Join-Path $tests 'release.ps1') @rcArgs
     }
 }
 $rows = @('| Case | Result | Seconds |','| --- | --- | --- |')

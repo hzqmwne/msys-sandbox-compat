@@ -111,6 +111,21 @@ void trace_cygheap_window(AgentState &state, bool before_loader) {
             agent_log(state, "cygheap occupant region bytes", info.RegionSize);
             agent_log(state, "cygheap occupant type and state",
                       (static_cast<ULONG_PTR>(info.Type) << 32) | info.State);
+            agent_log(state, "cygheap sample current TIB stack base",
+                      reinterpret_cast<uintptr_t>(NtReadCurrentTebPVOID(offsetof(NT_TIB, StackBase))));
+            agent_log(state, "cygheap sample current TIB stack limit",
+                      reinterpret_cast<uintptr_t>(NtReadCurrentTebPVOID(offsetof(NT_TIB, StackLimit))));
+            uintptr_t next = reinterpret_cast<uintptr_t>(info.BaseAddress) + info.RegionSize;
+            for (unsigned index = 0; index < 3; ++index) {
+                MEMORY_BASIC_INFORMATION tail{};
+                if (state.api.query_memory(self, reinterpret_cast<void *>(next), 0, &tail, sizeof(tail), nullptr) < 0 ||
+                    tail.AllocationBase != info.AllocationBase || !tail.RegionSize)
+                    break;
+                agent_log(state, "cygheap occupant adjacent base", reinterpret_cast<uintptr_t>(tail.BaseAddress));
+                agent_log(state, "cygheap occupant adjacent bytes", tail.RegionSize);
+                agent_log(state, "cygheap occupant adjacent protection", tail.Protect);
+                next = reinterpret_cast<uintptr_t>(tail.BaseAddress) + tail.RegionSize;
+            }
 
             if (info.Type == MEM_IMAGE || info.Type == MEM_MAPPED) {
                 struct MappedName {

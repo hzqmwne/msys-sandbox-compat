@@ -238,8 +238,22 @@ NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const Ag
         return status < 0 ? status : status_unsuccessful;
     SIZE_T size = 0;
     status = api.free(process, &base, &size, MEM_RELEASE);
-    if (status >= 0)
-        agent_log(state, "released MSYS heap window", msys_heap_base);
+    if (status < 0)
+        return status;
+    agent_log(state, "released MSYS heap window", msys_heap_base);
+    if (!state.diagnostic_keep_cygheap)
+        return status;
+
+    // The child is still suspended. Leave the DLL ranges in the released
+    // window free and carry only cygheap through loader initialization.
+    constexpr uintptr_t cygheap_low = 0x800000000ULL;
+    constexpr size_t cygheap_size = 0x200000000ULL;
+    base = reinterpret_cast<void *>(cygheap_low);
+    size = cygheap_size;
+    status = api.allocate(process, &base, 0, &size, MEM_RESERVE, PAGE_NOACCESS);
+    if (status < 0 || reinterpret_cast<uintptr_t>(base) != cygheap_low || size != cygheap_size)
+        return status < 0 ? status : status_unsuccessful;
+    agent_log(state, "kept narrow cygheap window", cygheap_low);
     return status;
 }
 
