@@ -237,8 +237,10 @@ LONG NTAPI diagnostic_dll_entry_handler(EXCEPTION_POINTERS *exception) {
 
 NTSTATUS install_dll_entry_breakpoint(AgentState &state, void *entry) {
     auto &local = state.local;
-    if (_InterlockedCompareExchange(&local.diagnostic_entry_installing, 1, 0))
-        return status_unsuccessful;
+    // Parallel loader workers can map the same runtime before choosing a view.
+    // Each mapping must leave its entry armed before returning to the loader.
+    while (_InterlockedCompareExchange(&local.diagnostic_entry_installing, 1, 0))
+        YieldProcessor();
     const auto install = [&]() -> NTSTATUS {
         DiagnosticDllEntry *available = nullptr;
         for (auto &slot : local.diagnostic_entries) {
