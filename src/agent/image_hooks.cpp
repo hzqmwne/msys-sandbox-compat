@@ -11,6 +11,17 @@ namespace {
 constexpr LONG cygheap_observed = 1;
 constexpr LONG userheap_conflict_observed = 2;
 
+bool mark_observed(volatile LONG &observed, LONG bit) {
+    auto previous = _InterlockedCompareExchange(&observed, 0, 0);
+    while (!(previous & bit)) {
+        const auto current = _InterlockedCompareExchange(&observed, previous | bit, previous);
+        if (current == previous)
+            return true;
+        previous = current;
+    }
+    return false;
+}
+
 struct SectionBasic {
     PVOID base;
     ULONG attributes;
@@ -110,7 +121,7 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
                                 ? state.local.diagnostic_windows[1].base : state.local.diagnostic_heap.base;
         const auto held = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
         if (info.State != MEM_FREE && (!held || info.AllocationBase != held)) {
-            if (_InterlockedOr(&observed, cygheap_observed) & cygheap_observed)
+            if (!mark_observed(observed, cygheap_observed))
                 return false;
             agent_log(state, phase, pid());
             agent_log(state, "cygheap snapshot tid",
@@ -641,9 +652,7 @@ void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVO
         !is_self_process(api, process))
         return;
 
-    if (address == userheap_start &&
-        (_InterlockedOr(&observed, userheap_conflict_observed) &
-         userheap_conflict_observed))
+    if (address == userheap_start && !mark_observed(observed, userheap_conflict_observed))
         return;
 
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
