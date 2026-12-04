@@ -113,6 +113,7 @@ struct NativeApi {
     CreateWorkerFactory create_worker_factory;
     SetWorkerFactory set_worker_factory;
     QueryThread query_thread;
+    decltype(&RtlCaptureStackBackTrace) capture_stack;
 };
 
 } // namespace msys_sandbox_compat

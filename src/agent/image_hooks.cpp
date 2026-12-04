@@ -218,6 +218,15 @@ void trace_address_image(AgentState &state, const char *label, const void *addre
         agent_log(state, "cygheap trace image base", reinterpret_cast<ULONG_PTR>(info.AllocationBase));
 }
 
+void trace_factory_stack(AgentState &state) {
+    register_unwind();
+    PVOID frames[12]{};
+    const auto count = state.api.capture_stack(1, ARRAYSIZE(frames), frames, nullptr);
+    agent_log(state, "cygheap worker factory captured frames", count);
+    for (USHORT i = 0; i < count && i < ARRAYSIZE(frames); ++i)
+        trace_address_image(state, "cygheap worker factory stack image ", frames[i]);
+}
+
 void trace_thread_start(AgentState &state) {
     constexpr ULONG thread_query_win32_start_address = 9;
     PVOID start = nullptr;
@@ -339,6 +348,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_worker_factory
         trace_address_image(state, "cygheap worker factory caller image ", caller);
         trace_address_image(state, "cygheap worker factory entry image ", start);
         agent_log(state, "cygheap worker factory requested stack reserve", stack_reserve);
+        trace_factory_stack(state);
     }
     const auto status = state.api.create_worker_factory(factory, access, attributes, completion,
         process, start, parameter, max_threads, stack_reserve, stack_commit);
@@ -359,6 +369,8 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_set_worker_factory(
     if (trace) {
         agent_log(state, "cygheap worker factory set info class", information);
         trace_address_image(state, "cygheap worker factory set caller image ", caller);
+        if (information == 3)
+            trace_factory_stack(state);
         ULONG value = 0;
         if (length == sizeof(value) &&
             state.api.read(current_process(), data, &value, sizeof(value), nullptr) >= 0)

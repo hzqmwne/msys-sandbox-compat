@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 16;
+constexpr uint32_t agent_abi = 17;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
