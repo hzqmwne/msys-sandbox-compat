@@ -81,14 +81,12 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     } else if (hooks) {
         RESOLVE(add_function_table, "RtlAddFunctionTable");
     }
-    const bool dll_conflicts = state.diagnostic_heap_handoff == DiagnosticHeapHandoff::fixed_alloc ||
-                               state.diagnostic_heap_handoff == DiagnosticHeapHandoff::dll_entry ||
-                               diagnostic_split_windows(state.diagnostic_heap_handoff);
-    if (dll_conflicts) {
+    const bool allocation_conflicts = (modules & bit(Module::dll_placement)) != 0;
+    if (allocation_conflicts) {
         RESOLVE(next_thread, "NtGetNextThread");
         RESOLVE(query_thread, "NtQueryInformationThread");
     }
-    if (trace || dll_conflicts || abi == ImageAbi::arm64ec) {
+    if (trace || allocation_conflicts || abi == ImageAbi::arm64ec) {
         RESOLVE(write_file, "NtWriteFile");
         if (state.trace_file || abi == ImageAbi::arm64ec) {
             RESOLVE(duplicate_object, "NtDuplicateObject");

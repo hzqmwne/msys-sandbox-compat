@@ -547,6 +547,8 @@ void report_window_handoff(AgentState &state, const FixedAllocation &request,
 
 void trace_conflict_stack(AgentState &state, uintptr_t allocation, uintptr_t allocation_end) {
     const auto &api = state.api;
+    if (!api.next_thread || !api.query_thread)
+        return;
     const auto self = current_process();
     HANDLE previous = nullptr;
     for (unsigned count = 0; count < 256; ++count) {
