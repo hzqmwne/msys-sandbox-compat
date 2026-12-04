@@ -345,7 +345,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_worker_factory
     if (self && status >= 0) {
         HANDLE handle = nullptr;
         if (state.api.read(current_process(), factory, &handle, sizeof(handle), nullptr) >= 0)
-            _InterlockedExchangePointer(&state.local.diagnostic_factory, handle);
+            _InterlockedCompareExchangePointer(&state.local.diagnostic_factory, handle, nullptr);
     }
     return status;
 }
