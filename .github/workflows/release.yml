@@ -41,7 +41,7 @@ jobs:
   legacy-startup-fault:
     if: inputs.suite == 'legacy-startup-fault'
     runs-on: windows-11-arm
-    timeout-minutes: 14
+    timeout-minutes: 25
     permissions:
       actions: read
       contents: read
@@ -79,6 +79,14 @@ jobs:
         run: |
           ./tests/ci/unpack-candidates.ps1 -Root $env:CI_ROOT
           ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes GitBash
+      - name: Build the fault-observing candidate
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          $root = $env:CI_ROOT
+          ./tests/ci/build-candidates.ps1 -BuildDirectory "$root/observer-build"
+          Copy-Item -LiteralPath "$root/observer-build/arm64-install/bin/msys-sandbox-compat-shim.exe" -Destination "$root/packages/arm64/bin/msys-sandbox-compat-shim.exe" -Force
       - name: Reproduce the original soak without a debugger
         shell: pwsh
         env:

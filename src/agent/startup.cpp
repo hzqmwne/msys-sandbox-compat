@@ -1,11 +1,63 @@
 #include "agent_runtime.h"
 #include "msys_sandbox_compat/object_security.h"
+#include "msys_sandbox_compat/pe_view.h"
 #include <intrin.h>
 #include <string.h>
 
 using namespace msys_sandbox_compat;
 
 namespace {
+
+volatile LONG diagnostic_fault_count = 0;
+
+LONG CALLBACK record_startup_fault(EXCEPTION_POINTERS *exception)
+{
+    if (!exception || exception->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
+        _InterlockedIncrement(&diagnostic_fault_count) > 12)
+        return EXCEPTION_CONTINUE_SEARCH;
+    auto &state = g_agent_state;
+    const auto &record = *exception->ExceptionRecord;
+    const auto pc = reinterpret_cast<ULONG_PTR>(record.ExceptionAddress);
+    agent_log(state, "startup fault pid", reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40)), true);
+    agent_log(state, "startup fault pc", pc, true);
+    MEMORY_BASIC_INFORMATION region{};
+    if (state.api.query_memory(current_process(), record.ExceptionAddress, 0,
+                               &region, sizeof(region), nullptr) >= 0) {
+        agent_log(state, "startup fault image base", reinterpret_cast<ULONG_PTR>(region.AllocationBase), true);
+        agent_log(state, "startup fault image rva",
+                  pc - reinterpret_cast<ULONG_PTR>(region.AllocationBase), true);
+    }
+    if (record.NumberParameters >= 2) {
+        agent_log(state, "startup fault access", record.ExceptionInformation[0], true);
+        agent_log(state, "startup fault target", record.ExceptionInformation[1], true);
+    }
+    ULONG_PTR code[2]{};
+    SIZE_T received = 0;
+    if (state.api.read(current_process(), record.ExceptionAddress, code, sizeof(code), &received) >= 0) {
+        agent_log(state, "startup fault code first", code[0], true);
+        agent_log(state, "startup fault code second", code[1], true);
+    }
+    return EXCEPTION_CONTINUE_SEARCH;
+}
+
+void observe_startup_faults(AgentState &state)
+{
+    if (!state.ntdll_base || state.local.runtime == RuntimeKind::native)
+        return;
+    const auto base = reinterpret_cast<const void *>(state.ntdll_base);
+    const auto headers = PeView(base, 0x1000).headers();
+    if (!headers)
+        return;
+    const auto rva = PeView(base, headers->OptionalHeader.SizeOfImage)
+                         .exported_rva("RtlAddVectoredExceptionHandler");
+    if (!rva)
+        return;
+    using AddHandler = PVOID(NTAPI *)(ULONG, PVECTORED_EXCEPTION_HANDLER);
+    const auto add = reinterpret_cast<AddHandler>(state.ntdll_base + rva);
+    agent_log(state, "startup fault observer installed",
+              add(1, record_startup_fault) != nullptr, true);
+}
+
 #if defined(_M_ARM64) || defined(_M_ARM64EC)
 // The first ARM64EC loader entry receives the native context, before
 // the loader converts it into its AMD64-compatible form.
@@ -167,6 +219,8 @@ extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, vo
         __fastfail(FAST_FAIL_FATAL_APP_EXIT);
     }
     trace_cygheap_window(state, "cygheap occupied before original loader pid", true);
+    register_unwind();
+    observe_startup_faults(state);
     reserve_diagnostic_heap(state);
     reinterpret_cast<decltype(&start_agent)>(entry)(saved, arg2, arg3, arg4);
 }
