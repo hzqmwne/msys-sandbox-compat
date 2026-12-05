@@ -79,6 +79,32 @@ jobs:
         run: |
           ./tests/ci/unpack-candidates.ps1 -Root $env:CI_ROOT
           ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes GitBash
+      - name: Reproduce the original soak without a debugger
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          $root = $env:CI_ROOT
+          foreach ($image in 'bash.exe','perl.exe') {
+            $key = "HKLM:/SOFTWARE/Microsoft/Windows/Windows Error Reporting/LocalDumps/$image"
+            New-Item -Path $key -Force | Out-Null
+            New-ItemProperty -Path $key -Name DumpFolder -PropertyType ExpandString -Value '%TEMP%' -Force | Out-Null
+            New-ItemProperty -Path $key -Name DumpType -PropertyType DWord -Value 1 -Force | Out-Null
+            New-ItemProperty -Path $key -Name DumpCount -PropertyType DWord -Value 20 -Force | Out-Null
+          }
+          $started = Get-Date
+          try {
+            $settings = @{PackageDirectory="$root/packages/arm64"; RuntimeRoot="$root/runtimes/git"; NativeBridge="$root/fixtures/arm64/tests/bin/native-bridge.exe"; WorkDirectory="$root/original-soak"; EvidenceDirectory="build/legacy-startup-evidence/original-soak"; Rounds=30; Lanes=4; ThreadForks=20; Variants=@("raw","three","placeholder"); TraceSample=$true}
+            ./tests/ci/run-fork-soak.ps1 @settings
+          } catch {
+            $_ | Out-String | Set-Content build/legacy-startup-evidence/original-soak/runner-error.txt
+          } finally {
+            $dumps = 'build/legacy-startup-evidence/dumps'
+            New-Item -ItemType Directory -Force $dumps | Out-Null
+            Get-ChildItem "$root/original-soak" -Recurse -Filter "*.dmp" | Copy-Item -Destination $dumps
+            $events = @(Get-WinEvent -FilterHashtable @{LogName='Application'; Id=1000; StartTime=$started} -ErrorAction SilentlyContinue | ForEach-Object { $_.ToXml() })
+            $events | ConvertTo-Json -Depth 6 | Set-Content build/legacy-startup-evidence/original-soak/application-faults.json
+          }
       - name: Build the native exception recorder
         shell: pwsh
         env:
