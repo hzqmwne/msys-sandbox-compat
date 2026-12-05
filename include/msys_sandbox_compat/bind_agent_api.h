@@ -72,6 +72,9 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
             RESOLVE(allocate_ex, "NtAllocateVirtualMemoryEx");
         }
     }
+    if (abi != ImageAbi::x64) {
+        RESOLVE(add_vectored_handler, "RtlAddVectoredExceptionHandler");
+    }
     const auto hooks = selected_hooks(modules);
     if (hooks || state.enabled(Module::exe_placement)) {
         RESOLVE(terminate, "NtTerminateProcess");

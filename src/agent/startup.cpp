@@ -58,18 +58,10 @@ void observe_startup_faults(AgentState &state)
         !*reinterpret_cast<void **>(current_peb() + 0x30) ||
         _InterlockedCompareExchange(&state.local.startup_observer_installing, 1, 0))
         return;
-    const auto base = reinterpret_cast<const void *>(state.ntdll_base);
-    const auto headers = PeView(base, 0x1000).headers();
-    if (!headers)
+    if (!state.api.add_vectored_handler)
         return;
-    const auto rva = PeView(base, headers->OptionalHeader.SizeOfImage)
-                         .exported_rva("RtlAddVectoredExceptionHandler");
-    if (!rva)
-        return;
-    using AddHandler = PVOID(NTAPI *)(ULONG, PVECTORED_EXCEPTION_HANDLER);
-    const auto add = reinterpret_cast<AddHandler>(state.ntdll_base + rva);
     agent_log(state, "startup fault observer installed",
-              add(1, record_startup_fault) != nullptr, true);
+              state.api.add_vectored_handler(1, record_startup_fault) != nullptr, true);
 }
 
 namespace {

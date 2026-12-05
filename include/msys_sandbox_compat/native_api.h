@@ -106,6 +106,7 @@ struct NativeApi {
     };
     AllocateMemoryEx allocate_ex;
     CreateThreadEx create_thread_ex;
+    PVOID (NTAPI *add_vectored_handler)(ULONG, PVECTORED_EXCEPTION_HANDLER);
     NTSTATUS (NTAPI *next_thread)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
     NTSTATUS (NTAPI *query_thread)(HANDLE, ULONG, void *, ULONG, PULONG);
 };
