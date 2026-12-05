@@ -96,7 +96,7 @@ jobs:
           ./tests/ci/run-legacy-startup-capture.ps1 -PackageDirectory "$root/packages/arm64" `
               -RuntimeRoot "$root/runtimes/git" -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" `
               -Recorder "$root/recorder/Release/legacy-startup-capture.exe" -WorkDirectory "$root/startup" `
-              -EvidenceDirectory build/legacy-startup-evidence -Rounds 24
+              -EvidenceDirectory build/legacy-startup-evidence -Rounds 24 -Lanes 4
       - uses: actions/upload-artifact@v7
         if: always()
         with:

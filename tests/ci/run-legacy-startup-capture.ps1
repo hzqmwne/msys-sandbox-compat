@@ -7,10 +7,35 @@ param(
     [Parameter(Mandatory)][string]$WorkDirectory,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
     [ValidateRange(1,100)][int]$Rounds = 24,
+    [ValidateRange(1,4)][int]$Lanes = 1,
     [switch]$RawOnly
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Lanes -gt 1) {
+    $lanesRunning = @()
+    try {
+        foreach ($lane in 1..$Lanes) {
+            $arguments = @{}
+            foreach ($key in $PSBoundParameters.Keys) {
+                if ($key -ne 'Lanes') { $arguments[$key] = $PSBoundParameters[$key] }
+            }
+            foreach ($key in 'PackageDirectory','RuntimeRoot','NativeBridge','Recorder','WorkDirectory','EvidenceDirectory') {
+                $arguments[$key] = [IO.Path]::GetFullPath($arguments[$key])
+            }
+            $arguments['EvidenceDirectory'] = Join-Path $arguments['EvidenceDirectory'] ('lane-{0:D2}' -f $lane)
+            $engine = [PowerShell]::Create()
+            $null = $engine.AddCommand($PSCommandPath).AddParameters($arguments)
+            $lanesRunning += [pscustomobject]@{Engine=$engine; Pending=$engine.BeginInvoke()}
+        }
+        foreach ($lane in $lanesRunning) {
+            $lane.Engine.EndInvoke($lane.Pending) | ForEach-Object { Write-Host $_ }
+        }
+    } finally {
+        foreach ($lane in $lanesRunning) { $lane.Engine.Dispose() }
+    }
+    return
+}
 . (Join-Path $PSScriptRoot '../common.ps1')
 
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
@@ -77,7 +102,7 @@ foreach ($round in 1..$Rounds) {
     $debugLog = ''
     if (Test-Path -LiteralPath $capture -PathType Leaf) {
         Copy-Item -LiteralPath $capture -Destination $evidence
-        $debugLog = Get-Content -LiteralPath $capture -Raw
+        $debugLog = [string](Get-Content -LiteralPath $capture -Raw)
     }
     if (Test-Path -LiteralPath $trace -PathType Leaf) { Copy-Item -LiteralPath $trace -Destination $evidence }
     $row = [pscustomobject]@{
