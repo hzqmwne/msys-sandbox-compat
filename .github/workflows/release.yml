@@ -8,7 +8,7 @@ on:
       suite:
         description: Run the release rehearsal or a CI suite from this ref
         type: choice
-        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault, host-psec-pair, legacy-exact-soak, host-psec-wide]
+        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault, host-psec-pair, legacy-exact-soak, host-psec-wide, legacy-main-soak]
         default: release
       runtime:
         type: choice
@@ -30,13 +30,106 @@ concurrency:
 
 jobs:
   candidates:
-    if: inputs.suite != 'legacy-startup-fault' && inputs.suite != 'host-psec-pair' && inputs.suite != 'legacy-exact-soak' && inputs.suite != 'host-psec-wide'
+    if: inputs.suite != 'legacy-startup-fault' && inputs.suite != 'host-psec-pair' && inputs.suite != 'legacy-exact-soak' && inputs.suite != 'host-psec-wide' && inputs.suite != 'legacy-main-soak'
     uses: ./.github/workflows/windows-candidates.yml
     with:
       suite: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'core' || inputs.suite }}
       runtime: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'all' || inputs.runtime }}
       git_release_tag: ${{ inputs.git_release_tag || '' }}
       git_release_sha256: ${{ inputs.git_release_sha256 || '' }}
+
+  legacy-main-build:
+    if: inputs.suite == 'legacy-main-soak'
+    runs-on: windows-11-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: 138e35f57bf6b14ba7deb59d29a9cebd542e506f
+          persist-credentials: false
+      - name: Build original main revision
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = Join-Path "$env:SystemDrive/" "legacy-main-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $agents = Join-Path $root 'agents'
+          New-Item -ItemType Directory -Force $agents | Out-Null
+          foreach ($item in @(@('x64','x64'),@('arm64','ARM64'),@('arm64ec','ARM64EC'))) {
+            $abi = $item[0]
+            $dir = Join-Path $root "build/$abi"
+            cmake -S . -B $dir -A $item[1] -T host=x64 -DBUILD_TESTING=OFF -DMSYS_SANDBOX_COMPAT_BUILD_TOOLS=ON
+            if ($LASTEXITCODE) { throw "configure $abi failed" }
+            cmake --build $dir --config Release --parallel --target msys-sandbox-compat-agent
+            if ($LASTEXITCODE) { throw "build agent $abi failed" }
+            Copy-Item "$dir/bin/msys-sandbox-compat-agent.dll" "$agents/agent-$abi.dll"
+          }
+          $dir = Join-Path $root 'build/arm64'
+          cmake -S . -B $dir "-DMSYS_SANDBOX_COMPAT_AGENT_SET=$agents"
+          if ($LASTEXITCODE) { throw 'configure arm64 agent set failed' }
+          cmake --build $dir --config Release --parallel --target msys-sandbox-compat-shim psec-run
+          if ($LASTEXITCODE) { throw 'build main runtime failed' }
+          cmake --install $dir --config Release --component Runtime --prefix build/legacy-main-package
+          if ($LASTEXITCODE) { throw 'install main runtime failed' }
+      - uses: actions/upload-artifact@v7
+        with:
+          name: legacy-main-package
+          path: build/legacy-main-package
+          if-no-files-found: error
+
+  legacy-main-soak:
+    if: inputs.suite == 'legacy-main-soak'
+    needs: legacy-main-build
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Allocate test workspace
+        id: workspace
+        shell: pwsh
+        run: |
+          $root = Join-Path "$env:SystemDrive/" "main-soak-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: legacy-main-package
+          path: ${{ steps.workspace.outputs.root }}/package
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-fixtures
+          path: ${{ steps.workspace.outputs.root }}/fixtures
+          run-id: '47417467809'
+          github-token: ${{ github.token }}
+      - name: Install original Git
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes GitBash
+      - name: Run four-lane main and raw fork soak
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          $root = $env:CI_ROOT
+          ./tests/ci/run-fork-soak.ps1 -PackageDirectory "$root/package" -RuntimeRoot "$root/runtimes/git" `
+              -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" -WorkDirectory "$root/soak" `
+              -EvidenceDirectory 'build/main-soak-evidence' -Lanes 4 -Rounds 30 -ThreadForks 20 `
+              -Variants @('raw','plain','plain') -TraceSample
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: legacy-main-soak-${{ matrix.shard }}
+          path: build/main-soak-evidence
+          if-no-files-found: ignore
 
   host-psec-wide:
     if: inputs.suite == 'host-psec-wide'
