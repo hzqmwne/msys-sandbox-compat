@@ -165,7 +165,6 @@ int wmain(int argc, wchar_t **argv)
     CloseHandle(target.hProcess);
 
     std::map<DWORD, Process> processes;
-    DWORD result = 5;
     for (;;) {
         DEBUG_EVENT event{};
         if (!WaitForDebugEvent(&event, 90000)) {
@@ -204,20 +203,29 @@ int wmain(int argc, wchar_t **argv)
         } else if (event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT) {
             const auto code = event.u.ExitProcess.dwExitCode;
             std::fprintf(log, "EXIT pid=%lu code=%08lx\n", event.dwProcessId, code);
-            if (event.dwProcessId == target.dwProcessId)
-                result = code;
             if (entry != processes.end())
                 processes.erase(entry);
         }
 
+        const bool target_exited = event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT &&
+                                   event.dwProcessId == target.dwProcessId;
+        // The root waits for the workload. Some fork descendants have no matching exit event.
+        if (target_exited && !processes.empty()) {
+            std::fprintf(log, "unmatched_process_events=%zu\n", processes.size());
+            if (!DebugSetProcessKillOnExit(FALSE)) {
+                std::fprintf(log, "debug_detach_on_exit_error=%lu\n", GetLastError());
+                std::fclose(log);
+                return 7;
+            }
+        }
         if (!ContinueDebugEvent(event.dwProcessId, event.dwThreadId, disposition)) {
             std::fprintf(log, "debug_continue_error=%lu\n", GetLastError());
             std::fclose(log);
             return 6;
         }
-        if (processes.empty() && event.dwDebugEventCode == EXIT_PROCESS_DEBUG_EVENT)
-            break;
+        if (target_exited) {
+            std::fclose(log);
+            return static_cast<int>(event.u.ExitProcess.dwExitCode);
+        }
     }
-    std::fclose(log);
-    return static_cast<int>(result);
 }
