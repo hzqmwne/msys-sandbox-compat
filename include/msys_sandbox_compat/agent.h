@@ -164,6 +164,8 @@ struct ProcessState {
     DiagnosticPlaceholderState diagnostic_placeholders;
     volatile LONG unwind_state;
     volatile LONG diagnostic_observed;
+    volatile LONG startup_observer_installing;
+    volatile LONG startup_fault_count;
     DiagnosticHeapReservation diagnostic_heap;
     DiagnosticReservation diagnostic_windows[diagnostic_address_range_count];
     volatile LONG diagnostic_entry_installing;

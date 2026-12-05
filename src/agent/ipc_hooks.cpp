@@ -287,10 +287,19 @@ struct ObjectCall {
 
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_directory(PHANDLE handle, ACCESS_MASK access,
                                                                POBJECT_ATTRIBUTES attributes) {
+    auto &state = g_agent_state;
+    const auto mode = state.diagnostic_heap_handoff;
+    const bool observe = mode == DiagnosticHeapHandoff::placeholder ||
+                         mode == DiagnosticHeapHandoff::three_windows;
+    if (observe)
+        observe_startup_faults(state);
     ObjectCall call(attributes, ObjectKind::directory);
     auto adjusted = call.get(attributes);
-    return call.status < 0 ? call.status
-                           : g_agent_state.api.create_directory(handle, access, adjusted);
+    const auto status = call.status < 0 ? call.status : state.api.create_directory(handle, access, adjusted);
+    if (observe && status == status_access_denied)
+        agent_log(state, "startup directory access denied pid",
+                  reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40)), true);
+    return status;
 }
 
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_section(PHANDLE handle, ACCESS_MASK access,

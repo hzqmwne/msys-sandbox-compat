@@ -8,12 +8,22 @@ using namespace msys_sandbox_compat;
 
 namespace {
 
-volatile LONG diagnostic_fault_count = 0;
+bool take_startup_fault_sample(volatile LONG &count)
+{
+    auto observed = _InterlockedCompareExchange(&count, 0, 0);
+    while (observed < 12) {
+        const auto previous = _InterlockedCompareExchange(&count, observed + 1, observed);
+        if (previous == observed)
+            return true;
+        observed = previous;
+    }
+    return false;
+}
 
 LONG CALLBACK record_startup_fault(EXCEPTION_POINTERS *exception)
 {
     if (!exception || exception->ExceptionRecord->ExceptionCode != EXCEPTION_ACCESS_VIOLATION ||
-        _InterlockedIncrement(&diagnostic_fault_count) > 12)
+        !take_startup_fault_sample(g_agent_state.local.startup_fault_count))
         return EXCEPTION_CONTINUE_SEARCH;
     auto &state = g_agent_state;
     const auto &record = *exception->ExceptionRecord;
@@ -44,10 +54,9 @@ LONG CALLBACK record_startup_fault(EXCEPTION_POINTERS *exception)
 
 void observe_startup_faults(AgentState &state)
 {
-    static volatile LONG installed = 0;
     if (!state.ntdll_base || state.local.runtime == RuntimeKind::native ||
         !*reinterpret_cast<void **>(current_peb() + 0x30) ||
-        _InterlockedCompareExchange(&installed, 1, 0))
+        _InterlockedCompareExchange(&state.local.startup_observer_installing, 1, 0))
         return;
     const auto base = reinterpret_cast<const void *>(state.ntdll_base);
     const auto headers = PeView(base, 0x1000).headers();
