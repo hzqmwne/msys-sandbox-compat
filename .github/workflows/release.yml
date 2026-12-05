@@ -8,7 +8,7 @@ on:
       suite:
         description: Run the release rehearsal or a CI suite from this ref
         type: choice
-        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault]
+        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault, host-psec-pair]
         default: release
       runtime:
         type: choice
@@ -30,13 +30,105 @@ concurrency:
 
 jobs:
   candidates:
-    if: inputs.suite != 'legacy-startup-fault'
+    if: inputs.suite != 'legacy-startup-fault' && inputs.suite != 'host-psec-pair'
     uses: ./.github/workflows/windows-candidates.yml
     with:
       suite: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'core' || inputs.suite }}
       runtime: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'all' || inputs.runtime }}
       git_release_tag: ${{ inputs.git_release_tag || '' }}
       git_release_sha256: ${{ inputs.git_release_sha256 || '' }}
+
+  host-psec-pair:
+    if: inputs.suite == 'host-psec-pair'
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        scenario: [main, placeholder]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: matrix.scenario == 'main'
+        with:
+          ref: 138e35f57bf6b14ba7deb59d29a9cebd542e506f
+          path: main-source
+          persist-credentials: false
+      - name: Set up diagnostic directory
+        id: workspace
+        shell: pwsh
+        run: |
+          $root = Join-Path "$env:SystemDrive/" "host-psec-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: ${{ steps.workspace.outputs.root }}/candidates
+          run-id: '47417467809'
+          github-token: ${{ github.token }}
+      - name: Unpack experimental candidate and install pinned Git
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          ./tests/ci/unpack-candidates.ps1 -Root $env:CI_ROOT
+          ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes GitBash
+      - name: Build current main candidate
+        if: matrix.scenario == 'main'
+        shell: pwsh
+        working-directory: main-source
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $agents = Join-Path $env:CI_ROOT 'main-agents'
+          New-Item -ItemType Directory -Force $agents | Out-Null
+          foreach ($item in @(@('x64','x64'),@('arm64','ARM64'),@('arm64ec','ARM64EC'))) {
+            $abi = $item[0]
+            $dir = Join-Path $env:CI_ROOT "main-build/$abi"
+            cmake -S . -B $dir -A $item[1] -T host=x64 -DBUILD_TESTING=OFF -DMSYS_SANDBOX_COMPAT_BUILD_TOOLS=ON
+            if ($LASTEXITCODE) { throw "configure $abi failed" }
+            cmake --build $dir --config Release --parallel --target msys-sandbox-compat-agent
+            if ($LASTEXITCODE) { throw "build agent $abi failed" }
+            Copy-Item "$dir/bin/msys-sandbox-compat-agent.dll" "$agents/agent-$abi.dll"
+          }
+          $dir = Join-Path $env:CI_ROOT 'main-build/arm64'
+          cmake -S . -B $dir "-DMSYS_SANDBOX_COMPAT_AGENT_SET=$agents"
+          if ($LASTEXITCODE) { throw 'configure arm64 agent set failed' }
+          cmake --build $dir --config Release --parallel --target msys-sandbox-compat-shim psec-run
+          if ($LASTEXITCODE) { throw 'build main runtime failed' }
+          cmake --install $dir --config Release --component Runtime --prefix "$env:CI_ROOT/main-package"
+          if ($LASTEXITCODE) { throw 'install main runtime failed' }
+      - name: Run synchronized host and PSEC fork workloads
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          SCENARIO: ${{ matrix.scenario }}
+        run: |
+          $root = $env:CI_ROOT
+          $package = if ($env:SCENARIO -eq 'main') { "$root/main-package" } else { "$root/packages/arm64" }
+          $settings = @{
+            PackageDirectory=$package
+            RuntimeRoot="$root/runtimes/git"
+            WorkDirectory="$root/work"
+            EvidenceDirectory="build/host-psec-evidence"
+            Rounds=20
+            ThreadForks=20
+            Placeholder=($env:SCENARIO -eq 'placeholder')
+          }
+          ./tests/ci/run-host-psec-fork.ps1 @settings
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: host-psec-fork-${{ matrix.scenario }}
+          path: build/host-psec-evidence
+          if-no-files-found: ignore
 
   legacy-startup-fault:
     if: inputs.suite == 'legacy-startup-fault'
