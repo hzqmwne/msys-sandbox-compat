@@ -8,7 +8,7 @@ on:
       suite:
         description: Run the release rehearsal or a CI suite from this ref
         type: choice
-        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault, host-psec-pair, legacy-exact-soak]
+        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault, host-psec-pair, legacy-exact-soak, host-psec-wide]
         default: release
       runtime:
         type: choice
@@ -30,13 +30,82 @@ concurrency:
 
 jobs:
   candidates:
-    if: inputs.suite != 'legacy-startup-fault' && inputs.suite != 'host-psec-pair' && inputs.suite != 'legacy-exact-soak'
+    if: inputs.suite != 'legacy-startup-fault' && inputs.suite != 'host-psec-pair' && inputs.suite != 'legacy-exact-soak' && inputs.suite != 'host-psec-wide'
     uses: ./.github/workflows/windows-candidates.yml
     with:
       suite: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'core' || inputs.suite }}
       runtime: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'all' || inputs.runtime }}
       git_release_tag: ${{ inputs.git_release_tag || '' }}
       git_release_sha256: ${{ inputs.git_release_sha256 || '' }}
+
+  host-psec-wide:
+    if: inputs.suite == 'host-psec-wide'
+    runs-on: windows-11-arm
+    timeout-minutes: 45
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Allocate test workspace
+        id: workspace
+        shell: pwsh
+        run: |
+          $root = Join-Path "$env:SystemDrive/" "host-wide-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: ${{ steps.workspace.outputs.root }}/candidates
+          run-id: '47417467809'
+          github-token: ${{ github.token }}
+      - name: Unpack original candidate and install pinned Git
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          ./tests/ci/unpack-candidates.ps1 -Root $env:CI_ROOT
+          ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes GitBash
+      - name: Run four concurrent host and PSEC fork lanes
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          $root = $env:CI_ROOT
+          $script = (Resolve-Path './tests/ci/run-host-psec-fork.ps1').Path
+          $evidence = [IO.Path]::GetFullPath('build/host-psec-wide-evidence')
+          $jobs = foreach ($lane in 1..4) {
+            $settings = @{
+              PackageDirectory="$root/packages/arm64"
+              RuntimeRoot="$root/runtimes/git"
+              WorkDirectory="$root/work"
+              EvidenceDirectory=(Join-Path $evidence ('lane-{0:D2}' -f $lane))
+              Rounds=50
+              ThreadForks=20
+              Placeholder=$true
+            }
+            Start-Job -Name "lane-$lane" -ScriptBlock {
+              param($testScript,$settings)
+              & $testScript @settings
+            } -ArgumentList $script,$settings
+          }
+          $jobs | Wait-Job | Out-Null
+          foreach ($job in $jobs) {
+            Write-Host "$($job.Name) state=$($job.State)"
+            Receive-Job -Job $job -ErrorAction Continue
+          }
+          if (@($jobs | Where-Object State -ne 'Completed').Count) {
+            throw 'One or more paired fork lanes failed'
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: host-psec-wide-placeholder
+          path: build/host-psec-wide-evidence
+          if-no-files-found: ignore
 
   legacy-exact-soak:
     if: inputs.suite == 'legacy-exact-soak'
