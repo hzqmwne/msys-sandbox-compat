@@ -40,9 +40,14 @@ LONG CALLBACK record_startup_fault(EXCEPTION_POINTERS *exception)
     return EXCEPTION_CONTINUE_SEARCH;
 }
 
+} // namespace
+
 void observe_startup_faults(AgentState &state)
 {
-    if (!state.ntdll_base || state.local.runtime == RuntimeKind::native)
+    static volatile LONG installed = 0;
+    if (!state.ntdll_base || state.local.runtime == RuntimeKind::native ||
+        !*reinterpret_cast<void **>(current_peb() + 0x30) ||
+        _InterlockedCompareExchange(&installed, 1, 0))
         return;
     const auto base = reinterpret_cast<const void *>(state.ntdll_base);
     const auto headers = PeView(base, 0x1000).headers();
@@ -58,6 +63,7 @@ void observe_startup_faults(AgentState &state)
               add(1, record_startup_fault) != nullptr, true);
 }
 
+namespace {
 #if defined(_M_ARM64) || defined(_M_ARM64EC)
 // The first ARM64EC loader entry receives the native context, before
 // the loader converts it into its AMD64-compatible form.
@@ -219,8 +225,6 @@ extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, vo
         __fastfail(FAST_FAIL_FATAL_APP_EXIT);
     }
     trace_cygheap_window(state, "cygheap occupied before original loader pid", true);
-    register_unwind();
-    observe_startup_faults(state);
     reserve_diagnostic_heap(state);
     reinterpret_cast<decltype(&start_agent)>(entry)(saved, arg2, arg3, arg4);
 }

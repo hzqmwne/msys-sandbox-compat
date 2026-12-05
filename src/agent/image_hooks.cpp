@@ -834,6 +834,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
                                                          ULONG protection) {
     auto &state = g_agent_state;
     register_unwind();
+    observe_startup_faults(state);
     const auto &api = state.api;
     const auto caller = _ReturnAddress();
     const bool self = trace_self(state, process);

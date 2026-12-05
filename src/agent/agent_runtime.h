@@ -21,3 +21,4 @@ bool replace_diagnostic_placeholder(msys_sandbox_compat::AgentState &state,
                                     ULONG type, ULONG protection, NTSTATUS &status);
 bool release_diagnostic_placeholders(msys_sandbox_compat::AgentState &state,
                                      msys_sandbox_compat::DiagnosticAddressRange request);
+void observe_startup_faults(msys_sandbox_compat::AgentState &state);
