@@ -8,7 +8,7 @@ on:
       suite:
         description: Run the release rehearsal or a CI suite from this ref
         type: choice
-        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all]
+        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault]
         default: release
       runtime:
         type: choice
@@ -30,12 +30,80 @@ concurrency:
 
 jobs:
   candidates:
+    if: inputs.suite != 'legacy-startup-fault'
     uses: ./.github/workflows/windows-candidates.yml
     with:
       suite: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'core' || inputs.suite }}
       runtime: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'all' || inputs.runtime }}
       git_release_tag: ${{ inputs.git_release_tag || '' }}
       git_release_sha256: ${{ inputs.git_release_sha256 || '' }}
+
+  legacy-startup-fault:
+    if: inputs.suite == 'legacy-startup-fault'
+    runs-on: windows-11-arm
+    timeout-minutes: 14
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Create the diagnostic workspace
+        id: workspace
+        shell: pwsh
+        run: |
+          $root = Join-Path "$env:SystemDrive/" "shim-ci-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: ${{ steps.workspace.outputs.root }}/candidates
+          run-id: '47417467809'
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-fixtures
+          path: ${{ steps.workspace.outputs.root }}/fixtures
+          run-id: '47417467809'
+          github-token: ${{ github.token }}
+      - name: Unpack the original candidate and pinned Git for Windows
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          ./tests/ci/unpack-candidates.ps1 -Root $env:CI_ROOT
+          ./tests/ci/install-runtimes.ps1 -Root "$env:CI_ROOT/runtimes" -Runtimes GitBash
+      - name: Build the native exception recorder
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          cmake -S tests/ci/legacy-startup-capture -B "$env:CI_ROOT/recorder" -A ARM64
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          cmake --build "$env:CI_ROOT/recorder" --config Release
+      - name: Capture first-chance and unhandled exceptions
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          $root = $env:CI_ROOT
+          ./tests/ci/run-legacy-startup-capture.ps1 -PackageDirectory "$root/packages/arm64" `
+              -RuntimeRoot "$root/runtimes/git" -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" `
+              -Recorder "$root/recorder/Release/legacy-startup-capture.exe" -WorkDirectory "$root/startup" `
+              -EvidenceDirectory build/legacy-startup-evidence -Rounds 24
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: legacy-startup-fault-${{ matrix.shard }}
+          path: build/legacy-startup-evidence
+          if-no-files-found: ignore
+
 
   prepare:
     if: github.event_name == 'push' || inputs.suite == 'release'

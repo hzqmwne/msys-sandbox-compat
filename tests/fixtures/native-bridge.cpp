@@ -104,7 +104,10 @@ int wmain(int argc, wchar_t **argv) {
     ULONG_PTR debug_port = 1;
     const auto cygheap = reinterpret_cast<void *>(0x800000000ULL);
     MEMORY_BASIC_INFORMATION region{};
-    if (query(GetCurrentProcess(), 7, &debug_port, sizeof(debug_port), nullptr) < 0 || debug_port ||
+    if (query(GetCurrentProcess(), 7, &debug_port, sizeof(debug_port), nullptr) < 0 ||
+#if !defined(LEGACY_STARTUP_DEBUG_BRIDGE)
+        debug_port ||
+#endif
         !VirtualQuery(cygheap, &region, sizeof(region)) ||
         (region.State == MEM_RESERVE && region.AllocationBase == cygheap &&
          region.RegionSize >= 0x200000000ULL))
