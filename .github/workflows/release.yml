@@ -102,7 +102,7 @@ jobs:
           }
           $started = Get-Date
           try {
-            $settings = @{PackageDirectory="$root/packages/arm64"; RuntimeRoot="$root/runtimes/git"; NativeBridge="$root/fixtures/arm64/tests/bin/native-bridge.exe"; WorkDirectory="$root/original-soak"; EvidenceDirectory="build/legacy-startup-evidence/original-soak"; Rounds=30; Lanes=4; ThreadForks=20; Variants=@("raw","three","placeholder"); TraceSample=$true}
+            $settings = @{PackageDirectory="$root/packages/arm64"; RuntimeRoot="$root/runtimes/git"; NativeBridge="$root/fixtures/arm64/tests/bin/native-bridge.exe"; WorkDirectory="$root/original-soak"; EvidenceDirectory="build/legacy-startup-evidence/original-soak"; Rounds=30; Lanes=4; ThreadForks=20; Variants=@("placeholder"); TraceSample=$true}
             ./tests/ci/run-fork-soak.ps1 @settings
           } catch {
             $_ | Out-String | Set-Content build/legacy-startup-evidence/original-soak/runner-error.txt

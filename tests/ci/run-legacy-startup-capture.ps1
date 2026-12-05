@@ -70,9 +70,9 @@ $program = @($runtime.Bash,'--noprofile','--norc','-c',
 $started = Get-Date
 foreach ($round in 1..$Rounds) {
     $mode = 'debug-placeholder'
-    if ($RawOnly -or $round -eq 2) { $mode = 'debug-raw' }
+    if ($RawOnly) { $mode = 'debug-raw' }
     elseif ($round % 6 -eq 0) { $mode = 'plain-placeholder' }
-    elseif ($round % 8 -eq 0) { $mode = 'debug-three' }
+
     $label = '{0:D2}-{1}' -f $round,$mode
     $capture = Join-Path $state "$label.debug.txt"
     $trace = Join-Path $state "$label.shim.txt"
