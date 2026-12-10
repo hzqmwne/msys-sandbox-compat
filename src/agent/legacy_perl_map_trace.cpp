@@ -151,7 +151,7 @@ void report_handoff_lock(const AgentState &state, const char *site, const char *
     line.pointer("tid", NtReadCurrentTebPVOID(0x48));
     line.pointer("caller", caller);
     line.number("ntdll", state.ntdll_base);
-    line.pointer("lock", ReadPointerAcquire(&state.local.diagnostic_placeholders.address_lock.Ptr));
+    line.number("gate_seq", static_cast<ULONG>(ReadAcquire(&state.local.diagnostic_placeholders.address_gate.sequence)));
     line.number("qpc", legacy_map_time(state.api).QuadPart);
     if (handoff) {
         MEMORY_BASIC_INFORMATION vad{};
@@ -237,6 +237,7 @@ void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &t
     if (trace.exclusive_acquired.QuadPart) {
         line.number("exclusive_wait", trace.exclusive_wait.QuadPart);
         line.number("exclusive_acquired", trace.exclusive_acquired.QuadPart);
+        line.number("image_ready_before_return", trace.image_ready_before_return);
     }
     const auto &local = state.local.diagnostic_placeholders;
     line.status("full_reserve", local.legacy_full_reservation_status);

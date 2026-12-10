@@ -52,10 +52,8 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
         if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder) {
             RESOLVE(release_worker_factory_worker, "NtReleaseWorkerFactoryWorker");
-            RESOLVE(acquire_srw_shared, "RtlAcquireSRWLockShared");
-            RESOLVE(release_srw_shared, "RtlReleaseSRWLockShared");
-            RESOLVE(acquire_srw_exclusive, "RtlAcquireSRWLockExclusive");
-            RESOLVE(release_srw_exclusive, "RtlReleaseSRWLockExclusive");
+            RESOLVE(wait_on_address, "RtlWaitOnAddress");
+            RESOLVE(wake_address_all, "RtlWakeAddressAll");
         }
 #endif
     }

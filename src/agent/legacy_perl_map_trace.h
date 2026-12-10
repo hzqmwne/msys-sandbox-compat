@@ -38,7 +38,7 @@ struct LegacyPerlMapTrace {
     bool forced, extended;
     Attempt input, fixed_output, retry_input, retry_output;
     NTSTATUS fixed_status, retry_status, restore_status;
-    bool retried;
+    bool retried, image_ready_before_return;
     LARGE_INTEGER fixed_enter, fixed_return, retry_enter, retry_return;
     LARGE_INTEGER exclusive_wait, exclusive_acquired;
     Vad before, after_handoff, after_failure;

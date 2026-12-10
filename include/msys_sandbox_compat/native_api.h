@@ -85,10 +85,8 @@ struct NativeApi {
     MapSectionEx map_section_ex;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
     NTSTATUS (NTAPI *release_worker_factory_worker)(HANDLE);
-    void (NTAPI *acquire_srw_shared)(PSRWLOCK);
-    void (NTAPI *release_srw_shared)(PSRWLOCK);
-    void (NTAPI *acquire_srw_exclusive)(PSRWLOCK);
-    void (NTAPI *release_srw_exclusive)(PSRWLOCK);
+    NTSTATUS (NTAPI *wait_on_address)(const volatile void *, const void *, SIZE_T, const LARGE_INTEGER *);
+    void (NTAPI *wake_address_all)(const volatile void *);
 #endif
     UnmapSection unmap_section;
     QuerySection query_section;

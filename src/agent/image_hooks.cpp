@@ -472,17 +472,33 @@ bool guard_placeholder_handoff(const AgentState &state) {
 }
 
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
-class AddressOwnerBucketLock {
+class AddressStateLock {
   public:
-    explicit AddressOwnerBucketLock(PlaceholderAddressOwners &bucket) : bucket_(bucket) {
-        while (_InterlockedCompareExchange(&bucket_.lock, 1, 0))
+    explicit AddressStateLock(volatile LONG &lock) : lock_(lock) {
+        while (_InterlockedCompareExchange(&lock_, 1, 0))
             YieldProcessor();
     }
-    ~AddressOwnerBucketLock() { _InterlockedExchange(&bucket_.lock, 0); }
+    ~AddressStateLock() { _InterlockedExchange(&lock_, 0); }
 
   private:
-    PlaceholderAddressOwners &bucket_;
+    volatile LONG &lock_;
 };
+
+bool image_covers_handoff(const NativeApi &api, DiagnosticAddressRange range) {
+    for (auto cursor = range.begin; cursor < range.end;) {
+        MEMORY_BASIC_INFORMATION region{};
+        if (api.query_memory(current_process(), reinterpret_cast<const void *>(cursor), 0,
+                             &region, sizeof(region), nullptr) < 0 ||
+            region.Type != MEM_IMAGE || region.State == MEM_FREE ||
+            reinterpret_cast<uintptr_t>(region.AllocationBase) != range.begin)
+            return false;
+        const auto base = reinterpret_cast<uintptr_t>(region.BaseAddress);
+        if (base > cursor || region.RegionSize <= cursor - base || region.RegionSize > UINTPTR_MAX - base)
+            return false;
+        cursor = base + region.RegionSize;
+    }
+    return true;
+}
 
 bool may_target_local_address_space(const NativeApi &api, HANDLE process) {
     if (process == current_process())
@@ -524,10 +540,30 @@ class PlaceholderAddressLock {
             trace("invoke_fixed_syscall");
     }
 
+    void watch_image(DiagnosticAddressRange image) {
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        if (!exclusive_ || !image.begin)
+            return;
+        auto &gate = address_gate();
+        bool wake;
+        {
+            AddressStateLock state_lock(gate.lock);
+            gate.image = image;
+            wake = publish_change(gate);
+        }
+        if (wake)
+            state_.api.wake_address_all(&gate.sequence);
+#else
+        (void)image;
+#endif
+    }
+
+    bool image_ready() const { return image_ready_; }
+
     void acquire_exclusive() {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
         trace("acquire_exclusive");
-        state_.api.acquire_srw_exclusive(&state_.local.diagnostic_placeholders.address_lock);
+        enter_gate(true);
         exclusive_ = true;
         register_owner(true);
         trace("acquired_exclusive");
@@ -546,7 +582,7 @@ class PlaceholderAddressLock {
             if (!may_target_local_address_space(state_.api, process))
                 return;
             trace("acquire_shared");
-            state_.api.acquire_srw_shared(&state_.local.diagnostic_placeholders.address_lock);
+            enter_gate(false);
             shared_ = true;
             register_owner(false);
             trace("acquired_shared");
@@ -560,24 +596,90 @@ class PlaceholderAddressLock {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
         if (!exclusive_ && !shared_)
             return;
-        auto &lock = state_.local.diagnostic_placeholders.address_lock;
+        trace(exclusive_ ? "release_exclusive" : "release_shared");
         unregister_owner();
-        if (exclusive_) {
-            trace("release_exclusive");
-            state_.api.release_srw_exclusive(&lock);
-            trace("released_exclusive");
+        auto &gate = address_gate();
+        bool wake;
+        {
+            AddressStateLock state_lock(gate.lock);
+            if (exclusive_) {
+                image_ready_ = gate.image_ready;
+                gate.writer = gate.image_ready = false;
+                gate.image = {};
+                wake = publish_change(gate);
+            } else {
+                wake = --gate.readers == 0 && publish_change(gate);
+            }
         }
-        if (shared_) {
-            trace("release_shared");
-            state_.api.release_srw_shared(&lock);
-            trace("released_shared");
-        }
+        if (wake)
+            state_.api.wake_address_all(&gate.sequence);
+        trace(exclusive_ ? "released_exclusive" : "released_shared");
         exclusive_ = shared_ = false;
 #endif
     }
 
   private:
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    PlaceholderAddressGate &address_gate() { return state_.local.diagnostic_placeholders.address_gate; }
+
+    static bool publish_change(PlaceholderAddressGate &gate) {
+        _InterlockedExchange(&gate.sequence, static_cast<LONG>(static_cast<ULONG>(gate.sequence) + 1));
+        return gate.waiters != 0;
+    }
+
+    void enter_gate(bool writer) {
+        auto &gate = address_gate();
+        for (;;) {
+            DiagnosticAddressRange image{};
+            ULONGLONG generation{};
+            LONG sequence;
+            {
+                AddressStateLock state_lock(gate.lock);
+                if (writer ? !gate.writer && !gate.readers : !gate.writer || gate.image_ready) {
+                    if (writer) {
+                        gate.writer = true;
+                        ++gate.generation;
+                    } else {
+                        ++gate.readers;
+                    }
+                    return;
+                }
+                // A queued writer does not block additional readers. Otherwise a reader
+                // inside a loader callback could wait for a reader that is queued behind it.
+                ++gate.waiters;
+                sequence = gate.sequence;
+                if (!writer && gate.writer) {
+                    image = gate.image;
+                    generation = gate.generation;
+                }
+            }
+
+            if (image.begin && image_covers_handoff(state_.api, image)) {
+                bool wake = false;
+                {
+                    AddressStateLock state_lock(gate.lock);
+                    // The query ran outside the bookkeeping lock. Never open a later handoff.
+                    if (gate.writer && gate.generation == generation && !gate.image_ready) {
+                        gate.image_ready = true;
+                        wake = publish_change(gate);
+                    }
+                }
+                if (wake) {
+                    state_.api.wake_address_all(&gate.sequence);
+                    trace("image_installed", image.begin);
+                }
+            }
+            LARGE_INTEGER retry{};
+            retry.QuadPart = -10000; // The kernel installs the VAD without signaling this gate.
+            state_.api.wait_on_address(&gate.sequence, &sequence, sizeof(sequence),
+                                       image.begin ? &retry : nullptr);
+            {
+                AddressStateLock state_lock(gate.lock);
+                --gate.waiters;
+            }
+        }
+    }
+
     PlaceholderAddressOwners &owner_bucket() {
         const auto index = (thread_ >> 2) % placeholder_address_owner_buckets;
         return state_.local.diagnostic_placeholders.address_owners[index];
@@ -585,7 +687,7 @@ class PlaceholderAddressLock {
 
     const PlaceholderAddressOwner *current_owner() {
         auto &bucket = owner_bucket();
-        AddressOwnerBucketLock lock(bucket);
+        AddressStateLock lock(bucket.lock);
         for (auto *owner = bucket.head; owner; owner = owner->next)
             if (owner->thread == thread_)
                 return owner;
@@ -594,14 +696,14 @@ class PlaceholderAddressLock {
 
     void register_owner(bool exclusive) {
         auto &bucket = owner_bucket();
-        AddressOwnerBucketLock lock(bucket);
+        AddressStateLock lock(bucket.lock);
         owner_ = {bucket.head, thread_, exclusive, 0};
         bucket.head = &owner_;
     }
 
     void unregister_owner() {
         auto &bucket = owner_bucket();
-        AddressOwnerBucketLock lock(bucket);
+        AddressStateLock lock(bucket.lock);
         auto **link = &bucket.head;
         while (*link != &owner_)
             link = &(*link)->next;
@@ -622,6 +724,7 @@ class PlaceholderAddressLock {
     const char *site_;
     const void *caller_;
     bool exclusive_ = false;
+    bool image_ready_ = false;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
     bool shared_ = false;
     const ULONG_PTR thread_ = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x48));
@@ -772,8 +875,8 @@ FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE
         !is_self_process(api, process))
         return {};
 
+    SectionBasic section_info{};
     if (!extent) {
-        SectionBasic section_info{};
         LARGE_INTEGER first{};
         if ((offset && api.read(self, offset, &first, sizeof(first), nullptr) < 0) ||
             first.QuadPart < 0 ||
@@ -787,8 +890,15 @@ FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE
         return {};
     if (placeholder) {
         const auto range = placeholder_request(address, extent);
-        if (!range.begin || !release_placeholder_for_call(state, range, lock, trace))
+        if (!range.begin)
             return {};
+        const bool known_section = section_info.attributes || (guard_placeholder_handoff(state) &&
+            api.query_section(section, 0, &section_info, sizeof(section_info), nullptr) >= 0);
+        const bool image = known_section && (section_info.attributes & SEC_IMAGE) != 0;
+        if (!release_placeholder_for_call(state, range, lock, trace))
+            return {};
+        if (image)
+            lock.watch_image(range);
         return {address, extent, placeholder_released};
     }
     return {address, extent, handoff_overlapping_windows(state, address, extent)};
@@ -1198,6 +1308,7 @@ NTSTATUS map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, S
             } else {
                 trace->fixed_return = returned;
                 trace->fixed_status = status;
+                trace->image_ready_before_return = lock.image_ready();
                 if (status < 0)
                     legacy_map_vad(api, trace->after_failure);
                 legacy_map_args(api, trace->fixed_output, base, size, offset);
