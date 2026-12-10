@@ -130,7 +130,8 @@ __declspec(noinline) void mapped_name(const NativeApi &api, TraceLine &line, con
 } // namespace
 
 #if defined(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS) && defined(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
-void report_handoff_lock(const AgentState &state, const char *site, const char *event, const void *caller) {
+void report_handoff_lock(const AgentState &state, const char *site, const char *event,
+                         const void *caller, uintptr_t handoff) {
     static volatile LONG count;
     auto previous = ReadAcquire(&count);
     for (;;) {
@@ -152,6 +153,16 @@ void report_handoff_lock(const AgentState &state, const char *site, const char *
     line.number("ntdll", state.ntdll_base);
     line.pointer("lock", ReadPointerAcquire(&state.local.diagnostic_placeholders.address_lock.Ptr));
     line.number("qpc", legacy_map_time(state.api).QuadPart);
+    if (handoff) {
+        MEMORY_BASIC_INFORMATION vad{};
+        const auto status = state.api.query_memory(current_process(), reinterpret_cast<void *>(handoff),
+                                                   0, &vad, sizeof(vad), nullptr);
+        line.number("outer_base", handoff);
+        line.status("vad_status", status);
+        line.number("vad_state", vad.State);
+        line.number("vad_type", vad.Type);
+        line.pointer("vad_allocation", vad.AllocationBase);
+    }
     line.write(state);
 }
 #endif

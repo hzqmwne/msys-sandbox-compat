@@ -57,5 +57,5 @@ void legacy_map_args(const msys_sandbox_compat::NativeApi &api, LegacyPerlMapTra
 void report_legacy_perl_map(const msys_sandbox_compat::AgentState &state, const LegacyPerlMapTrace &trace);
 #if defined(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS) && defined(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
 void report_handoff_lock(const msys_sandbox_compat::AgentState &state, const char *site,
-                         const char *event, const void *caller);
+                         const char *event, const void *caller, uintptr_t handoff);
 #endif

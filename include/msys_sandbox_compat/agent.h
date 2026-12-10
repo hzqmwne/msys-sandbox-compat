@@ -11,7 +11,7 @@ namespace msys_sandbox_compat {
 constexpr size_t object_root_chars = 512;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
 // Guarded agents have extra hook slots and process-local state.
-constexpr uint32_t agent_abi = 25;
+constexpr uint32_t agent_abi = 26;
 #else
 constexpr uint32_t agent_abi = 24;
 #endif
@@ -177,10 +177,27 @@ struct DiagnosticReservation {
 
 constexpr size_t diagnostic_placeholder_capacity = 128;
 
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+struct PlaceholderAddressOwner {
+    PlaceholderAddressOwner *next;
+    ULONG_PTR thread;
+    bool exclusive;
+    uintptr_t handoff;
+};
+
+struct PlaceholderAddressOwners {
+    volatile LONG lock;
+    PlaceholderAddressOwner *head;
+};
+
+constexpr size_t placeholder_address_owner_buckets = 16;
+#endif
+
 struct DiagnosticPlaceholderState {
     volatile LONG active;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
     SRWLOCK address_lock;
+    PlaceholderAddressOwners address_owners[placeholder_address_owner_buckets];
 #endif
     volatile LONG lock;
     size_t count;

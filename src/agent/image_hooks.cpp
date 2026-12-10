@@ -472,6 +472,18 @@ bool guard_placeholder_handoff(const AgentState &state) {
 }
 
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+class AddressOwnerBucketLock {
+  public:
+    explicit AddressOwnerBucketLock(PlaceholderAddressOwners &bucket) : bucket_(bucket) {
+        while (_InterlockedCompareExchange(&bucket_.lock, 1, 0))
+            YieldProcessor();
+    }
+    ~AddressOwnerBucketLock() { _InterlockedExchange(&bucket_.lock, 0); }
+
+  private:
+    PlaceholderAddressOwners &bucket_;
+};
+
 bool may_target_local_address_space(const NativeApi &api, HANDLE process) {
     if (process == current_process())
         return true;
@@ -490,6 +502,23 @@ class PlaceholderAddressLock {
     ~PlaceholderAddressLock() { release(); }
 
     bool exclusive() const { return exclusive_; }
+
+    bool nested() {
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        return guard_placeholder_handoff(state_) && current_owner();
+#else
+        return false;
+#endif
+    }
+
+    void set_handoff(uintptr_t base) {
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        owner_.handoff = base;
+#else
+        (void)base;
+#endif
+    }
+
     void before_fixed_call() const {
         if (exclusive_)
             trace("invoke_fixed_syscall");
@@ -500,17 +529,26 @@ class PlaceholderAddressLock {
         trace("acquire_exclusive");
         state_.api.acquire_srw_exclusive(&state_.local.diagnostic_placeholders.address_lock);
         exclusive_ = true;
+        register_owner(true);
         trace("acquired_exclusive");
 #endif
     }
 
     void acquire_shared(HANDLE process = current_process()) {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
-        if (!exclusive_ && guard_placeholder_handoff(state_) &&
-            may_target_local_address_space(state_.api, process)) {
+        if (!exclusive_ && guard_placeholder_handoff(state_)) {
+            // An ARM64EC map can re-enter VM hooks through its synchronous return callback.
+            // The outer call keeps its address lock throughout the nested call.
+            if (const auto *outer = current_owner()) {
+                trace(outer->exclusive ? "borrowed_exclusive" : "borrowed_shared", outer->handoff);
+                return;
+            }
+            if (!may_target_local_address_space(state_.api, process))
+                return;
             trace("acquire_shared");
             state_.api.acquire_srw_shared(&state_.local.diagnostic_placeholders.address_lock);
             shared_ = true;
+            register_owner(false);
             trace("acquired_shared");
         }
 #else
@@ -520,7 +558,10 @@ class PlaceholderAddressLock {
 
     void release() {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        if (!exclusive_ && !shared_)
+            return;
         auto &lock = state_.local.diagnostic_placeholders.address_lock;
+        unregister_owner();
         if (exclusive_) {
             trace("release_exclusive");
             state_.api.release_srw_exclusive(&lock);
@@ -536,11 +577,44 @@ class PlaceholderAddressLock {
     }
 
   private:
-    void trace(const char *event) const {
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    PlaceholderAddressOwners &owner_bucket() {
+        const auto index = (thread_ >> 2) % placeholder_address_owner_buckets;
+        return state_.local.diagnostic_placeholders.address_owners[index];
+    }
+
+    const PlaceholderAddressOwner *current_owner() {
+        auto &bucket = owner_bucket();
+        AddressOwnerBucketLock lock(bucket);
+        for (auto *owner = bucket.head; owner; owner = owner->next)
+            if (owner->thread == thread_)
+                return owner;
+        return nullptr;
+    }
+
+    void register_owner(bool exclusive) {
+        auto &bucket = owner_bucket();
+        AddressOwnerBucketLock lock(bucket);
+        owner_ = {bucket.head, thread_, exclusive, 0};
+        bucket.head = &owner_;
+    }
+
+    void unregister_owner() {
+        auto &bucket = owner_bucket();
+        AddressOwnerBucketLock lock(bucket);
+        auto **link = &bucket.head;
+        while (*link != &owner_)
+            link = &(*link)->next;
+        *link = owner_.next;
+    }
+#endif
+
+    void trace(const char *event, uintptr_t handoff = 0) const {
 #if defined(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS) && defined(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
-        report_handoff_lock(state_, site_, event, caller_);
+        report_handoff_lock(state_, site_, event, caller_, handoff);
 #else
         (void)event;
+        (void)handoff;
 #endif
     }
 
@@ -550,6 +624,8 @@ class PlaceholderAddressLock {
     bool exclusive_ = false;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
     bool shared_ = false;
+    const ULONG_PTR thread_ = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x48));
+    PlaceholderAddressOwner owner_{};
 #endif
 };
 
@@ -569,8 +645,10 @@ bool release_placeholder_for_call(AgentState &state, DiagnosticAddressRange rang
     if (trace)
         trace->exclusive_acquired = legacy_map_time(state.api);
 #endif
-    if (handoff_diagnostic_placeholders(state, range, PlaceholderHandoffStep::release_prepared, trace))
+    if (handoff_diagnostic_placeholders(state, range, PlaceholderHandoffStep::release_prepared, trace)) {
+        lock.set_handoff(range.begin);
         return true;
+    }
     lock.release();
     return false;
 }
@@ -590,7 +668,7 @@ FixedAllocation handoff_placeholder_allocation(AgentState &state, HANDLE process
                                                bool can_replace, NTSTATUS &status,
                                                PlaceholderAddressLock &lock) {
     if (!(type & MEM_RESERVE) || (type & ~(MEM_RESERVE | MEM_COMMIT)) ||
-        !base || !size || base == reinterpret_cast<PVOID *>(size))
+        !base || !size || base == reinterpret_cast<PVOID *>(size) || lock.nested())
         return {};
 
     const auto self = current_process();
@@ -676,7 +754,9 @@ FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE
                                        const SIZE_T *size, PlaceholderAddressLock &lock,
                                        LegacyPerlMapTrace *trace) {
     const bool placeholder = placeholder_active(state);
-    if ((!placeholder && (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::three_windows ||
+    // A nested request cannot upgrade an outer reader or open a second hole.
+    if ((placeholder && lock.nested()) ||
+        (!placeholder && (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::three_windows ||
                           !owns_split_window(state))) ||
         !base || !size || reinterpret_cast<const void *>(base) == offset ||
         reinterpret_cast<const void *>(base) == size || reinterpret_cast<const void *>(size) == offset)
