@@ -132,8 +132,15 @@ __declspec(noinline) void mapped_name(const NativeApi &api, TraceLine &line, con
 #if defined(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS) && defined(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
 void report_handoff_lock(const AgentState &state, const char *site, const char *event, const void *caller) {
     static volatile LONG count;
-    if (ReadAcquire(&count) >= 384 || _InterlockedIncrement(&count) > 384)
-        return;
+    auto previous = ReadAcquire(&count);
+    for (;;) {
+        if (previous >= 384)
+            return;
+        const auto observed = _InterlockedCompareExchange(&count, previous + 1, previous);
+        if (observed == previous)
+            break;
+        previous = observed;
+    }
     TraceLine line;
     line.text("[legacy-perl-guard] ");
     line.text(site);
