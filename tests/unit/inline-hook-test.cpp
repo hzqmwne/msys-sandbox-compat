@@ -459,10 +459,16 @@ void installer(bool relay) {
     DWORD previous = 0;
     VirtualProtect(pages, 4096, PAGE_EXECUTE_READ, &previous);
     auto status = install_hooks(api, current_process(), *state, installed);
-    constexpr auto diagnostic_hooks = bit(HookId::allocate_memory) | bit(HookId::allocate_memory_ex) |
-                                      bit(HookId::create_thread_ex);
-    bool pass = status >= 0 &&
-                installed == (relay ? bit(HookId::create_process) : (0xfffu | diagnostic_hooks));
+    uint32_t runtime_hooks = 0xfffu | bit(HookId::map_view_ex) | bit(HookId::allocate_memory) |
+                             bit(HookId::allocate_memory_ex) | bit(HookId::create_thread_ex);
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    runtime_hooks |= bit(HookId::release_worker_factory_worker);
+#endif
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
+    runtime_hooks |= bit(HookId::create_worker_factory) | bit(HookId::set_worker_factory) |
+                     bit(HookId::wait_worker_factory);
+#endif
+    bool pass = status >= 0 && installed == (relay ? bit(HookId::create_process) : runtime_hooks);
     VirtualProtect(pages + 4096, 4096, PAGE_EXECUTE_READ, &previous);
     FlushInstructionCache(GetCurrentProcess(), pages, 8192);
     for (size_t i = 0; i < hook_count; ++i) {
