@@ -299,6 +299,7 @@ jobs:
           New-Item -ItemType Directory -Force 'build/legacy-perl-map-evidence' | Out-Null
           Copy-Item -LiteralPath "$root/diagnostic/agent-manifest.tsv","$root/diagnostic/source.txt" -Destination 'build/legacy-perl-map-evidence'
           @($original; Get-FileHash -LiteralPath $perlDll) | Export-Csv -NoTypeInformation -LiteralPath 'build/legacy-perl-map-evidence/pinned-files.csv'
+          [Diagnostics.Stopwatch]::Frequency | Set-Content -LiteralPath 'build/legacy-perl-map-evidence/qpc-frequency.txt' -Encoding ascii
       - name: Capture same-round section maps during the full-window placeholder fork soak
         shell: pwsh
         env:

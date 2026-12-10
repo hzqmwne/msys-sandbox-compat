@@ -41,6 +41,9 @@ struct LegacyPerlMapTrace {
     bool retried;
     LARGE_INTEGER fixed_enter, fixed_return, retry_enter, retry_return;
     Vad before, after_handoff, after_failure;
+    uintptr_t occupant_end, stack_tid, stack_teb, stack_base, stack_limit, stack_start;
+    LONGLONG stack_created;
+    NTSTATUS stack_enum_status, stack_start_status, stack_times_status;
     static constexpr unsigned handoff_capacity = 6;
     Handoff handoff[handoff_capacity];
     unsigned handoff_count;

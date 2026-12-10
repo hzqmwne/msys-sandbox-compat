@@ -241,6 +241,22 @@ void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &t
                             start < legacy_perl_base ? legacy_perl_base : start, &region);
         }
     }
+    if (trace.occupant_end) {
+        line.number("occupant_end", trace.occupant_end);
+        line.status("stack_enum_status", trace.stack_enum_status);
+        line.number("stack_tid", trace.stack_tid);
+        if (trace.stack_tid) {
+            line.number("stack_teb", trace.stack_teb);
+            line.number("stack_base", trace.stack_base);
+            line.number("stack_limit", trace.stack_limit);
+            line.status("stack_times_status", trace.stack_times_status);
+            line.number("stack_created_filetime", trace.stack_created);
+            line.status("stack_start_status", trace.stack_start_status);
+            line.number("stack_start", trace.stack_start);
+            if (trace.stack_start_status >= 0 && trace.stack_start)
+                mapped_name(state.api, line, "stack_entry_image", trace.stack_start);
+        }
+    }
     line.text(" end");
     line.write(state);
 }

@@ -613,10 +613,11 @@ void report_window_handoff(AgentState &state, const FixedAllocation &request,
 }
 
 
-void trace_conflict_stack(AgentState &state, uintptr_t allocation, uintptr_t allocation_end) {
+HANDLE find_conflict_stack(AgentState &state, uintptr_t allocation, uintptr_t allocation_end,
+                           HANDLE &tid, NT_TIB &stack, LegacyPerlMapTrace *trace = nullptr) {
     const auto &api = state.api;
     if (!api.next_thread || !api.query_thread)
-        return;
+        return nullptr;
     const auto self = current_process();
     HANDLE previous = nullptr;
     for (unsigned count = 0; count < 256; ++count) {
@@ -625,8 +626,13 @@ void trace_conflict_stack(AgentState &state, uintptr_t allocation, uintptr_t all
         if (previous)
             api.close(previous);
         previous = nullptr;
-        if (next < 0)
+        if (next < 0) {
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+            if (trace)
+                trace->stack_enum_status = next;
+#endif
             break;
+        }
         previous = thread;
 
         struct ThreadBasicInformation {
@@ -644,15 +650,38 @@ void trace_conflict_stack(AgentState &state, uintptr_t allocation, uintptr_t all
             continue;
         const auto top = reinterpret_cast<uintptr_t>(tib.StackBase);
         const auto limit = reinterpret_cast<uintptr_t>(tib.StackLimit);
-        if (top == allocation_end && limit >= allocation && limit < top) {
-            agent_log(state, "fixed allocation conflict stack tid", reinterpret_cast<ULONG_PTR>(info.thread), true);
-            agent_log(state, "fixed allocation conflict stack base", top, true);
-            agent_log(state, "fixed allocation conflict stack limit", limit, true);
-            break;
+        if (top != allocation_end || limit < allocation || limit >= top)
+            continue;
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        if (trace) {
+            MEMORY_BASIC_INFORMATION region{};
+            if (api.query_memory(self, tib.StackLimit, 0, &region, sizeof(region), nullptr) < 0 ||
+                reinterpret_cast<uintptr_t>(region.AllocationBase) != allocation)
+                continue;
+            trace->stack_teb = reinterpret_cast<uintptr_t>(info.teb);
         }
+#else
+        (void)trace;
+#endif
+        tid = info.thread;
+        stack = tib;
+        return thread;
     }
     if (previous)
         api.close(previous);
+    return nullptr;
+}
+
+void trace_conflict_stack(AgentState &state, uintptr_t allocation, uintptr_t allocation_end) {
+    HANDLE tid = nullptr;
+    NT_TIB stack{};
+    const auto thread = find_conflict_stack(state, allocation, allocation_end, tid, stack);
+    if (!thread)
+        return;
+    state.api.close(thread);
+    agent_log(state, "fixed allocation conflict stack tid", reinterpret_cast<ULONG_PTR>(tid), true);
+    agent_log(state, "fixed allocation conflict stack base", reinterpret_cast<ULONG_PTR>(stack.StackBase), true);
+    agent_log(state, "fixed allocation conflict stack limit", reinterpret_cast<ULONG_PTR>(stack.StackLimit), true);
 }
 
 void trace_conflict_file(AgentState &state, uintptr_t address, ULONG_PTR pid) {
@@ -833,6 +862,38 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
 namespace {
 
+void report_legacy_map_with_owner(AgentState &state, LegacyPerlMapTrace &trace) {
+    const auto &vad = trace.after_failure;
+    if (trace.fixed_status < 0 && vad.status >= 0 && vad.count > 1 &&
+        vad.regions[0].Type == MEM_PRIVATE &&
+        reinterpret_cast<uintptr_t>(vad.regions[0].AllocationBase) == legacy_perl_base) {
+        unsigned i = 1;
+        while (i < vad.count && vad.regions[i].AllocationBase == vad.regions[0].AllocationBase)
+            ++i;
+        if (i < vad.count) {
+            trace.occupant_end = reinterpret_cast<uintptr_t>(vad.regions[i].BaseAddress);
+            HANDLE tid = nullptr;
+            NT_TIB stack{};
+            const auto thread = find_conflict_stack(state, legacy_perl_base, trace.occupant_end, tid, stack, &trace);
+            if (thread) {
+                constexpr ULONG thread_times = 1;
+                constexpr ULONG thread_win32_start_address = 9;
+                LARGE_INTEGER times[4]{};
+                trace.stack_tid = reinterpret_cast<uintptr_t>(tid);
+                trace.stack_base = reinterpret_cast<uintptr_t>(stack.StackBase);
+                trace.stack_limit = reinterpret_cast<uintptr_t>(stack.StackLimit);
+                trace.stack_times_status = state.api.query_thread(thread, thread_times, times, sizeof(times), nullptr);
+                if (trace.stack_times_status >= 0)
+                    trace.stack_created = times[0].QuadPart;
+                trace.stack_start_status = state.api.query_thread(thread, thread_win32_start_address,
+                                                                  &trace.stack_start, sizeof(trace.stack_start), nullptr);
+                state.api.close(thread);
+            }
+        }
+    }
+    report_legacy_perl_map(state, trace);
+}
+
 bool observe_legacy_perl_map(const AgentState &state, HANDLE section, HANDLE process, PVOID preferred) {
     if (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::placeholder ||
         state.local.runtime != RuntimeKind::msys ||
@@ -955,7 +1016,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
         if (status >= 0) {
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
             if (trace)
-                report_legacy_perl_map(state, *trace);
+                report_legacy_map_with_owner(state, *trace);
 #endif
             if (state.trace) {
                 ULONG_PTR actual = 0;
@@ -974,7 +1035,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
             trace->restore_status = restored;
             trace->retried = restored >= 0;
             if (restored < 0)
-                report_legacy_perl_map(state, *trace);
+                report_legacy_map_with_owner(state, *trace);
         }
 #endif
         if (restored < 0)
@@ -984,7 +1045,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
     const auto status = map();
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
     if (trace)
-        report_legacy_perl_map(state, *trace);
+        report_legacy_map_with_owner(state, *trace);
 #endif
     return status;
 }
