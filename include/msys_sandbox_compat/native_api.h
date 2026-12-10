@@ -109,6 +109,9 @@ struct NativeApi {
     PVOID (NTAPI *add_vectored_handler)(ULONG, PVECTORED_EXCEPTION_HANDLER);
     NTSTATUS (NTAPI *next_thread)(HANDLE, HANDLE, ACCESS_MASK, ULONG, ULONG, PHANDLE);
     NTSTATUS (NTAPI *query_thread)(HANDLE, ULONG, void *, ULONG, PULONG);
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    NTSTATUS (NTAPI *query_performance_counter)(PLARGE_INTEGER, PLARGE_INTEGER);
+#endif
 };
 
 } // namespace msys_sandbox_compat

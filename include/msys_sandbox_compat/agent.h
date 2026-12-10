@@ -158,6 +158,10 @@ struct DiagnosticPlaceholderState {
     volatile LONG lock;
     size_t count;
     DiagnosticAddressRange ranges[diagnostic_placeholder_capacity];
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    NTSTATUS legacy_full_reservation_status;
+    DiagnosticAddressRange legacy_initial_owner;
+#endif
 };
 
 struct ProcessState {

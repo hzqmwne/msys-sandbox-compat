@@ -22,6 +22,9 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     RESOLVE(query_process, "NtQueryInformationProcess");
     RESOLVE(flush_code, "NtFlushInstructionCache");
     RESOLVE(close, "NtClose");
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    RESOLVE(query_performance_counter, "NtQueryPerformanceCounter");
+#endif
     const auto modules = state.modules();
     const auto file_images = bit(Module::heap_window) | bit(Module::exe_placement);
     if (modules & (file_images | bit(Module::ipc))) {

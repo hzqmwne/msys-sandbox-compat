@@ -8,7 +8,7 @@ on:
       suite:
         description: Run the release rehearsal or a CI suite from this ref
         type: choice
-        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault, host-psec-pair, legacy-exact-soak, host-psec-wide, legacy-main-soak]
+        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault, host-psec-pair, legacy-exact-soak, host-psec-wide, legacy-main-soak, legacy-perl-map]
         default: release
       runtime:
         type: choice
@@ -25,12 +25,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}
+  group: release-${{ github.ref }}${{ inputs.suite == 'legacy-perl-map' && '-legacy-perl-map' || '' }}
   cancel-in-progress: false
 
 jobs:
   candidates:
-    if: inputs.suite != 'legacy-startup-fault' && inputs.suite != 'host-psec-pair' && inputs.suite != 'legacy-exact-soak' && inputs.suite != 'host-psec-wide' && inputs.suite != 'legacy-main-soak'
+    if: inputs.suite != 'legacy-startup-fault' && inputs.suite != 'host-psec-pair' && inputs.suite != 'legacy-exact-soak' && inputs.suite != 'host-psec-wide' && inputs.suite != 'legacy-main-soak' && inputs.suite != 'legacy-perl-map'
     uses: ./.github/workflows/windows-candidates.yml
     with:
       suite: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'core' || inputs.suite }}
@@ -199,6 +199,133 @@ jobs:
           name: host-psec-wide-placeholder
           path: build/host-psec-wide-evidence
           if-no-files-found: ignore
+
+  legacy-perl-map-build:
+    if: inputs.suite == 'legacy-perl-map'
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build the ARM64 shim with targeted Perl map diagnostics
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-CMake {
+            & cmake @args
+            if ($LASTEXITCODE) { throw "CMake failed with exit code $LASTEXITCODE" }
+          }
+          $root = Join-Path $env:GITHUB_WORKSPACE 'build/legacy-perl-map'
+          $agents = Join-Path $root 'agents'
+          $artifacts = Join-Path $root 'artifacts'
+          New-Item -ItemType Directory -Force $agents,$artifacts | Out-Null
+          $platforms = [ordered]@{x64='x64'; arm64='ARM64'; arm64ec='ARM64EC'}
+          foreach ($abi in $platforms.Keys) {
+            $dir = Join-Path $root $abi
+            Invoke-CMake -S . -B $dir -A $platforms[$abi] -T host=x64 -DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP=ON
+            Invoke-CMake --build $dir --config Release --parallel --target msys-sandbox-compat-agent
+            Copy-Item -LiteralPath "$dir/bin/msys-sandbox-compat-agent.dll" -Destination "$agents/msys-sandbox-compat-agent-$abi.dll"
+          }
+          Invoke-CMake --build "$root/x64" --config Release --parallel --target verify-agent-image
+          $verifier = Join-Path $root 'x64/bin/verify-agent-image.exe'
+          $arm = Join-Path $root 'arm64'
+          Invoke-CMake -S . -B $arm "-DMSYS_SANDBOX_COMPAT_AGENT_SET=$agents" "-DMSYS_SANDBOX_COMPAT_HOST_VERIFIER=$verifier"
+          Invoke-CMake --build $arm --config Release --parallel --target msys-sandbox-compat-shim
+          Copy-Item -LiteralPath "$arm/bin/msys-sandbox-compat-shim.exe","$arm/agent-manifest.tsv" -Destination $artifacts
+          $env:GITHUB_SHA | Set-Content -LiteralPath "$artifacts/source.txt" -Encoding ascii
+      - uses: actions/upload-artifact@v7
+        with:
+          name: legacy-perl-map-shim
+          path: build/legacy-perl-map/artifacts
+          if-no-files-found: error
+
+  legacy-perl-map:
+    if: inputs.suite == 'legacy-perl-map'
+    needs: legacy-perl-map-build
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Allocate test workspace
+        id: workspace
+        shell: pwsh
+        run: |
+          $root = Join-Path "$env:SystemDrive/" "perl-map-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Force $root | Out-Null
+          "root=$root" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: ${{ steps.workspace.outputs.root }}/candidates
+          run-id: '47417467809'
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-fixtures
+          path: ${{ steps.workspace.outputs.root }}/fixtures
+          run-id: '47417467809'
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v8
+        with:
+          name: legacy-perl-map-shim
+          path: ${{ steps.workspace.outputs.root }}/diagnostic
+      - name: Install the pinned Git for Windows package and diagnostic shim
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:CI_ROOT
+          ./tests/ci/unpack-candidates.ps1 -Root $root
+          ./tests/ci/install-runtimes.ps1 -Root "$root/runtimes" -Runtimes GitBash
+          $perlDll = Join-Path $root 'runtimes/git/usr/bin/msys-perl5_42.dll'
+          $perlHash = (Get-FileHash -LiteralPath $perlDll).Hash
+          if ($perlHash -cne 'CBD01C9781C2D36476DB3A656A40384A16D4B2070095D62D71370135F872BC22') {
+            throw "Unexpected legacy Perl image: $perlHash"
+          }
+          $package = Join-Path $root 'packages/arm64'
+          $original = Get-FileHash -LiteralPath "$package/bin/msys-sandbox-compat-shim.exe"
+          Copy-Item -LiteralPath "$root/diagnostic/msys-sandbox-compat-shim.exe" -Destination "$package/bin"
+          New-Item -ItemType Directory -Force 'build/legacy-perl-map-evidence' | Out-Null
+          Copy-Item -LiteralPath "$root/diagnostic/agent-manifest.tsv","$root/diagnostic/source.txt" -Destination 'build/legacy-perl-map-evidence'
+          @($original; Get-FileHash -LiteralPath $perlDll) | Export-Csv -NoTypeInformation -LiteralPath 'build/legacy-perl-map-evidence/pinned-files.csv'
+      - name: Capture same-round section maps during the full-window placeholder fork soak
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = $env:CI_ROOT
+          $evidence = 'build/legacy-perl-map-evidence'
+          try {
+            ./tests/ci/run-fork-soak.ps1 -PackageDirectory "$root/packages/arm64" -RuntimeRoot "$root/runtimes/git" -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" -WorkDirectory "$root/soak" -EvidenceDirectory $evidence -Lanes 4 -Rounds 48 -ThreadForks 20 -Variants placeholder
+          } catch {
+            if ($_.Exception.Message -notlike 'Failed fork soak lanes:*') { throw }
+            Write-Host $_.Exception.Message
+          }
+          $logs = @(Get-ChildItem -LiteralPath $evidence -Recurse -Filter 'placeholder-*.stderr.txt')
+          if ($logs.Count -ne 192) { throw "Expected 192 rounds, found $($logs.Count)" }
+          $maps = @(Select-String -LiteralPath $logs.FullName -Pattern '[legacy-perl-map]' -SimpleMatch)
+          $mismatches = @(Select-String -LiteralPath $logs.FullName -Pattern 'msys-perl5_42.dll: Loaded to different address:' -SimpleMatch)
+          $mismatches | ForEach-Object { Write-Host $_ }
+          Write-Host "Captured evidence: $($logs.Count) rounds, $($maps.Count) map records, $($mismatches.Count) Perl DLL mismatches"
+          if (!$maps.Count) { throw 'The diagnostic shim emitted no Perl map records' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: legacy-perl-map-${{ matrix.shard }}
+          path: build/legacy-perl-map-evidence
+          if-no-files-found: error
 
   legacy-exact-soak:
     if: inputs.suite == 'legacy-exact-soak'

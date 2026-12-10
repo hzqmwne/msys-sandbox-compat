@@ -83,6 +83,11 @@ add_library(msys-sandbox-compat-agent SHARED ${compat_core}
   src/core/security_context.cpp src/core/object_security.cpp
   src/agent/hooks.cpp src/agent/ipc_hooks.cpp src/agent/image_hooks.cpp
   src/agent/placeholder_hooks.cpp src/agent/security_hooks.cpp src/agent/startup.cpp src/agent/memory.cpp ${agent_asm})
+option(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP "Trace the legacy Git Perl image handoff" OFF)
+if(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP)
+  add_compile_definitions(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP)
+  target_sources(msys-sandbox-compat-agent PRIVATE src/agent/legacy_perl_map_trace.cpp)
+endif()
 add_compat_hook_backend(msys-sandbox-compat-agent)
 target_include_directories(msys-sandbox-compat-agent PRIVATE include)
 target_compile_options(msys-sandbox-compat-agent PRIVATE $<$<COMPILE_LANGUAGE:CXX>:/GS-> $<$<COMPILE_LANGUAGE:CXX>:/GR-> $<$<COMPILE_LANGUAGE:CXX>:/Zl> $<$<COMPILE_LANGUAGE:CXX>:/Oi-> $<$<COMPILE_LANGUAGE:CXX>:/EHs-c->)

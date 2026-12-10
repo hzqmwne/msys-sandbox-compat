@@ -1,5 +1,8 @@
 #include "agent_runtime.h"
 #include <intrin.h>
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+#include "legacy_perl_map_trace.h"
+#endif
 
 using namespace msys_sandbox_compat;
 
@@ -49,20 +52,42 @@ NTSTATUS reserve_placeholder(AgentState &state, DiagnosticAddressRange range) {
     return status;
 }
 
-bool split_placeholder(AgentState &state, size_t &index, DiagnosticAddressRange cut) {
+void record_handoff(AgentState &state, LegacyPerlMapTrace *trace, const char *operation,
+                    DiagnosticAddressRange owner, DiagnosticAddressRange cut, NTSTATUS status) {
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    if (trace && trace->handoff_count++ < trace->handoff_capacity)
+        trace->handoff[trace->handoff_count - 1] = {legacy_map_time(state.api), owner, cut, operation, status};
+#else
+    (void)state;
+    (void)trace;
+    (void)operation;
+    (void)owner;
+    (void)cut;
+    (void)status;
+#endif
+}
+
+bool split_placeholder(AgentState &state, size_t &index, DiagnosticAddressRange cut,
+                       LegacyPerlMapTrace *trace, const char *operation) {
     auto &local = state.local.diagnostic_placeholders;
     const auto owner = local.ranges[index];
     const bool left = owner.begin != cut.begin;
     const bool right = owner.end != cut.end;
     const size_t extra = static_cast<size_t>(left) + static_cast<size_t>(right);
-    if (!extra)
+    if (!extra) {
+        record_handoff(state, trace, "exact_range", owner, cut, status_success);
         return true;
-    if (local.count + extra > diagnostic_placeholder_capacity)
+    }
+    if (local.count + extra > diagnostic_placeholder_capacity) {
+        record_handoff(state, trace, "range_table_full", owner, cut, status_buffer_too_small);
         return false;
+    }
 
     PVOID base = reinterpret_cast<void *>(cut.begin);
     SIZE_T size = cut.end - cut.begin;
-    if (state.api.free(current_process(), &base, &size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) < 0)
+    const auto status = state.api.free(current_process(), &base, &size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER);
+    record_handoff(state, trace, operation, owner, cut, status);
+    if (status < 0)
         return false;
     for (size_t i = local.count; i > index + 1; --i)
         local.ranges[i + extra - 1] = local.ranges[i - 1];
@@ -75,18 +100,19 @@ bool split_placeholder(AgentState &state, size_t &index, DiagnosticAddressRange 
     return true;
 }
 
-bool isolate_placeholder(AgentState &state, size_t &index, DiagnosticAddressRange cut) {
-    if (split_placeholder(state, index, cut))
+bool isolate_placeholder(AgentState &state, size_t &index, DiagnosticAddressRange cut,
+                         LegacyPerlMapTrace *trace = nullptr) {
+    if (split_placeholder(state, index, cut, trace, "split"))
         return true;
 
     const auto owner = state.local.diagnostic_placeholders.ranges[index];
     if (cut.begin == owner.begin || cut.end == owner.end)
         return false;
     size_t prefix = index;
-    if (!split_placeholder(state, prefix, {owner.begin, cut.begin}))
+    if (!split_placeholder(state, prefix, {owner.begin, cut.begin}, trace, "split_prefix"))
         return false;
     ++index;
-    return split_placeholder(state, index, cut);
+    return split_placeholder(state, index, cut, trace, "split_suffix");
 }
 
 size_t first_overlapping_range(const DiagnosticPlaceholderState &state, uintptr_t address) {
@@ -99,10 +125,16 @@ size_t first_overlapping_range(const DiagnosticPlaceholderState &state, uintptr_
 } // namespace
 
 void reserve_diagnostic_placeholders(AgentState &state) {
+    auto &local = state.local.diagnostic_placeholders;
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    local.legacy_full_reservation_status = status_not_supported;
+#endif
     if (!state.api.allocate_ex)
         return;
-    auto &local = state.local.diagnostic_placeholders;
     const auto status = reserve_placeholder(state, {window_begin, window_end});
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    local.legacy_full_reservation_status = status;
+#endif
     if (status == conflicting_addresses) {
         // A parent or an earlier loader allocation may already own some of the window.
         for (auto cursor = window_begin; cursor < window_end && local.count < diagnostic_placeholder_capacity;) {
@@ -124,6 +156,11 @@ void reserve_diagnostic_placeholders(AgentState &state) {
             cursor = next;
         }
     }
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    const auto target = first_overlapping_range(local, legacy_perl_base);
+    if (target < local.count && local.ranges[target].begin < legacy_perl_base + legacy_perl_image_size)
+        local.legacy_initial_owner = local.ranges[target];
+#endif
     if (local.count)
         _InterlockedExchange(&local.active, 1);
     else
@@ -149,7 +186,8 @@ bool replace_diagnostic_placeholder(AgentState &state, DiagnosticAddressRange re
     return true;
 }
 
-bool release_diagnostic_placeholders(AgentState &state, DiagnosticAddressRange request) {
+bool release_diagnostic_placeholders(AgentState &state, DiagnosticAddressRange request,
+                                     LegacyPerlMapTrace *trace) {
     auto &local = state.local.diagnostic_placeholders;
     PlaceholderLock lock(local);
     bool released = false;
@@ -161,11 +199,13 @@ bool release_diagnostic_placeholders(AgentState &state, DiagnosticAddressRange r
         const DiagnosticAddressRange cut{cursor > owner.begin ? cursor : owner.begin,
                                          request.end < owner.end ? request.end : owner.end};
         cursor = cut.end;
-        if (!isolate_placeholder(state, index, cut))
+        if (!isolate_placeholder(state, index, cut, trace))
             continue;
         PVOID base = reinterpret_cast<void *>(cut.begin);
         SIZE_T size = 0;
-        if (state.api.free(current_process(), &base, &size, MEM_RELEASE) >= 0) {
+        const auto status = state.api.free(current_process(), &base, &size, MEM_RELEASE);
+        record_handoff(state, trace, "release", owner, cut, status);
+        if (status >= 0) {
             remove_range(local, index);
             released = true;
         }

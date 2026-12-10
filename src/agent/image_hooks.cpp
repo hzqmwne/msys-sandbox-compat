@@ -3,6 +3,9 @@
 #include <string.h>
 #include "msys_sandbox_compat/pe_view.h"
 #include <intrin.h>
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+#include "legacy_perl_map_trace.h"
+#endif
 
 using namespace msys_sandbox_compat;
 
@@ -556,7 +559,7 @@ FixedAllocation handoff_for_fixed_allocation(AgentState &state, HANDLE process, 
 
 FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE process,
                                        const PVOID *base, const LARGE_INTEGER *offset,
-                                       const SIZE_T *size) {
+                                       const SIZE_T *size, LegacyPerlMapTrace *trace) {
     const bool placeholder = placeholder_active(state);
     if ((!placeholder && (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::three_windows ||
                           !owns_split_window(state))) ||
@@ -589,7 +592,7 @@ FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE
         return {};
     if (placeholder) {
         const auto range = placeholder_request(address, extent);
-        if (!range.begin || !release_diagnostic_placeholders(state, range))
+        if (!range.begin || !release_diagnostic_placeholders(state, range, trace))
             return {};
         return {address, extent, placeholder_released};
     }
@@ -827,6 +830,34 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
     return status;
 }
 
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+namespace {
+
+bool observe_legacy_perl_map(const AgentState &state, HANDLE section, HANDLE process, PVOID preferred) {
+    if (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::placeholder ||
+        state.local.runtime != RuntimeKind::msys ||
+        (preferred && reinterpret_cast<uintptr_t>(preferred) != legacy_perl_base) ||
+        !is_self_process(state.api, process))
+        return false;
+
+    if (preferred)
+        return true;
+
+    // Explicit-base calls and calls the placement policy declines can still map this section.
+    SectionImageInformation image{};
+    if (state.api.query_section(section, 1, &image, sizeof(image), nullptr) < 0 ||
+        image.machine != IMAGE_FILE_MACHINE_AMD64 || image.file_size != legacy_perl_file_size)
+        return false;
+
+    PVOID original = nullptr;
+    return state.api.query_section(section, section_original_base_information, &original,
+                                   sizeof(original), nullptr) >= 0 &&
+           reinterpret_cast<uintptr_t>(original) == legacy_perl_base;
+}
+
+} // namespace
+#endif
+
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE process,
                                                          PVOID *base, ULONG_PTR zero, SIZE_T commit,
                                                          PLARGE_INTEGER offset, PSIZE_T size,
@@ -838,12 +869,49 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
     const auto &api = state.api;
     const auto caller = _ReturnAddress();
     const bool self = trace_self(state, process);
+    LegacyPerlMapTrace *trace = nullptr;
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    LegacyPerlMapTrace sample;
+#endif
     const auto map = [&] {
         if (self && trace_cygheap_window(state, "cygheap occupied before NtMapViewOfSection pid"))
             agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
-        const auto request = handoff_for_fixed_view(state, section, process, base, offset, size);
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        if (trace && !trace->retried) {
+            legacy_map_args(api, trace->input, base, size, offset);
+            legacy_map_vad(api, trace->before);
+        }
+#endif
+        const auto request = handoff_for_fixed_view(state, section, process, base, offset, size, trace);
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        if (trace) {
+            if (trace->retried) {
+                legacy_map_args(api, trace->retry_input, base, size, offset);
+                trace->retry_enter = legacy_map_time(api);
+            } else {
+                legacy_map_vad(api, trace->after_handoff);
+                trace->fixed_enter = legacy_map_time(api);
+            }
+        }
+#endif
         const auto status = api.map_section(section, process, base, zero, commit, offset, size,
                                             inherit, allocation, protection);
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        if (trace) {
+            const auto returned = legacy_map_time(api);
+            if (trace->retried) {
+                trace->retry_return = returned;
+                trace->retry_status = status;
+                legacy_map_args(api, trace->retry_output, base, size, offset);
+            } else {
+                trace->fixed_return = returned;
+                trace->fixed_status = status;
+                if (status < 0)
+                    legacy_map_vad(api, trace->after_failure);
+                legacy_map_args(api, trace->fixed_output, base, size, offset);
+            }
+        }
+#endif
         report_window_handoff(state, request, status, "map view matched NtMapViewOfSection pid");
         if (self && trace_cygheap_window(state, "cygheap occupied after NtMapViewOfSection pid"))
             trace_call_result(state, caller, status, base);
@@ -859,11 +927,36 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
         return map();
 
     const auto preferred = preferred_view_base(api, section, base, zero);
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    if (observe_legacy_perl_map(state, section, process, preferred)) {
+        sample = {};
+        trace = &sample;
+        trace->section = section;
+        trace->process = process;
+        trace->caller = caller;
+        trace->base_pointer = base;
+        trace->size_pointer = size;
+        trace->offset_pointer = offset;
+        trace->zero = zero;
+        trace->commit = commit;
+        trace->inherit = inherit;
+        trace->allocation = allocation;
+        trace->protection = protection;
+    }
+#endif
     if (preferred && api.write(current_process(), base, &preferred, sizeof(preferred), nullptr) >= 0) {
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        if (trace)
+            trace->forced = true;
+#endif
         const auto status = map();
         agent_log(state, "image mapping requested base", reinterpret_cast<ULONG_PTR>(preferred));
         agent_log(state, "image mapping status", static_cast<ULONG>(status));
         if (status >= 0) {
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+            if (trace)
+                report_legacy_perl_map(state, *trace);
+#endif
             if (state.trace) {
                 ULONG_PTR actual = 0;
                 SIZE_T received = 0;
@@ -876,9 +969,22 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
         // Failed maps leave the native in/out fields untouched. Undo our own input change.
         const PVOID unspecified = nullptr;
         const auto restored = api.write(current_process(), base, &unspecified, sizeof(unspecified), nullptr);
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        if (trace) {
+            trace->restore_status = restored;
+            trace->retried = restored >= 0;
+            if (restored < 0)
+                report_legacy_perl_map(state, *trace);
+        }
+#endif
         if (restored < 0)
             return restored;
         agent_log(state, "image mapping retry with original base", static_cast<ULONG>(status));
     }
-    return map();
+    const auto status = map();
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    if (trace)
+        report_legacy_perl_map(state, *trace);
+#endif
+    return status;
 }

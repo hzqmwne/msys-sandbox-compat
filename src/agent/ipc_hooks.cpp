@@ -289,8 +289,13 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_directory(PHANDLE handle, A
                                                                POBJECT_ATTRIBUTES attributes) {
     auto &state = g_agent_state;
     const auto mode = state.diagnostic_heap_handoff;
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    const bool observe = false;
+    (void)mode;
+#else
     const bool observe = mode == DiagnosticHeapHandoff::placeholder ||
                          mode == DiagnosticHeapHandoff::three_windows;
+#endif
     if (observe)
         observe_startup_faults(state);
     ObjectCall call(attributes, ObjectKind::directory);

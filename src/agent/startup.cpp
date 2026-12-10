@@ -8,6 +8,7 @@ using namespace msys_sandbox_compat;
 
 namespace {
 
+#ifndef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
 bool take_startup_fault_sample(volatile LONG &count)
 {
     auto observed = _InterlockedCompareExchange(&count, 0, 0);
@@ -49,11 +50,15 @@ LONG CALLBACK record_startup_fault(EXCEPTION_POINTERS *exception)
     }
     return EXCEPTION_CONTINUE_SEARCH;
 }
+#endif
 
 } // namespace
 
 void observe_startup_faults(AgentState &state)
 {
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    (void)state;
+#else
     if (!state.ntdll_base || state.local.runtime == RuntimeKind::native ||
         !*reinterpret_cast<void **>(current_peb() + 0x30) ||
         _InterlockedCompareExchange(&state.local.startup_observer_installing, 1, 0))
@@ -62,6 +67,7 @@ void observe_startup_faults(AgentState &state)
         return;
     agent_log(state, "startup fault observer installed",
               state.api.add_vectored_handler(1, record_startup_fault) != nullptr, true);
+#endif
 }
 
 namespace {

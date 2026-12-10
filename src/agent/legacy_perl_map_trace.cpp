@@ -1,0 +1,246 @@
+#include "legacy_perl_map_trace.h"
+
+using namespace msys_sandbox_compat;
+
+namespace {
+
+class TraceLine {
+  public:
+    void text(const char *value) {
+        while (*value && length_ < sizeof(data_) - 1)
+            data_[length_++] = *value++;
+    }
+
+    void number(const char *key, ULONG_PTR value) {
+        text(" ");
+        text(key);
+        text("=0x");
+        constexpr char digits[] = "0123456789abcdef";
+        unsigned shift = 60;
+        while (shift && !(value >> shift))
+            shift -= 4;
+        for (;;) {
+            if (length_ < sizeof(data_) - 1)
+                data_[length_++] = digits[(value >> shift) & 15];
+            if (!shift)
+                break;
+            shift -= 4;
+        }
+    }
+
+    void pointer(const char *key, const void *value) {
+        number(key, reinterpret_cast<uintptr_t>(value));
+    }
+
+    void status(const char *key, NTSTATUS value) {
+        number(key, static_cast<ULONG>(value));
+    }
+
+    void args(const char *phase, const LegacyPerlMapTrace::Attempt &value) {
+        text(" ");
+        text(phase);
+        number("base", value.address);
+        number("size", value.size);
+        number("offset", value.offset);
+        if (value.address_read < 0)
+            status("base_read", value.address_read);
+        if (value.size_read < 0)
+            status("size_read", value.size_read);
+        if (value.offset_read < 0)
+            status("offset_read", value.offset_read);
+    }
+
+    void vad(const char *phase, const LegacyPerlMapTrace::Vad &sample) {
+        text(" ");
+        text(phase);
+        number("qpc", sample.time.QuadPart);
+        status("query", sample.status);
+        for (unsigned i = 0; i < sample.count; ++i) {
+            const auto &region = sample.regions[i];
+            text(" [");
+            pointer("base", region.BaseAddress);
+            pointer("allocation", region.AllocationBase);
+            number("bytes", region.RegionSize);
+            number("state", region.State);
+            number("type", region.Type);
+            number("protect", region.Protect);
+            number("allocation_protect", region.AllocationProtect);
+            text(" ]");
+        }
+    }
+
+    void write(const AgentState &state) {
+        data_[length_++] = '\n';
+        const auto parameters = *reinterpret_cast<BYTE **>(current_peb() + 0x20);
+        const auto error = *reinterpret_cast<HANDLE *>(parameters + 0x30);
+        IO_STATUS_BLOCK io{};
+        state.api.write_file(error, nullptr, nullptr, nullptr, &io, data_,
+                             static_cast<ULONG>(length_), nullptr, nullptr);
+    }
+
+  private:
+    char data_[3456];
+    size_t length_ = 0;
+};
+
+__declspec(noinline) void mapped_name(const NativeApi &api, TraceLine &line, const char *key,
+                                      uintptr_t address, const MEMORY_BASIC_INFORMATION *expected = nullptr) {
+    const auto self = current_process();
+    const auto at = reinterpret_cast<void *>(address);
+    if (expected) {
+        MEMORY_BASIC_INFORMATION current{};
+        const auto status = api.query_memory(self, at, 0, &current, sizeof(current), nullptr);
+        if (status < 0 || current.AllocationBase != expected->AllocationBase ||
+            current.State != expected->State || current.Type != expected->Type) {
+            line.text(" occupant_vad_changed");
+            return;
+        }
+    }
+
+    struct MappedName {
+        UNICODE_STRING name;
+        wchar_t text[384];
+    } result{};
+    const auto status = api.query_memory(self, at, 2, &result, sizeof(result), nullptr);
+    line.text(" ");
+    line.text(key);
+    const auto start = reinterpret_cast<uintptr_t>(result.name.Buffer);
+    const auto first = reinterpret_cast<uintptr_t>(result.text);
+    if (status < 0 || start < first || start - first > sizeof(result.text) ||
+        start % alignof(wchar_t) || result.name.Length % sizeof(wchar_t) ||
+        result.name.Length > sizeof(result.text) - (start - first)) {
+        line.status("name_query", status);
+        return;
+    }
+
+    const auto count = result.name.Length / sizeof(wchar_t);
+    unsigned filename = 0;
+    for (unsigned i = 0; i < count; ++i)
+        if (result.name.Buffer[i] == L'\\')
+            filename = i + 1;
+    line.text("=");
+    for (auto i = filename; i < count && i - filename < 96; ++i) {
+        const auto c = result.name.Buffer[i];
+        const char escaped[] = {c > 0x20 && c <= 0x7e ? static_cast<char>(c) : '?', 0};
+        line.text(escaped);
+    }
+}
+
+} // namespace
+
+LARGE_INTEGER legacy_map_time(const NativeApi &api) {
+    LARGE_INTEGER counter{};
+    api.query_performance_counter(&counter, nullptr);
+    return counter;
+}
+
+void legacy_map_vad(const NativeApi &api, LegacyPerlMapTrace::Vad &vad) {
+    vad.time = legacy_map_time(api);
+    constexpr auto end = legacy_perl_base + legacy_perl_image_size;
+    for (auto address = legacy_perl_base; address < end;) {
+        if (vad.count == vad.capacity) {
+            vad.status = status_buffer_too_small;
+            return;
+        }
+        auto &region = vad.regions[vad.count];
+        vad.status = api.query_memory(current_process(), reinterpret_cast<void *>(address),
+                                      0, &region, sizeof(region), nullptr);
+        if (vad.status < 0)
+            return;
+
+        ++vad.count;
+        const auto start = reinterpret_cast<uintptr_t>(region.BaseAddress);
+        if (start > address || region.RegionSize <= address - start ||
+            region.RegionSize > UINTPTR_MAX - start) {
+            vad.status = status_unsuccessful;
+            return;
+        }
+        address = start + region.RegionSize;
+    }
+}
+
+void legacy_map_args(const NativeApi &api, LegacyPerlMapTrace::Attempt &args, PVOID *base,
+                     PSIZE_T size, PLARGE_INTEGER offset) {
+    const auto self = current_process();
+    args.address_read = api.read(self, base, &args.address, sizeof(args.address), nullptr);
+    args.size_read = api.read(self, size, &args.size, sizeof(args.size), nullptr);
+    if (offset)
+        args.offset_read = api.read(self, offset, &args.offset, sizeof(args.offset), nullptr);
+}
+
+void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &trace) {
+    TraceLine line;
+    line.text("[legacy-perl-map]");
+    line.pointer("pid", NtReadCurrentTebPVOID(0x40));
+    line.pointer("tid", NtReadCurrentTebPVOID(0x48));
+    PROCESS_BASIC_INFORMATION process_info{};
+    const auto process_status = state.api.query_process(current_process(), ProcessBasicInformation,
+                                                        &process_info, sizeof(process_info), nullptr);
+    if (process_status >= 0)
+        line.pointer("parent_pid", process_info.Reserved3);
+    line.pointer("caller", trace.caller);
+    line.number("ntdll", state.ntdll_base);
+    line.pointer("section", trace.section);
+    line.pointer("process", trace.process);
+    line.pointer("base_ptr", trace.base_pointer);
+    line.pointer("size_ptr", trace.size_pointer);
+    line.pointer("offset_ptr", trace.offset_pointer);
+    line.number("zero", trace.zero);
+    line.number("commit", trace.commit);
+    line.number("inherit", trace.inherit);
+    line.number("allocation", trace.allocation);
+    line.number("protection", trace.protection);
+    line.number("forced", trace.forced);
+    const auto &local = state.local.diagnostic_placeholders;
+    line.status("full_reserve", local.legacy_full_reservation_status);
+    line.number("initial_owner_begin", local.legacy_initial_owner.begin);
+    line.number("initial_owner_end", local.legacy_initial_owner.end);
+    line.args("fixed_input", trace.input);
+    line.status("first_status", trace.fixed_status);
+    line.number("enter", trace.fixed_enter.QuadPart);
+    line.number("return", trace.fixed_return.QuadPart);
+    line.args("first_output", trace.fixed_output);
+    if (trace.fixed_status < 0 && trace.forced)
+        line.status("restore_status", trace.restore_status);
+    if (trace.retried) {
+        line.args("retry_input", trace.retry_input);
+        line.status("retry_status", trace.retry_status);
+        line.number("enter", trace.retry_enter.QuadPart);
+        line.number("return", trace.retry_return.QuadPart);
+        line.args("retry_output", trace.retry_output);
+    }
+
+    const auto &output = trace.retried ? trace.retry_output : trace.fixed_output;
+    const auto status = trace.retried ? trace.retry_status : trace.fixed_status;
+    if (status >= 0 && output.address_read >= 0 && output.address)
+        mapped_name(state.api, line, "mapped_file", output.address);
+
+    line.vad("before", trace.before);
+    const auto recorded = trace.handoff_count < trace.handoff_capacity
+        ? trace.handoff_count : trace.handoff_capacity;
+    for (unsigned i = 0; i < recorded; ++i) {
+        const auto &step = trace.handoff[i];
+        line.text(" ");
+        line.text(step.operation);
+        line.number("owner_begin", step.owner.begin);
+        line.number("owner_end", step.owner.end);
+        line.number("cut_begin", step.cut.begin);
+        line.number("cut_end", step.cut.end);
+        line.status("status", step.status);
+        line.number("qpc", step.time.QuadPart);
+    }
+    line.number("handoff_steps", trace.handoff_count);
+    line.vad("after_handoff", trace.after_handoff);
+    if (trace.fixed_status < 0) {
+        line.vad("after_failure", trace.after_failure);
+        for (unsigned i = 0; i < trace.after_failure.count; ++i) {
+            const auto &region = trace.after_failure.regions[i];
+            const auto start = reinterpret_cast<uintptr_t>(region.BaseAddress);
+            if (region.Type == MEM_IMAGE || region.Type == MEM_MAPPED)
+                mapped_name(state.api, line, "occupant_file_later",
+                            start < legacy_perl_base ? legacy_perl_base : start, &region);
+        }
+    }
+    line.text(" end");
+    line.write(state);
+}
