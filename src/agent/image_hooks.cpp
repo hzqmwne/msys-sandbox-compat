@@ -483,7 +483,8 @@ bool may_target_local_address_space(const NativeApi &api, HANDLE process) {
 
 class PlaceholderAddressLock {
   public:
-    explicit PlaceholderAddressLock(AgentState &state) : state_(state) {}
+    explicit PlaceholderAddressLock(AgentState &state, const char *site, const void *caller)
+        : state_(state), site_(site), caller_(caller) {}
     PlaceholderAddressLock(const PlaceholderAddressLock &) = delete;
     PlaceholderAddressLock &operator=(const PlaceholderAddressLock &) = delete;
     ~PlaceholderAddressLock() { release(); }
@@ -492,8 +493,10 @@ class PlaceholderAddressLock {
 
     void acquire_exclusive() {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        trace("acquire_exclusive");
         state_.api.acquire_srw_exclusive(&state_.local.diagnostic_placeholders.address_lock);
         exclusive_ = true;
+        trace("acquired_exclusive");
 #endif
     }
 
@@ -501,8 +504,10 @@ class PlaceholderAddressLock {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
         if (!exclusive_ && guard_placeholder_handoff(state_) &&
             may_target_local_address_space(state_.api, process)) {
+            trace("acquire_shared");
             state_.api.acquire_srw_shared(&state_.local.diagnostic_placeholders.address_lock);
             shared_ = true;
+            trace("acquired_shared");
         }
 #else
         (void)process;
@@ -512,16 +517,32 @@ class PlaceholderAddressLock {
     void release() {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
         auto &lock = state_.local.diagnostic_placeholders.address_lock;
-        if (exclusive_)
+        if (exclusive_) {
+            trace("release_exclusive");
             state_.api.release_srw_exclusive(&lock);
-        if (shared_)
+            trace("released_exclusive");
+        }
+        if (shared_) {
+            trace("release_shared");
             state_.api.release_srw_shared(&lock);
+            trace("released_shared");
+        }
         exclusive_ = shared_ = false;
 #endif
     }
 
   private:
+    void trace(const char *event) const {
+#if defined(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS) && defined(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
+        report_handoff_lock(state_, site_, event, caller_);
+#else
+        (void)event;
+#endif
+    }
+
     AgentState &state_;
+    const char *site_;
+    const void *caller_;
     bool exclusive_ = false;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
     bool shared_ = false;
@@ -891,7 +912,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
     if (self && trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemory pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
     NTSTATUS replacement_status = status_unsuccessful;
-    PlaceholderAddressLock lock(state);
+    PlaceholderAddressLock lock(state, "allocate", caller);
     const auto request = placeholder_active(state)
         ? handoff_placeholder_allocation(state, process, base, size, type, protection, zero == 0,
                                          replacement_status, lock)
@@ -919,7 +940,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
     if (self && trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemoryEx pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
     NTSTATUS replacement_status = status_unsuccessful;
-    PlaceholderAddressLock lock(state);
+    PlaceholderAddressLock lock(state, "allocate_ex", caller);
     const auto request = placeholder_active(state)
         ? handoff_placeholder_allocation(state, process, base, size, type, protection, count == 0,
                                          replacement_status, lock)
@@ -947,7 +968,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
     const bool self = trace_self(state, process);
     if (self && trace_cygheap_window(state, "cygheap occupied before NtCreateThreadEx pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
-    PlaceholderAddressLock lock(state);
+    PlaceholderAddressLock lock(state, "create_thread", caller);
     lock.acquire_shared(process);
     const auto status = state.api.create_thread_ex(thread, access, attributes, process, start,
                                                    argument, flags, zero, stack, max_stack, parameters);
@@ -963,7 +984,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_release_worker_factory_worker(HANDLE factory) {
     auto &state = g_agent_state;
-    PlaceholderAddressLock lock(state);
+    PlaceholderAddressLock lock(state, "release_worker", _ReturnAddress());
     lock.acquire_shared();
     return state.api.release_worker_factory_worker(factory);
 }
@@ -1063,7 +1084,7 @@ NTSTATUS map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, S
             legacy_map_vad(api, trace->before);
         }
 #endif
-        PlaceholderAddressLock lock(state);
+        PlaceholderAddressLock lock(state, extended ? "map_ex" : "map", caller);
         const auto request = use_placement
             ? handoff_for_fixed_view(state, section, process, base, offset, size, lock, trace)
             : FixedAllocation{};

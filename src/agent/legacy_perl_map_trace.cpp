@@ -129,6 +129,26 @@ __declspec(noinline) void mapped_name(const NativeApi &api, TraceLine &line, con
 
 } // namespace
 
+#if defined(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS) && defined(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
+void report_handoff_lock(const AgentState &state, const char *site, const char *event, const void *caller) {
+    static volatile LONG count;
+    if (ReadAcquire(&count) >= 384 || _InterlockedIncrement(&count) > 384)
+        return;
+    TraceLine line;
+    line.text("[legacy-perl-guard] ");
+    line.text(site);
+    line.text(" ");
+    line.text(event);
+    line.pointer("pid", NtReadCurrentTebPVOID(0x40));
+    line.pointer("tid", NtReadCurrentTebPVOID(0x48));
+    line.pointer("caller", caller);
+    line.number("ntdll", state.ntdll_base);
+    line.pointer("lock", ReadPointerAcquire(&state.local.diagnostic_placeholders.address_lock.Ptr));
+    line.number("qpc", legacy_map_time(state.api).QuadPart);
+    line.write(state);
+}
+#endif
+
 LARGE_INTEGER legacy_map_time(const NativeApi &api) {
     LARGE_INTEGER counter{};
     api.query_performance_counter(&counter, nullptr);
