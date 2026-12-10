@@ -169,7 +169,8 @@ void report_handoff_lock(const AgentState &state, const char *site, const char *
 
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
 void report_handoff_wait(const AgentState &state, const char *site, const void *caller,
-                         bool writer, const PlaceholderAddressGate &snapshot) {
+                         bool writer, const PlaceholderAddressGate &snapshot, uintptr_t allocation_base,
+                         SIZE_T allocation_size, ULONG allocation_type) {
     TraceLine line;
     line.text("[placeholder-wait] ");
     line.text(site);
@@ -189,9 +190,15 @@ void report_handoff_wait(const AgentState &state, const char *site, const void *
     line.number("range_begin", snapshot.range.begin);
     line.number("range_end", snapshot.range.end);
     line.number("expected_type", snapshot.expected_type);
+    line.number("release_syscall", snapshot.release_syscall);
     line.number("released", snapshot.released);
     line.number("range_occupied", snapshot.range_occupied);
     line.number("qpc", legacy_map_time(state.api).QuadPart);
+    if (allocation_type) {
+        line.number("allocation_type", allocation_type);
+        line.number("allocation_base", allocation_base);
+        line.number("allocation_bytes", allocation_size);
+    }
     if (snapshot.range.begin) {
         MEMORY_BASIC_INFORMATION vad{};
         const auto status = state.api.query_memory(current_process(),
@@ -202,6 +209,8 @@ void report_handoff_wait(const AgentState &state, const char *site, const void *
         line.pointer("vad_allocation", vad.AllocationBase);
         line.number("vad_bytes", vad.RegionSize);
     }
+    if (caller)
+        mapped_name(state.api, line, "caller_image", reinterpret_cast<uintptr_t>(caller));
     line.write(state);
 }
 #endif

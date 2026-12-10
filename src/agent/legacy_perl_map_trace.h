@@ -58,7 +58,8 @@ void report_legacy_perl_map(const msys_sandbox_compat::AgentState &state, const 
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
 void report_handoff_wait(const msys_sandbox_compat::AgentState &state, const char *site,
                          const void *caller, bool writer,
-                         const msys_sandbox_compat::PlaceholderAddressGate &snapshot);
+                         const msys_sandbox_compat::PlaceholderAddressGate &snapshot,
+                         uintptr_t allocation_base, SIZE_T allocation_size, ULONG allocation_type);
 #endif
 #if defined(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS) && defined(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
 void report_handoff_lock(const msys_sandbox_compat::AgentState &state, const char *site,

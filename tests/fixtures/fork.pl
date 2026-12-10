@@ -34,7 +34,10 @@ $pid=fork();die "fork: $!" unless defined $pid;
 if(!$pid){close $ready_r;$SIG{USR1}=sub{_exit(23)};syswrite($ready_w,'R');close $ready_w;sleep 10;_exit(92);}
 close $ready_w;sysread($ready_r,$s,1);close $ready_r;
 is(kill('USR1',$pid),1,'signal is delivered to another POSIX process');
-waitpid($pid,0);is(WEXITSTATUS($?),23,'installed signal handler runs in child');
+my $signal_waited=waitpid($pid,0);my $signal_status=$?;my $signal_error=$!;
+is(WEXITSTATUS($signal_status),23,'installed signal handler runs in child') or
+    diag(sprintf 'signal child pid=%d waitpid=%d status=0x%x errno=%d',
+         $pid,$signal_waited,$signal_status,$signal_error);
 
 $pid=fork();die "fork: $!" unless defined $pid;
 if(!$pid){exec('/usr/bin/true') or _exit(93);}

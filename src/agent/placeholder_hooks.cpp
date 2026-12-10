@@ -213,7 +213,15 @@ bool handoff_diagnostic_placeholders(AgentState &state, DiagnosticAddressRange r
         }
         PVOID base = reinterpret_cast<void *>(cut.begin);
         SIZE_T size = 0;
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        if (step == PlaceholderHandoffStep::release_prepared)
+            _InterlockedExchange(&local.address_gate.release_syscall, 1);
+#endif
         const auto status = state.api.free(current_process(), &base, &size, MEM_RELEASE);
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        if (step == PlaceholderHandoffStep::release_prepared)
+            _InterlockedExchange(&local.address_gate.release_syscall, 0);
+#endif
         record_handoff(state, trace, "release", owner, cut, status);
         if (status >= 0) {
             remove_range(local, index);

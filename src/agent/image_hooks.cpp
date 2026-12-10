@@ -509,6 +509,12 @@ bool may_target_local_address_space(const NativeApi &api, HANDLE process) {
 }
 #endif
 
+struct AllocationArguments {
+    const PVOID *base;
+    const SIZE_T *size;
+    ULONG type;
+};
+
 class PlaceholderAddressLock {
   public:
     explicit PlaceholderAddressLock(AgentState &state, const char *site, const void *caller)
@@ -562,7 +568,7 @@ class PlaceholderAddressLock {
 #endif
     }
 
-    void acquire_shared(HANDLE process = current_process()) {
+    void acquire_shared(HANDLE process = current_process(), const AllocationArguments *allocation = nullptr) {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
         if (!exclusive_ && guard_placeholder_handoff(state_)) {
             // An ARM64EC map can re-enter VM hooks through its synchronous return callback.
@@ -574,13 +580,14 @@ class PlaceholderAddressLock {
             if (!may_target_local_address_space(state_.api, process))
                 return;
             trace("acquire_shared");
-            enter_gate(false);
+            enter_gate(false, {}, 0, allocation);
             shared_ = true;
             register_owner(false);
             trace("acquired_shared");
         }
 #else
         (void)process;
+        (void)allocation;
 #endif
     }
 
@@ -623,19 +630,44 @@ class PlaceholderAddressLock {
         return gate.waiters != 0;
     }
 
-    void enter_gate(bool writer, DiagnosticAddressRange target = {}, ULONG target_type = 0) {
+    static bool allocation_can_proceed(uintptr_t base, SIZE_T size, ULONG type,
+                                       DiagnosticAddressRange target) {
+        if (!base)
+            return false;
+        // An explicit commit uses an existing reservation. A NULL input can reserve a new one.
+        if (type == MEM_COMMIT)
+            return true;
+        if ((type != MEM_RESERVE && type != (MEM_RESERVE | MEM_COMMIT)) ||
+            !size || size > UINTPTR_MAX - base)
+            return false;
+        constexpr uintptr_t allocation_mask = 0xffff;
+        const auto begin = base & ~allocation_mask;
+        // The target is page aligned, so testing the unrounded endpoint is sufficient.
+        return base + size <= target.begin || begin >= target.end;
+    }
+
+    void enter_gate(bool writer, DiagnosticAddressRange target = {}, ULONG target_type = 0,
+                    const AllocationArguments *allocation = nullptr) {
         auto &gate = address_gate();
+        bool sampled = !allocation;
+        uintptr_t allocation_base = 0;
+        SIZE_T allocation_size = 0;
+        const ULONG allocation_type = allocation ? allocation->type : 0;
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
         unsigned timeouts = 0;
 #endif
+        // Queued writers leave readers unblocked because a reader may need another thread's callback.
         for (;;) {
             DiagnosticAddressRange range{};
             ULONG expected_type = 0;
             ULONGLONG generation = 0;
-            LONG sequence;
+            LONG sequence = 0;
             {
                 AddressStateLock state_lock(gate.lock);
-                if (writer ? !gate.writer && !gate.readers : !gate.writer || gate.range_occupied) {
+                const bool safe_allocation = gate.writer && allocation_base &&
+                    allocation_can_proceed(allocation_base, allocation_size, allocation_type, gate.range);
+                if (writer ? !gate.writer && !gate.readers :
+                             !gate.writer || gate.range_occupied || safe_allocation) {
                     if (writer) {
                         gate.writer = true;
                         gate.writer_thread = thread_;
@@ -649,15 +681,27 @@ class PlaceholderAddressLock {
                     }
                     return;
                 }
-                // A queued writer does not block additional readers. Otherwise a reader
-                // inside a loader callback could wait for a reader that is queued behind it.
-                ++gate.waiters;
-                sequence = gate.sequence;
-                if (!writer && gate.released && gate.expected_type) {
-                    range = gate.range;
-                    expected_type = gate.expected_type;
-                    generation = gate.generation;
+                // Read caller-owned arguments outside the bookkeeping lock, only on contention.
+                if (sampled) {
+                    ++gate.waiters;
+                    sequence = gate.sequence;
+                    if (!writer && gate.released && gate.expected_type) {
+                        range = gate.range;
+                        expected_type = gate.expected_type;
+                        generation = gate.generation;
+                    }
                 }
+            }
+
+            if (!sampled) {
+                sampled = true;
+                const auto self = current_process();
+                if (!allocation->base || !allocation->size ||
+                    allocation->base == reinterpret_cast<const PVOID *>(allocation->size) ||
+                    state_.api.read(self, allocation->base, &allocation_base, sizeof(allocation_base), nullptr) < 0 ||
+                    state_.api.read(self, allocation->size, &allocation_size, sizeof(allocation_size), nullptr) < 0)
+                    allocation_base = 0;
+                continue;
             }
 
             if (range.begin && range_has_allocation(state_.api, range, expected_type)) {
@@ -696,7 +740,8 @@ class PlaceholderAddressLock {
             }
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
             if (report)
-                report_handoff_wait(state_, site_, caller_, writer, snapshot);
+                report_handoff_wait(state_, site_, caller_, writer, snapshot, allocation_base,
+                                    allocation_size, allocation_type);
 #endif
         }
     }
@@ -789,7 +834,8 @@ DiagnosticAddressRange placeholder_request(uintptr_t base, SIZE_T size) {
         base >= msys_heap_base + msys_heap_extent ||
         size > UINTPTR_MAX - base - page_mask)
         return {};
-    return {base, (base + size + page_mask) & ~page_mask};
+    const auto end = (base + size + page_mask) & ~page_mask;
+    return end > msys_heap_base ? DiagnosticAddressRange{base, end} : DiagnosticAddressRange{};
 }
 
 FixedAllocation handoff_placeholder_allocation(AgentState &state, HANDLE process, PVOID *base,
@@ -1143,8 +1189,9 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
         ? handoff_placeholder_allocation(state, process, base, size, type, protection, zero == 0,
                                          replacement_status, lock)
         : handoff_for_fixed_allocation(state, process, base, size, type);
+    const AllocationArguments allocation{base, size, type};
     if (request.released != placeholder_replaced && (type & (MEM_RESERVE | MEM_COMMIT)))
-        lock.acquire_shared(process);
+        lock.acquire_shared(process, &allocation);
     const auto status = request.released == placeholder_replaced
         ? replacement_status : state.api.allocate(process, base, zero, size, type, protection);
     lock.release();
@@ -1171,8 +1218,9 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
         ? handoff_placeholder_allocation(state, process, base, size, type, protection, count == 0,
                                          replacement_status, lock)
         : handoff_for_fixed_allocation(state, process, base, size, type);
+    const AllocationArguments allocation{base, size, type};
     if (request.released != placeholder_replaced && (type & (MEM_RESERVE | MEM_COMMIT)))
-        lock.acquire_shared(process);
+        lock.acquire_shared(process, &allocation);
     const auto status = request.released == placeholder_replaced
         ? replacement_status : state.api.allocate_ex(process, base, size, type, protection, parameters, count);
     lock.release();
