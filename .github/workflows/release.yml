@@ -22,6 +22,13 @@ on:
         description: Protect placeholder handoffs in the legacy Perl diagnostic
         type: boolean
         default: false
+      legacy_perl_rounds:
+        description: Rounds per lane in a legacy Perl diagnostic
+        type: number
+        default: 48
+      legacy_perl_shim_run:
+        description: Reuse a legacy Perl diagnostic shim artifact from this run ID
+        type: string
       git_release_tag:
         description: Optional Git for Windows tag for comparison
         type: string
@@ -33,7 +40,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}${{ startsWith(inputs.suite, 'legacy-perl-') && format('-{0}-{1}-{2}', inputs.suite, inputs.worker_etw, inputs.handoff_guard) || '' }}
+  group: release-${{ github.ref }}${{ startsWith(inputs.suite, 'legacy-perl-') && format('-{0}-{1}-{2}-{3}', inputs.suite, inputs.worker_etw, inputs.handoff_guard, inputs.legacy_perl_rounds) || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -209,7 +216,7 @@ jobs:
           if-no-files-found: ignore
 
   legacy-perl-map-build:
-    if: inputs.suite == 'legacy-perl-map' || inputs.suite == 'legacy-perl-worker'
+    if: (inputs.suite == 'legacy-perl-map' || inputs.suite == 'legacy-perl-worker') && !inputs.legacy_perl_shim_run
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -253,7 +260,7 @@ jobs:
           if-no-files-found: error
 
   legacy-perl-map:
-    if: inputs.suite == 'legacy-perl-map' || inputs.suite == 'legacy-perl-worker'
+    if: ${{ !cancelled() && (inputs.suite == 'legacy-perl-map' || inputs.suite == 'legacy-perl-worker') && (needs.legacy-perl-map-build.result == 'success' || inputs.legacy_perl_shim_run) }}
     needs: legacy-perl-map-build
     runs-on: windows-11-arm
     timeout-minutes: 30
@@ -291,13 +298,19 @@ jobs:
         with:
           name: legacy-perl-map-shim
           path: ${{ steps.workspace.outputs.root }}/diagnostic
+          run-id: ${{ inputs.legacy_perl_shim_run || github.run_id }}
+          github-token: ${{ github.token }}
       - name: Install the pinned Git for Windows package and diagnostic shim
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
+          HANDOFF_GUARD: ${{ inputs.handoff_guard }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:CI_ROOT
+          if ((Get-Content -LiteralPath "$root/diagnostic/handoff-guard.txt" -Raw).Trim() -ne $env:HANDOFF_GUARD) {
+            throw 'The diagnostic shim does not match the requested handoff guard setting'
+          }
           ./tests/ci/unpack-candidates.ps1 -Root $root
           ./tests/ci/install-runtimes.ps1 -Root "$root/runtimes" -Runtimes GitBash
           $perlDll = Join-Path $root 'runtimes/git/usr/bin/msys-perl5_42.dll'
@@ -338,18 +351,20 @@ jobs:
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
+          ROUNDS: ${{ inputs.legacy_perl_rounds }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:CI_ROOT
           $evidence = 'build/legacy-perl-map-evidence'
           try {
-            ./tests/ci/run-fork-soak.ps1 -PackageDirectory "$root/packages/arm64" -RuntimeRoot "$root/runtimes/git" -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" -WorkDirectory "$root/soak" -EvidenceDirectory $evidence -Lanes 4 -Rounds 48 -ThreadForks 20 -Variants placeholder
+            ./tests/ci/run-fork-soak.ps1 -PackageDirectory "$root/packages/arm64" -RuntimeRoot "$root/runtimes/git" -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" -WorkDirectory "$root/soak" -EvidenceDirectory $evidence -Lanes 4 -Rounds $env:ROUNDS -ThreadForks 20 -Variants placeholder
           } catch {
             if ($_.Exception.Message -notlike 'Failed fork soak lanes:*') { throw }
             Write-Host $_.Exception.Message
           }
           $logs = @(Get-ChildItem -LiteralPath $evidence -Recurse -Filter 'placeholder-*.stderr.txt')
-          if ($logs.Count -ne 192) { throw "Expected 192 rounds, found $($logs.Count)" }
+          $expected = 4 * [int]$env:ROUNDS
+          if ($logs.Count -ne $expected) { throw "Expected $expected rounds, found $($logs.Count)" }
           $maps = @(Select-String -LiteralPath $logs.FullName -Pattern '[legacy-perl-map]' -SimpleMatch)
           $mismatches = @(Select-String -LiteralPath $logs.FullName -Pattern 'msys-perl5_42.dll: Loaded to different address:' -SimpleMatch)
           $mismatches | ForEach-Object { Write-Host $_ }

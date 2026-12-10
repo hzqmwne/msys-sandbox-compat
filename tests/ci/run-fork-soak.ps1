@@ -97,7 +97,7 @@ try {
                 }
                 $info.EnvironmentVariables['PATH'] = $RuntimeBin + ';' + (Join-Path $env:SystemRoot 'System32')
                 $info.EnvironmentVariables['TMPDIR'] = (Join-Path $State 'tmp').Replace('\','/')
-                try { Invoke-TestProcess $info 120000 }
+                try { Invoke-TestProcess $info 120000 -CaptureTimeoutOutput }
                 catch { [pscustomobject]@{ExitCode=-1; Output=''; Error=$_.Exception.Message} }
             }
             $results = foreach ($round in 1..$Rounds) {

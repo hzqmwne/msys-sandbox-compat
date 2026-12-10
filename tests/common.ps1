@@ -77,12 +77,24 @@ function Stop-TestProcess([Diagnostics.Process]$Process) {
     }
 }
 
-function Invoke-TestProcess([Diagnostics.ProcessStartInfo]$Info, [int]$Timeout=60000) {
+function Invoke-TestProcess([Diagnostics.ProcessStartInfo]$Info, [int]$Timeout=60000,
+                            [switch]$CaptureTimeoutOutput) {
     $process = [Diagnostics.Process]::Start($Info)
     try {
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
-        if (!$process.WaitForExit($Timeout)) { throw "Timeout running $($Info.FileName)" }
+        if (!$process.WaitForExit($Timeout)) {
+            $message = "Timeout running $($Info.FileName)"
+            if (!$CaptureTimeoutOutput) { throw $message }
+            Stop-TestProcess $process
+            $drain = [Threading.Tasks.Task]::WhenAll([Threading.Tasks.Task[]]@($stdout, $stderr))
+            $null = $drain.Wait(3000)
+            return [pscustomobject]@{
+                ExitCode = -1
+                Output = if ($stdout.IsCompleted) { $stdout.GetAwaiter().GetResult() } else { '' }
+                Error = if ($stderr.IsCompleted) { $message + "`n" + $stderr.GetAwaiter().GetResult() } else { $message }
+            }
+        }
         return [pscustomobject]@{
             ExitCode = $process.ExitCode
             Output = $stdout.GetAwaiter().GetResult()
