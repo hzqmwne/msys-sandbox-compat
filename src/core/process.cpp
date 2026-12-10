@@ -68,6 +68,12 @@ uint32_t selected_hooks(uint32_t modules) {
     if (modules & bit(Module::dll_placement))
         selected |= bit(HookId::map_view) | bit(HookId::allocate_memory) |
                     bit(HookId::allocate_memory_ex) | bit(HookId::create_thread_ex);
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
+    // The image loader resolves handler exports only for the selected hook set.
+    if (modules & bit(Module::dll_placement))
+        selected |= bit(HookId::create_worker_factory) | bit(HookId::set_worker_factory) |
+                    bit(HookId::wait_worker_factory);
+#endif
     if (modules & bit(Module::process_dacl))
         selected |= bit(HookId::set_security);
     if (modules & bit(Module::token_dacl))

@@ -120,12 +120,12 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
             capture_parent_image(api, base, state.local.image);
     }
     auto installed = selected_hooks(modules);
-    if (image.runtime != RuntimeKind::native) {
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
-        if (image.runtime == RuntimeKind::msys && state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder)
-            installed |= bit(HookId::create_worker_factory) | bit(HookId::set_worker_factory) |
-                         bit(HookId::wait_worker_factory);
+    if (image.runtime != RuntimeKind::msys || state.diagnostic_heap_handoff != DiagnosticHeapHandoff::placeholder)
+        installed &= ~(bit(HookId::create_worker_factory) | bit(HookId::set_worker_factory) |
+                       bit(HookId::wait_worker_factory));
 #endif
+    if (image.runtime != RuntimeKind::native) {
         if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::open_file && state.enabled(Module::ipc))
             installed |= bit(HookId::pipe_open);
         if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::map_view ||
