@@ -114,8 +114,26 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
     trace_cygheap_window(state, "cygheap occupied during agent preparation pid");
     if (modules & bit(Module::exe_placement)) {
         status = prepare_exe_layout(state, peb, saved_entry, base, image);
-        if (status < 0)
+        if (status < 0) {
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+            constexpr NTSTATUS conflicting_addresses = static_cast<NTSTATUS>(0xc0000018);
+            if (status == conflicting_addresses) {
+                agent_log(state, "fork EXE layout conflict pid", reinterpret_cast<ULONG_PTR>(
+                              NtReadCurrentTebPVOID(0x40)), true);
+                agent_log(state, "fork EXE layout original base", base, true);
+                agent_log(state, "fork EXE layout requested base", state.parent.image_base, true);
+                MEMORY_BASIC_INFORMATION vad{};
+                const auto query = api.query_memory(process, reinterpret_cast<void *>(state.parent.image_base),
+                                                    0, &vad, sizeof(vad), nullptr);
+                if (query >= 0) {
+                    agent_log(state, "fork EXE layout conflict VAD type", vad.Type, true);
+                    agent_log(state, "fork EXE layout conflict VAD allocation",
+                              reinterpret_cast<ULONG_PTR>(vad.AllocationBase), true);
+                }
+            }
+#endif
             return status;
+        }
         if ((modules & bit(Module::propagation)) && !state.local.image.image_base)
             capture_parent_image(api, base, state.local.image);
     }

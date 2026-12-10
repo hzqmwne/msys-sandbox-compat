@@ -179,16 +179,23 @@ void report_handoff_wait(const AgentState &state, const char *site, const void *
     line.number("ntdll", state.ntdll_base);
     line.number("request_exclusive", writer);
     line.number("writer_tid", snapshot.writer_thread);
+    if (snapshot.writer_site) {
+        line.text(" writer_site=");
+        line.text(snapshot.writer_site);
+        line.pointer("writer_caller", snapshot.writer_caller);
+    }
     line.number("readers", snapshot.readers);
     line.number("generation", snapshot.generation);
-    line.number("image_begin", snapshot.image.begin);
-    line.number("image_end", snapshot.image.end);
-    line.number("image_ready", snapshot.image_ready);
+    line.number("range_begin", snapshot.range.begin);
+    line.number("range_end", snapshot.range.end);
+    line.number("expected_type", snapshot.expected_type);
+    line.number("released", snapshot.released);
+    line.number("range_occupied", snapshot.range_occupied);
     line.number("qpc", legacy_map_time(state.api).QuadPart);
-    if (snapshot.image.begin) {
+    if (snapshot.range.begin) {
         MEMORY_BASIC_INFORMATION vad{};
         const auto status = state.api.query_memory(current_process(),
-            reinterpret_cast<const void *>(snapshot.image.begin), 0, &vad, sizeof(vad), nullptr);
+            reinterpret_cast<const void *>(snapshot.range.begin), 0, &vad, sizeof(vad), nullptr);
         line.status("vad_status", status);
         line.number("vad_state", vad.State);
         line.number("vad_type", vad.Type);

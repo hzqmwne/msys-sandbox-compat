@@ -484,12 +484,12 @@ class AddressStateLock {
     volatile LONG &lock_;
 };
 
-bool image_covers_handoff(const NativeApi &api, DiagnosticAddressRange range) {
+bool range_has_allocation(const NativeApi &api, DiagnosticAddressRange range, ULONG expected_type) {
     for (auto cursor = range.begin; cursor < range.end;) {
         MEMORY_BASIC_INFORMATION region{};
         if (api.query_memory(current_process(), reinterpret_cast<const void *>(cursor), 0,
                              &region, sizeof(region), nullptr) < 0 ||
-            region.Type != MEM_IMAGE || region.State == MEM_FREE ||
+            region.Type != expected_type || (region.State != MEM_RESERVE && region.State != MEM_COMMIT) ||
             reinterpret_cast<uintptr_t>(region.AllocationBase) != range.begin)
             return false;
         const auto base = reinterpret_cast<uintptr_t>(region.BaseAddress);
@@ -527,46 +527,38 @@ class PlaceholderAddressLock {
 #endif
     }
 
-    void set_handoff(uintptr_t base) {
-#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
-        owner_.handoff = base;
-#else
-        (void)base;
-#endif
-    }
-
     void before_fixed_call() const {
         if (exclusive_)
             trace("invoke_fixed_syscall");
     }
 
-    void watch_image(DiagnosticAddressRange image) {
+    void record_release() {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
-        if (!exclusive_ || !image.begin)
-            return;
         auto &gate = address_gate();
         bool wake;
         {
             AddressStateLock state_lock(gate.lock);
-            gate.image = image;
+            gate.released = true;
             wake = publish_change(gate);
         }
         if (wake)
             state_.api.wake_address_all(&gate.sequence);
-#else
-        (void)image;
 #endif
     }
 
-    bool image_ready() const { return image_ready_; }
+    bool range_occupied() const { return range_occupied_; }
 
-    void acquire_exclusive() {
+    void acquire_exclusive(DiagnosticAddressRange range, ULONG expected_type) {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
-        trace("acquire_exclusive");
-        enter_gate(true);
+        trace("acquire_exclusive", range.begin);
+        enter_gate(true, range, expected_type);
         exclusive_ = true;
         register_owner(true);
+        owner_.handoff = range.begin;
         trace("acquired_exclusive");
+#else
+        (void)range;
+        (void)expected_type;
 #endif
     }
 
@@ -603,10 +595,13 @@ class PlaceholderAddressLock {
         {
             AddressStateLock state_lock(gate.lock);
             if (exclusive_) {
-                image_ready_ = gate.image_ready;
-                gate.writer = gate.image_ready = false;
+                range_occupied_ = gate.range_occupied;
+                gate.writer = gate.released = gate.range_occupied = false;
                 gate.writer_thread = 0;
-                gate.image = {};
+                gate.expected_type = 0;
+                gate.writer_site = nullptr;
+                gate.writer_caller = nullptr;
+                gate.range = {};
                 wake = publish_change(gate);
             } else {
                 wake = --gate.readers == 0 && publish_change(gate);
@@ -628,21 +623,26 @@ class PlaceholderAddressLock {
         return gate.waiters != 0;
     }
 
-    void enter_gate(bool writer) {
+    void enter_gate(bool writer, DiagnosticAddressRange target = {}, ULONG target_type = 0) {
         auto &gate = address_gate();
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
         unsigned timeouts = 0;
 #endif
         for (;;) {
-            DiagnosticAddressRange image{};
-            ULONGLONG generation{};
+            DiagnosticAddressRange range{};
+            ULONG expected_type = 0;
+            ULONGLONG generation = 0;
             LONG sequence;
             {
                 AddressStateLock state_lock(gate.lock);
-                if (writer ? !gate.writer && !gate.readers : !gate.writer || gate.image_ready) {
+                if (writer ? !gate.writer && !gate.readers : !gate.writer || gate.range_occupied) {
                     if (writer) {
                         gate.writer = true;
                         gate.writer_thread = thread_;
+                        gate.writer_site = site_;
+                        gate.writer_caller = caller_;
+                        gate.range = target;
+                        gate.expected_type = target_type;
                         ++gate.generation;
                     } else {
                         ++gate.readers;
@@ -653,30 +653,31 @@ class PlaceholderAddressLock {
                 // inside a loader callback could wait for a reader that is queued behind it.
                 ++gate.waiters;
                 sequence = gate.sequence;
-                if (!writer && gate.writer) {
-                    image = gate.image;
+                if (!writer && gate.released && gate.expected_type) {
+                    range = gate.range;
+                    expected_type = gate.expected_type;
                     generation = gate.generation;
                 }
             }
 
-            if (image.begin && image_covers_handoff(state_.api, image)) {
+            if (range.begin && range_has_allocation(state_.api, range, expected_type)) {
                 bool wake = false;
                 {
                     AddressStateLock state_lock(gate.lock);
                     // The query ran outside the bookkeeping lock. Never open a later handoff.
-                    if (gate.writer && gate.generation == generation && !gate.image_ready) {
-                        gate.image_ready = true;
+                    if (gate.writer && gate.generation == generation && !gate.range_occupied) {
+                        gate.range_occupied = true;
                         wake = publish_change(gate);
                     }
                 }
                 if (wake) {
                     state_.api.wake_address_all(&gate.sequence);
-                    trace("image_installed", image.begin);
+                    trace("range_occupied", range.begin);
                 }
             }
             // The kernel can install the VAD without signaling this gate.
             LARGE_INTEGER retry{};
-            retry.QuadPart = image.begin ? -10000 : -100000;
+            retry.QuadPart = range.begin ? -10000 : -100000;
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
             const auto status = state_.api.wait_on_address(&gate.sequence, &sequence, sizeof(sequence), &retry);
             constexpr NTSTATUS status_timeout = 0x102;
@@ -744,7 +745,7 @@ class PlaceholderAddressLock {
     const char *site_;
     const void *caller_;
     bool exclusive_ = false;
-    bool image_ready_ = false;
+    bool range_occupied_ = false;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
     bool shared_ = false;
     const ULONG_PTR thread_ = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x48));
@@ -753,23 +754,28 @@ class PlaceholderAddressLock {
 };
 
 bool release_placeholder_for_call(AgentState &state, DiagnosticAddressRange range,
-                                  PlaceholderAddressLock &lock, LegacyPerlMapTrace *trace = nullptr) {
+                                  PlaceholderAddressLock &lock, ULONG expected_type,
+                                  LegacyPerlMapTrace *trace = nullptr) {
     if (!guard_placeholder_handoff(state))
         return handoff_diagnostic_placeholders(state, range, PlaceholderHandoffStep::split_and_release, trace);
-    if (!handoff_diagnostic_placeholders(state, range, PlaceholderHandoffStep::prepare, trace))
+    // Splitting preserves the reservation but uses the same table as release and replacement.
+    lock.acquire_shared();
+    const bool prepared = handoff_diagnostic_placeholders(state, range, PlaceholderHandoffStep::prepare, trace);
+    lock.release();
+    if (!prepared)
         return false;
 
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
     if (trace)
         trace->exclusive_wait = legacy_map_time(state.api);
 #endif
-    lock.acquire_exclusive();
+    lock.acquire_exclusive(range, expected_type);
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
     if (trace)
         trace->exclusive_acquired = legacy_map_time(state.api);
 #endif
     if (handoff_diagnostic_placeholders(state, range, PlaceholderHandoffStep::release_prepared, trace)) {
-        lock.set_handoff(range.begin);
+        lock.record_release();
         return true;
     }
     lock.release();
@@ -804,10 +810,16 @@ FixedAllocation handoff_placeholder_allocation(AgentState &state, HANDLE process
     if (!range.begin || !is_self_process(state.api, process))
         return {};
 
-    if (can_replace && range.end - range.begin == extent &&
-        replace_diagnostic_placeholder(state, range, process, base, size, type, protection, status))
-        return {address, extent, placeholder_replaced};
-    if (release_placeholder_for_call(state, range, lock))
+    if (can_replace && range.end - range.begin == extent) {
+        // Obtain admission before the table lock to keep callbacks out of a lock-order cycle.
+        lock.acquire_shared();
+        const bool replaced = replace_diagnostic_placeholder(state, range, process, base, size, type,
+                                                              protection, status);
+        lock.release();
+        if (replaced)
+            return {address, extent, placeholder_replaced};
+    }
+    if (release_placeholder_for_call(state, range, lock, MEM_PRIVATE))
         return {address, extent, placeholder_released};
     return {};
 }
@@ -914,12 +926,12 @@ FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE
             return {};
         const bool known_section = section_info.attributes || (guard_placeholder_handoff(state) &&
             api.query_section(section, 0, &section_info, sizeof(section_info), nullptr) >= 0);
-        const bool image = known_section && (section_info.attributes & SEC_IMAGE) != 0;
-        if (!release_placeholder_for_call(state, range, lock, trace))
-            return {};
-        if (image)
-            lock.watch_image(range);
-        return {address, extent, placeholder_released};
+        ULONG expected_type = 0;
+        if (known_section)
+            expected_type = (section_info.attributes & SEC_IMAGE) ? MEM_IMAGE : MEM_MAPPED;
+        if (release_placeholder_for_call(state, range, lock, expected_type, trace))
+            return {address, extent, placeholder_released};
+        return {};
     }
     return {address, extent, handoff_overlapping_windows(state, address, extent)};
 }
@@ -1328,7 +1340,7 @@ NTSTATUS map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, S
             } else {
                 trace->fixed_return = returned;
                 trace->fixed_status = status;
-                trace->image_ready_before_return = lock.image_ready();
+                trace->image_ready_before_return = lock.range_occupied();
                 if (status < 0)
                     legacy_map_vad(api, trace->after_failure);
                 legacy_map_args(api, trace->fixed_output, base, size, offset);
