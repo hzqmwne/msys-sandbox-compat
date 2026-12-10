@@ -167,6 +167,38 @@ void report_handoff_lock(const AgentState &state, const char *site, const char *
 }
 #endif
 
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+void report_handoff_wait(const AgentState &state, const char *site, const void *caller,
+                         bool writer, const PlaceholderAddressGate &snapshot) {
+    TraceLine line;
+    line.text("[placeholder-wait] ");
+    line.text(site);
+    line.pointer("pid", NtReadCurrentTebPVOID(0x40));
+    line.pointer("tid", NtReadCurrentTebPVOID(0x48));
+    line.pointer("caller", caller);
+    line.number("ntdll", state.ntdll_base);
+    line.number("request_exclusive", writer);
+    line.number("writer_tid", snapshot.writer_thread);
+    line.number("readers", snapshot.readers);
+    line.number("generation", snapshot.generation);
+    line.number("image_begin", snapshot.image.begin);
+    line.number("image_end", snapshot.image.end);
+    line.number("image_ready", snapshot.image_ready);
+    line.number("qpc", legacy_map_time(state.api).QuadPart);
+    if (snapshot.image.begin) {
+        MEMORY_BASIC_INFORMATION vad{};
+        const auto status = state.api.query_memory(current_process(),
+            reinterpret_cast<const void *>(snapshot.image.begin), 0, &vad, sizeof(vad), nullptr);
+        line.status("vad_status", status);
+        line.number("vad_state", vad.State);
+        line.number("vad_type", vad.Type);
+        line.pointer("vad_allocation", vad.AllocationBase);
+        line.number("vad_bytes", vad.RegionSize);
+    }
+    line.write(state);
+}
+#endif
+
 LARGE_INTEGER legacy_map_time(const NativeApi &api) {
     LARGE_INTEGER counter{};
     api.query_performance_counter(&counter, nullptr);

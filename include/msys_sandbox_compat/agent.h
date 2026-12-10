@@ -11,7 +11,7 @@ namespace msys_sandbox_compat {
 constexpr size_t object_root_chars = 512;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
 // Guarded agents have extra hook slots and process-local state.
-constexpr uint32_t agent_abi = 27;
+constexpr uint32_t agent_abi = 28;
 #else
 constexpr uint32_t agent_abi = 24;
 #endif
@@ -198,6 +198,7 @@ struct PlaceholderAddressGate {
     unsigned readers;
     unsigned waiters;
     ULONGLONG generation;
+    ULONG_PTR writer_thread;
     bool writer;
     bool image_ready;
     DiagnosticAddressRange image;

@@ -605,6 +605,7 @@ class PlaceholderAddressLock {
             if (exclusive_) {
                 image_ready_ = gate.image_ready;
                 gate.writer = gate.image_ready = false;
+                gate.writer_thread = 0;
                 gate.image = {};
                 wake = publish_change(gate);
             } else {
@@ -629,6 +630,9 @@ class PlaceholderAddressLock {
 
     void enter_gate(bool writer) {
         auto &gate = address_gate();
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        unsigned timeouts = 0;
+#endif
         for (;;) {
             DiagnosticAddressRange image{};
             ULONGLONG generation{};
@@ -638,6 +642,7 @@ class PlaceholderAddressLock {
                 if (writer ? !gate.writer && !gate.readers : !gate.writer || gate.image_ready) {
                     if (writer) {
                         gate.writer = true;
+                        gate.writer_thread = thread_;
                         ++gate.generation;
                     } else {
                         ++gate.readers;
@@ -669,14 +674,29 @@ class PlaceholderAddressLock {
                     trace("image_installed", image.begin);
                 }
             }
+            // The kernel can install the VAD without signaling this gate.
             LARGE_INTEGER retry{};
-            retry.QuadPart = -10000; // The kernel installs the VAD without signaling this gate.
-            state_.api.wait_on_address(&gate.sequence, &sequence, sizeof(sequence),
-                                       image.begin ? &retry : nullptr);
+            retry.QuadPart = image.begin ? -10000 : -100000;
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+            const auto status = state_.api.wait_on_address(&gate.sequence, &sequence, sizeof(sequence), &retry);
+            constexpr NTSTATUS status_timeout = 0x102;
+            const bool report = status == status_timeout && ++timeouts == 4;
+            PlaceholderAddressGate snapshot;
+#else
+            state_.api.wait_on_address(&gate.sequence, &sequence, sizeof(sequence), &retry);
+#endif
             {
                 AddressStateLock state_lock(gate.lock);
                 --gate.waiters;
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+                if (report)
+                    snapshot = gate;
+#endif
             }
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+            if (report)
+                report_handoff_wait(state_, site_, caller_, writer, snapshot);
+#endif
         }
     }
 
