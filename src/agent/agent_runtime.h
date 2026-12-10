@@ -20,7 +20,8 @@ bool replace_diagnostic_placeholder(msys_sandbox_compat::AgentState &state,
                                     msys_sandbox_compat::DiagnosticAddressRange request,
                                     HANDLE process, PVOID *base, PSIZE_T size,
                                     ULONG type, ULONG protection, NTSTATUS &status);
-bool release_diagnostic_placeholders(msys_sandbox_compat::AgentState &state,
+enum class PlaceholderHandoffStep { split_and_release, prepare, release_prepared };
+bool handoff_diagnostic_placeholders(msys_sandbox_compat::AgentState &state,
                                      msys_sandbox_compat::DiagnosticAddressRange request,
-                                     LegacyPerlMapTrace *trace = nullptr);
+                                     PlaceholderHandoffStep step, LegacyPerlMapTrace *trace);
 void observe_startup_faults(msys_sandbox_compat::AgentState &state);

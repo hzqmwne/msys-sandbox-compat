@@ -120,6 +120,13 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
             capture_parent_image(api, base, state.local.image);
     }
     auto installed = selected_hooks(modules);
+    if (!api.map_section_ex)
+        installed &= ~bit(HookId::map_view_ex);
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    if (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::placeholder ||
+        image.runtime == RuntimeKind::native)
+        installed &= ~bit(HookId::release_worker_factory_worker);
+#endif
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
     if (image.runtime != RuntimeKind::msys || state.diagnostic_heap_handoff != DiagnosticHeapHandoff::placeholder)
         installed &= ~(bit(HookId::create_worker_factory) | bit(HookId::set_worker_factory) |

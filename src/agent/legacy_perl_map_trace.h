@@ -34,12 +34,13 @@ struct LegacyPerlMapTrace {
     const void *caller, *base_pointer, *size_pointer, *offset_pointer;
     ULONG_PTR zero;
     SIZE_T commit;
-    ULONG inherit, allocation, protection;
-    bool forced;
+    ULONG inherit, allocation, protection, extended_count;
+    bool forced, extended;
     Attempt input, fixed_output, retry_input, retry_output;
     NTSTATUS fixed_status, retry_status, restore_status;
     bool retried;
     LARGE_INTEGER fixed_enter, fixed_return, retry_enter, retry_return;
+    LARGE_INTEGER exclusive_wait, exclusive_acquired;
     Vad before, after_handoff, after_failure;
     uintptr_t occupant_end, stack_tid, stack_teb, stack_base, stack_limit, stack_start;
     LONGLONG stack_created;

@@ -83,6 +83,11 @@ add_library(msys-sandbox-compat-agent SHARED ${compat_core}
   src/core/security_context.cpp src/core/object_security.cpp
   src/agent/hooks.cpp src/agent/ipc_hooks.cpp src/agent/image_hooks.cpp
   src/agent/placeholder_hooks.cpp src/agent/security_hooks.cpp src/agent/startup.cpp src/agent/memory.cpp ${agent_asm})
+option(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF "Protect process-local placeholder handoffs" OFF)
+if(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
+  add_compile_definitions(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
+endif()
+
 option(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP "Trace the legacy Git Perl image handoff" OFF)
 if(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP)
   add_compile_definitions(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP)

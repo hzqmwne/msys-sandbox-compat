@@ -66,8 +66,12 @@ uint32_t selected_hooks(uint32_t modules) {
                     bit(HookId::symbolic_link) | bit(HookId::named_pipe) | bit(HookId::event) |
                     bit(HookId::pipe_open) | bit(HookId::pipe_connect);
     if (modules & bit(Module::dll_placement))
-        selected |= bit(HookId::map_view) | bit(HookId::allocate_memory) |
+        selected |= bit(HookId::map_view) | bit(HookId::map_view_ex) | bit(HookId::allocate_memory) |
                     bit(HookId::allocate_memory_ex) | bit(HookId::create_thread_ex);
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    if (modules & bit(Module::dll_placement))
+        selected |= bit(HookId::release_worker_factory_worker);
+#endif
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
     // The image loader resolves handler exports only for the selected hook set.
     if (modules & bit(Module::dll_placement))

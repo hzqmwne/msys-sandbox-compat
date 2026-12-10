@@ -457,9 +457,97 @@ struct FixedAllocation {
 constexpr unsigned placeholder_replaced = 1u << 4;
 constexpr unsigned placeholder_released = 1u << 5;
 
-bool placeholder_active(AgentState &state) {
+bool placeholder_active(const AgentState &state) {
     return state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder &&
-           _InterlockedCompareExchange(&state.local.diagnostic_placeholders.active, 0, 0) != 0;
+           ReadAcquire(&state.local.diagnostic_placeholders.active) != 0;
+}
+
+bool guard_placeholder_handoff(const AgentState &state) {
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    return placeholder_active(state);
+#else
+    (void)state;
+    return false;
+#endif
+}
+
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+bool may_target_local_address_space(const NativeApi &api, HANDLE process) {
+    if (process == current_process())
+        return true;
+    PROCESS_BASIC_INFORMATION target{};
+    return api.query_process(process, ProcessBasicInformation, &target, sizeof(target), nullptr) < 0 ||
+           target.UniqueProcessId == reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
+}
+#endif
+
+class PlaceholderAddressLock {
+  public:
+    explicit PlaceholderAddressLock(AgentState &state) : state_(state) {}
+    PlaceholderAddressLock(const PlaceholderAddressLock &) = delete;
+    PlaceholderAddressLock &operator=(const PlaceholderAddressLock &) = delete;
+    ~PlaceholderAddressLock() { release(); }
+
+    bool exclusive() const { return exclusive_; }
+
+    void acquire_exclusive() {
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        state_.api.acquire_srw_exclusive(&state_.local.diagnostic_placeholders.address_lock);
+        exclusive_ = true;
+#endif
+    }
+
+    void acquire_shared(HANDLE process = current_process()) {
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        if (!exclusive_ && guard_placeholder_handoff(state_) &&
+            may_target_local_address_space(state_.api, process)) {
+            state_.api.acquire_srw_shared(&state_.local.diagnostic_placeholders.address_lock);
+            shared_ = true;
+        }
+#else
+        (void)process;
+#endif
+    }
+
+    void release() {
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        auto &lock = state_.local.diagnostic_placeholders.address_lock;
+        if (exclusive_)
+            state_.api.release_srw_exclusive(&lock);
+        if (shared_)
+            state_.api.release_srw_shared(&lock);
+        exclusive_ = shared_ = false;
+#endif
+    }
+
+  private:
+    AgentState &state_;
+    bool exclusive_ = false;
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    bool shared_ = false;
+#endif
+};
+
+bool release_placeholder_for_call(AgentState &state, DiagnosticAddressRange range,
+                                  PlaceholderAddressLock &lock, LegacyPerlMapTrace *trace = nullptr) {
+    if (!guard_placeholder_handoff(state))
+        return handoff_diagnostic_placeholders(state, range, PlaceholderHandoffStep::split_and_release, trace);
+    if (!handoff_diagnostic_placeholders(state, range, PlaceholderHandoffStep::prepare, trace))
+        return false;
+
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    if (trace)
+        trace->exclusive_wait = legacy_map_time(state.api);
+#endif
+    lock.acquire_exclusive();
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    if (trace)
+        trace->exclusive_acquired = legacy_map_time(state.api);
+#endif
+    if (handoff_diagnostic_placeholders(state, range, PlaceholderHandoffStep::release_prepared, trace))
+        return true;
+    lock.release();
+    return false;
 }
 
 DiagnosticAddressRange placeholder_request(uintptr_t base, SIZE_T size) {
@@ -474,7 +562,8 @@ DiagnosticAddressRange placeholder_request(uintptr_t base, SIZE_T size) {
 
 FixedAllocation handoff_placeholder_allocation(AgentState &state, HANDLE process, PVOID *base,
                                                PSIZE_T size, ULONG type, ULONG protection,
-                                               bool can_replace, NTSTATUS &status) {
+                                               bool can_replace, NTSTATUS &status,
+                                               PlaceholderAddressLock &lock) {
     if (!(type & MEM_RESERVE) || (type & ~(MEM_RESERVE | MEM_COMMIT)) ||
         !base || !size || base == reinterpret_cast<PVOID *>(size))
         return {};
@@ -492,7 +581,7 @@ FixedAllocation handoff_placeholder_allocation(AgentState &state, HANDLE process
     if (can_replace && range.end - range.begin == extent &&
         replace_diagnostic_placeholder(state, range, process, base, size, type, protection, status))
         return {address, extent, placeholder_replaced};
-    if (release_diagnostic_placeholders(state, range))
+    if (release_placeholder_for_call(state, range, lock))
         return {address, extent, placeholder_released};
     return {};
 }
@@ -559,7 +648,8 @@ FixedAllocation handoff_for_fixed_allocation(AgentState &state, HANDLE process, 
 
 FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE process,
                                        const PVOID *base, const LARGE_INTEGER *offset,
-                                       const SIZE_T *size, LegacyPerlMapTrace *trace) {
+                                       const SIZE_T *size, PlaceholderAddressLock &lock,
+                                       LegacyPerlMapTrace *trace) {
     const bool placeholder = placeholder_active(state);
     if ((!placeholder && (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::three_windows ||
                           !owns_split_window(state))) ||
@@ -592,7 +682,7 @@ FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE
         return {};
     if (placeholder) {
         const auto range = placeholder_request(address, extent);
-        if (!range.begin || !release_diagnostic_placeholders(state, range, trace))
+        if (!range.begin || !release_placeholder_for_call(state, range, lock, trace))
             return {};
         return {address, extent, placeholder_released};
     }
@@ -801,12 +891,16 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
     if (self && trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemory pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
     NTSTATUS replacement_status = status_unsuccessful;
+    PlaceholderAddressLock lock(state);
     const auto request = placeholder_active(state)
         ? handoff_placeholder_allocation(state, process, base, size, type, protection, zero == 0,
-                                         replacement_status)
+                                         replacement_status, lock)
         : handoff_for_fixed_allocation(state, process, base, size, type);
+    if (request.released != placeholder_replaced && (type & (MEM_RESERVE | MEM_COMMIT)))
+        lock.acquire_shared(process);
     const auto status = request.released == placeholder_replaced
         ? replacement_status : state.api.allocate(process, base, zero, size, type, protection);
+    lock.release();
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemory pid");
     trace_failed_fixed_reservation(state, process, base, size, type, status);
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemory pid")) {
@@ -825,12 +919,16 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
     if (self && trace_cygheap_window(state, "cygheap occupied before NtAllocateVirtualMemoryEx pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
     NTSTATUS replacement_status = status_unsuccessful;
+    PlaceholderAddressLock lock(state);
     const auto request = placeholder_active(state)
         ? handoff_placeholder_allocation(state, process, base, size, type, protection, count == 0,
-                                         replacement_status)
+                                         replacement_status, lock)
         : handoff_for_fixed_allocation(state, process, base, size, type);
+    if (request.released != placeholder_replaced && (type & (MEM_RESERVE | MEM_COMMIT)))
+        lock.acquire_shared(process);
     const auto status = request.released == placeholder_replaced
         ? replacement_status : state.api.allocate_ex(process, base, size, type, protection, parameters, count);
+    lock.release();
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemoryEx pid");
     trace_failed_fixed_reservation(state, process, base, size, type, status);
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemoryEx pid")) {
@@ -849,8 +947,11 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
     const bool self = trace_self(state, process);
     if (self && trace_cygheap_window(state, "cygheap occupied before NtCreateThreadEx pid"))
         agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
+    PlaceholderAddressLock lock(state);
+    lock.acquire_shared(process);
     const auto status = state.api.create_thread_ex(thread, access, attributes, process, start,
                                                    argument, flags, zero, stack, max_stack, parameters);
+    lock.release();
     if (self && trace_cygheap_window(state, "cygheap occupied after NtCreateThreadEx pid")) {
         trace_call_result(state, caller, status, thread);
         agent_log(state, "cygheap snapshot new thread entry", reinterpret_cast<ULONG_PTR>(start));
@@ -858,6 +959,15 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
     }
     return status;
 }
+
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_release_worker_factory_worker(HANDLE factory) {
+    auto &state = g_agent_state;
+    PlaceholderAddressLock lock(state);
+    lock.acquire_shared();
+    return state.api.release_worker_factory_worker(factory);
+}
+#endif
 
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
 namespace {
@@ -919,16 +1029,26 @@ bool observe_legacy_perl_map(const AgentState &state, HANDLE section, HANDLE pro
 } // namespace
 #endif
 
-extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE process,
-                                                         PVOID *base, ULONG_PTR zero, SIZE_T commit,
-                                                         PLARGE_INTEGER offset, PSIZE_T size,
-                                                         ULONG inherit, ULONG allocation,
-                                                         ULONG protection) {
+namespace {
+
+template <typename Map>
+NTSTATUS map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, SIZE_T commit,
+                  PLARGE_INTEGER offset, PSIZE_T size, ULONG inherit, ULONG allocation,
+                  ULONG protection, const void *caller, bool use_placement, bool extended,
+                  ULONG extended_count, Map invoke) {
     auto &state = g_agent_state;
     register_unwind();
     observe_startup_faults(state);
     const auto &api = state.api;
-    const auto caller = _ReturnAddress();
+#ifndef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    (void)commit;
+    (void)inherit;
+    (void)allocation;
+    (void)protection;
+    (void)extended_count;
+#endif
+    const char *handoff_event = extended ? "map view matched NtMapViewOfSectionEx pid"
+                                         : "map view matched NtMapViewOfSection pid";
     const bool self = trace_self(state, process);
     LegacyPerlMapTrace *trace = nullptr;
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
@@ -943,20 +1063,25 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
             legacy_map_vad(api, trace->before);
         }
 #endif
-        const auto request = handoff_for_fixed_view(state, section, process, base, offset, size, trace);
+        PlaceholderAddressLock lock(state);
+        const auto request = use_placement
+            ? handoff_for_fixed_view(state, section, process, base, offset, size, lock, trace)
+            : FixedAllocation{};
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
         if (trace) {
             if (trace->retried) {
                 legacy_map_args(api, trace->retry_input, base, size, offset);
                 trace->retry_enter = legacy_map_time(api);
             } else {
-                legacy_map_vad(api, trace->after_handoff);
+                if (!lock.exclusive())
+                    legacy_map_vad(api, trace->after_handoff);
                 trace->fixed_enter = legacy_map_time(api);
             }
         }
 #endif
-        const auto status = api.map_section(section, process, base, zero, commit, offset, size,
-                                            inherit, allocation, protection);
+        lock.acquire_shared(process);
+        const auto status = invoke(api);
+        lock.release();
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
         if (trace) {
             const auto returned = legacy_map_time(api);
@@ -973,7 +1098,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
             }
         }
 #endif
-        report_window_handoff(state, request, status, "map view matched NtMapViewOfSection pid");
+        report_window_handoff(state, request, status, handoff_event);
         if (self && trace_cygheap_window(state, "cygheap occupied after NtMapViewOfSection pid"))
             trace_call_result(state, caller, status, base);
         const auto handoff = state.diagnostic_heap_handoff;
@@ -987,11 +1112,13 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
         base == reinterpret_cast<PVOID *>(offset) || base == reinterpret_cast<PVOID *>(size))
         return map();
 
-    const auto preferred = preferred_view_base(api, section, base, zero);
+    const auto preferred = use_placement ? preferred_view_base(api, section, base, zero) : nullptr;
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
     if (observe_legacy_perl_map(state, section, process, preferred)) {
         sample = {};
         trace = &sample;
+        trace->extended = extended;
+        trace->extended_count = extended_count;
         trace->section = section;
         trace->process = process;
         trace->caller = caller;
@@ -1048,4 +1175,32 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
         report_legacy_map_with_owner(state, *trace);
 #endif
     return status;
+}
+
+} // namespace
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(
+    HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, SIZE_T commit,
+    PLARGE_INTEGER offset, PSIZE_T size, ULONG inherit, ULONG allocation, ULONG protection) {
+    return map_view(section, process, base, zero, commit, offset, size, inherit, allocation, protection,
+                    _ReturnAddress(), true, false, 0, [&](const NativeApi &api) {
+        return api.map_section(section, process, base, zero, commit, offset, size, inherit,
+                               allocation, protection);
+    });
+}
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map_ex(
+    HANDLE section, HANDLE process, PVOID *base, PLARGE_INTEGER offset, PSIZE_T size,
+    ULONG allocation, ULONG protection, PMEM_EXTENDED_PARAMETER parameters, ULONG count) {
+    constexpr ULONG different_image_base_ok = 0x00800000;
+    const auto &api = g_agent_state.api;
+    SectionBasic basic{};
+    // Leave extended address constraints and non-image views to the original call.
+    const bool use_placement = !count && !(allocation & ~different_image_base_ok) &&
+        api.query_section(section, 0, &basic, sizeof(basic), nullptr) >= 0 && (basic.attributes & SEC_IMAGE);
+    return map_view(section, process, base, 0, 0, offset, size, 0, allocation, protection,
+                    _ReturnAddress(), use_placement, true, count, [&](const NativeApi &original) {
+        return original.map_section_ex(section, process, base, offset, size, allocation, protection,
+                                       parameters, count);
+    });
 }

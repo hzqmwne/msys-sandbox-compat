@@ -37,6 +37,8 @@ using CreateSection = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES
                                         ULONG, ULONG, HANDLE);
 using MapSection = NTSTATUS(NTAPI *)(HANDLE, HANDLE, PVOID *, ULONG_PTR, SIZE_T, PLARGE_INTEGER,
                                      PSIZE_T, ULONG, ULONG, ULONG);
+using MapSectionEx = NTSTATUS(NTAPI *)(HANDLE, HANDLE, PVOID *, PLARGE_INTEGER, PSIZE_T,
+                                       ULONG, ULONG, PMEM_EXTENDED_PARAMETER, ULONG);
 using UnmapSection = NTSTATUS(NTAPI *)(HANDLE, PVOID);
 using QuerySection = NTSTATUS(NTAPI *)(HANDLE, ULONG, void *, SIZE_T, PSIZE_T);
 using QueryObject = NTSTATUS(NTAPI *)(HANDLE, ULONG, void *, ULONG, PULONG);
@@ -80,6 +82,14 @@ struct NativeApi {
     TerminateProcess terminate;
     CreateSection create_section;
     MapSection map_section;
+    MapSectionEx map_section_ex;
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    NTSTATUS (NTAPI *release_worker_factory_worker)(HANDLE);
+    void (NTAPI *acquire_srw_shared)(PSRWLOCK);
+    void (NTAPI *release_srw_shared)(PSRWLOCK);
+    void (NTAPI *acquire_srw_exclusive)(PSRWLOCK);
+    void (NTAPI *release_srw_exclusive)(PSRWLOCK);
+#endif
     UnmapSection unmap_section;
     QuerySection query_section;
     QueryObject query_object;

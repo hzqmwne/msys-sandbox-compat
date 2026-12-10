@@ -18,6 +18,10 @@ on:
         description: Include kernel events in the legacy Perl worker diagnostic
         type: boolean
         default: true
+      handoff_guard:
+        description: Protect placeholder handoffs in the legacy Perl diagnostic
+        type: boolean
+        default: false
       git_release_tag:
         description: Optional Git for Windows tag for comparison
         type: string
@@ -29,7 +33,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}${{ startsWith(inputs.suite, 'legacy-perl-') && format('-{0}-{1}', inputs.suite, inputs.worker_etw) || '' }}
+  group: release-${{ github.ref }}${{ startsWith(inputs.suite, 'legacy-perl-') && format('-{0}-{1}-{2}', inputs.suite, inputs.worker_etw, inputs.handoff_guard) || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -216,6 +220,7 @@ jobs:
         shell: pwsh
         env:
           TRACE_WORKERS: ${{ inputs.suite == 'legacy-perl-worker' }}
+          HANDOFF_GUARD: ${{ inputs.handoff_guard }}
         run: |
           $ErrorActionPreference = 'Stop'
           function Invoke-CMake {
@@ -229,7 +234,7 @@ jobs:
           $platforms = [ordered]@{x64='x64'; arm64='ARM64'; arm64ec='ARM64EC'}
           foreach ($abi in $platforms.Keys) {
             $dir = Join-Path $root $abi
-            Invoke-CMake -S . -B $dir -A $platforms[$abi] -T host=x64 -DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP=ON "-DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS=$env:TRACE_WORKERS"
+            Invoke-CMake -S . -B $dir -A $platforms[$abi] -T host=x64 -DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP=ON "-DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS=$env:TRACE_WORKERS" "-DMSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF=$env:HANDOFF_GUARD"
             Invoke-CMake --build $dir --config Release --parallel --target msys-sandbox-compat-agent
             Copy-Item -LiteralPath "$dir/bin/msys-sandbox-compat-agent.dll" -Destination "$agents/msys-sandbox-compat-agent-$abi.dll"
           }
@@ -240,6 +245,7 @@ jobs:
           Invoke-CMake --build $arm --config Release --parallel --target msys-sandbox-compat-shim
           Copy-Item -LiteralPath "$arm/bin/msys-sandbox-compat-shim.exe","$arm/agent-manifest.tsv" -Destination $artifacts
           $env:GITHUB_SHA | Set-Content -LiteralPath "$artifacts/source.txt" -Encoding ascii
+          $env:HANDOFF_GUARD | Set-Content -LiteralPath "$artifacts/handoff-guard.txt" -Encoding ascii
       - uses: actions/upload-artifact@v7
         with:
           name: legacy-perl-map-shim
@@ -303,7 +309,7 @@ jobs:
           $original = Get-FileHash -LiteralPath "$package/bin/msys-sandbox-compat-shim.exe"
           Copy-Item -LiteralPath "$root/diagnostic/msys-sandbox-compat-shim.exe" -Destination "$package/bin"
           New-Item -ItemType Directory -Force 'build/legacy-perl-map-evidence' | Out-Null
-          Copy-Item -LiteralPath "$root/diagnostic/agent-manifest.tsv","$root/diagnostic/source.txt" -Destination 'build/legacy-perl-map-evidence'
+          Copy-Item -LiteralPath "$root/diagnostic/agent-manifest.tsv","$root/diagnostic/source.txt","$root/diagnostic/handoff-guard.txt" -Destination 'build/legacy-perl-map-evidence'
           @($original; Get-FileHash -LiteralPath $perlDll) | Export-Csv -NoTypeInformation -LiteralPath 'build/legacy-perl-map-evidence/pinned-files.csv'
           [Diagnostics.Stopwatch]::Frequency | Set-Content -LiteralPath 'build/legacy-perl-map-evidence/qpc-frequency.txt' -Encoding ascii
       - name: Start kernel thread and allocation tracing

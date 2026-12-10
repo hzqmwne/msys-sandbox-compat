@@ -186,8 +186,8 @@ bool replace_diagnostic_placeholder(AgentState &state, DiagnosticAddressRange re
     return true;
 }
 
-bool release_diagnostic_placeholders(AgentState &state, DiagnosticAddressRange request,
-                                     LegacyPerlMapTrace *trace) {
+bool handoff_diagnostic_placeholders(AgentState &state, DiagnosticAddressRange request,
+                                     PlaceholderHandoffStep step, LegacyPerlMapTrace *trace) {
     auto &local = state.local.diagnostic_placeholders;
     PlaceholderLock lock(local);
     bool released = false;
@@ -199,8 +199,18 @@ bool release_diagnostic_placeholders(AgentState &state, DiagnosticAddressRange r
         const DiagnosticAddressRange cut{cursor > owner.begin ? cursor : owner.begin,
                                          request.end < owner.end ? request.end : owner.end};
         cursor = cut.end;
-        if (!isolate_placeholder(state, index, cut, trace))
+        if (step == PlaceholderHandoffStep::release_prepared) {
+            // The table may have changed while we waited for the address lock.
+            // Release only whole, still-owned placeholders inside the request.
+            if (cut.begin != owner.begin || cut.end != owner.end)
+                continue;
+        } else if (!isolate_placeholder(state, index, cut, trace)) {
             continue;
+        }
+        if (step == PlaceholderHandoffStep::prepare) {
+            released = true;
+            continue;
+        }
         PVOID base = reinterpret_cast<void *>(cut.begin);
         SIZE_T size = 0;
         const auto status = state.api.free(current_process(), &base, &size, MEM_RELEASE);

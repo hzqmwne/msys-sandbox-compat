@@ -9,7 +9,12 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 23;
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+// Guarded agents have extra hook slots and process-local state.
+constexpr uint32_t agent_abi = 25;
+#else
+constexpr uint32_t agent_abi = 24;
+#endif
 
 enum class DiagnosticHeapHandoff : uint32_t {
     early, open_file, map_view, dll_entry, fixed_alloc, split_heap, three_windows, placeholder
@@ -82,6 +87,10 @@ enum class HookId : size_t {
     allocate_memory,
     allocate_memory_ex,
     create_thread_ex,
+    map_view_ex,
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    release_worker_factory_worker,
+#endif
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
     create_worker_factory,
     set_worker_factory,
@@ -99,6 +108,11 @@ template <typename Visit> void visit_hooks(NativeApi &api, Visit visit) {
     visit(HookId::symbolic_link, "hook_link", api.create_link);
     visit(HookId::named_pipe, "hook_pipe", api.create_pipe);
     visit(HookId::map_view, "hook_map", api.map_section);
+    visit(HookId::map_view_ex, "hook_map_ex", api.map_section_ex);
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    visit(HookId::release_worker_factory_worker, "hook_release_worker_factory_worker",
+          api.release_worker_factory_worker);
+#endif
     visit(HookId::allocate_memory, "hook_trace_allocate", api.allocate);
     visit(HookId::allocate_memory_ex, "hook_trace_allocate_ex", api.allocate_ex);
     visit(HookId::create_thread_ex, "hook_trace_create_thread", api.create_thread_ex);
@@ -165,6 +179,9 @@ constexpr size_t diagnostic_placeholder_capacity = 128;
 
 struct DiagnosticPlaceholderState {
     volatile LONG active;
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    SRWLOCK address_lock;
+#endif
     volatile LONG lock;
     size_t count;
     DiagnosticAddressRange ranges[diagnostic_placeholder_capacity];

@@ -48,6 +48,16 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     if (modules & bit(Module::dll_placement)) {
         RESOLVE(allocate_ex, "NtAllocateVirtualMemoryEx");
         RESOLVE(create_thread_ex, "NtCreateThreadEx");
+        api.map_section_ex = reinterpret_cast<MapSectionEx>(entry("NtMapViewOfSectionEx"));
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder) {
+            RESOLVE(release_worker_factory_worker, "NtReleaseWorkerFactoryWorker");
+            RESOLVE(acquire_srw_shared, "RtlAcquireSRWLockShared");
+            RESOLVE(release_srw_shared, "RtlReleaseSRWLockShared");
+            RESOLVE(acquire_srw_exclusive, "RtlAcquireSRWLockExclusive");
+            RESOLVE(release_srw_exclusive, "RtlReleaseSRWLockExclusive");
+        }
+#endif
     }
     if (modules & (bit(Module::dll_placement) | bit(Module::exe_placement))) {
         RESOLVE(query_section, "NtQuerySection");

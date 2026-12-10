@@ -192,6 +192,14 @@ void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &t
     line.number("allocation", trace.allocation);
     line.number("protection", trace.protection);
     line.number("forced", trace.forced);
+    if (trace.extended) {
+        line.number("map_ex", 1);
+        line.number("extended_count", trace.extended_count);
+    }
+    if (trace.exclusive_acquired.QuadPart) {
+        line.number("exclusive_wait", trace.exclusive_wait.QuadPart);
+        line.number("exclusive_acquired", trace.exclusive_acquired.QuadPart);
+    }
     const auto &local = state.local.diagnostic_placeholders;
     line.status("full_reserve", local.legacy_full_reservation_status);
     line.number("initial_owner_begin", local.legacy_initial_owner.begin);
@@ -231,7 +239,8 @@ void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &t
         line.number("qpc", step.time.QuadPart);
     }
     line.number("handoff_steps", trace.handoff_count);
-    line.vad("after_handoff", trace.after_handoff);
+    if (!trace.exclusive_acquired.QuadPart)
+        line.vad("after_handoff", trace.after_handoff);
     if (trace.fixed_status < 0) {
         line.vad("after_failure", trace.after_failure);
         for (unsigned i = 0; i < trace.after_failure.count; ++i) {
