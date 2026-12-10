@@ -134,7 +134,7 @@ void report_handoff_lock(const AgentState &state, const char *site, const char *
     static volatile LONG count;
     auto previous = ReadAcquire(&count);
     for (;;) {
-        if (previous >= 384)
+        if (previous >= 4096)
             return;
         const auto observed = _InterlockedCompareExchange(&count, previous + 1, previous);
         if (observed == previous)

@@ -490,6 +490,10 @@ class PlaceholderAddressLock {
     ~PlaceholderAddressLock() { release(); }
 
     bool exclusive() const { return exclusive_; }
+    void before_fixed_call() const {
+        if (exclusive_)
+            trace("invoke_fixed_syscall");
+    }
 
     void acquire_exclusive() {
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
@@ -1101,6 +1105,7 @@ NTSTATUS map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, S
         }
 #endif
         lock.acquire_shared(process);
+        lock.before_fixed_call();
         const auto status = invoke(api);
         lock.release();
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
