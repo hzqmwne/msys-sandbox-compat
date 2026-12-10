@@ -14,6 +14,10 @@ on:
         type: choice
         options: [all, git-bash, msys2, cygwin]
         default: all
+      worker_etw:
+        description: Include kernel events in the legacy Perl worker diagnostic
+        type: boolean
+        default: true
       git_release_tag:
         description: Optional Git for Windows tag for comparison
         type: string
@@ -25,7 +29,7 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}${{ startsWith(inputs.suite, 'legacy-perl-') && format('-{0}', inputs.suite) || '' }}
+  group: release-${{ github.ref }}${{ startsWith(inputs.suite, 'legacy-perl-') && format('-{0}-{1}', inputs.suite, inputs.worker_etw) || '' }}
   cancel-in-progress: false
 
 jobs:
@@ -304,7 +308,7 @@ jobs:
           [Diagnostics.Stopwatch]::Frequency | Set-Content -LiteralPath 'build/legacy-perl-map-evidence/qpc-frequency.txt' -Encoding ascii
       - name: Start kernel thread and allocation tracing
         id: kernel-trace
-        if: inputs.suite == 'legacy-perl-worker'
+        if: inputs.suite == 'legacy-perl-worker' && inputs.worker_etw
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
@@ -345,8 +349,16 @@ jobs:
           $mismatches | ForEach-Object { Write-Host $_ }
           Write-Host "Captured evidence: $($logs.Count) rounds, $($maps.Count) map records, $($mismatches.Count) Perl DLL mismatches"
           if (!$maps.Count) { throw 'The diagnostic shim emitted no Perl map records' }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: legacy-perl-map-${{ matrix.shard }}
+          path: build/legacy-perl-map-evidence
+          if-no-files-found: error
       - name: Save kernel events around a matching stack conflict
         if: always() && steps.kernel-trace.outputs.tool != ''
+        timeout-minutes: 5
+        continue-on-error: true
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
@@ -376,12 +388,13 @@ jobs:
           }
           Get-Content -LiteralPath $report -TotalCount 80 |
             Set-Content -LiteralPath "$evidence/kernel-columns.txt" -Encoding utf8
+
       - uses: actions/upload-artifact@v7
-        if: always()
+        if: always() && steps.kernel-trace.outputs.tool != ''
         with:
-          name: legacy-perl-map-${{ matrix.shard }}
-          path: build/legacy-perl-map-evidence
-          if-no-files-found: error
+          name: legacy-perl-kernel-${{ matrix.shard }}
+          path: build/legacy-perl-map-evidence/kernel-*.txt
+          if-no-files-found: ignore
 
   legacy-exact-soak:
     if: inputs.suite == 'legacy-exact-soak'
