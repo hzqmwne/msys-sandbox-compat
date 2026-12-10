@@ -352,6 +352,7 @@ jobs:
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
           ROUNDS: ${{ inputs.legacy_perl_rounds }}
+          HANDOFF_GUARD: ${{ inputs.handoff_guard }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:CI_ROOT
@@ -370,6 +371,18 @@ jobs:
           $mismatches | ForEach-Object { Write-Host $_ }
           Write-Host "Captured evidence: $($logs.Count) rounds, $($maps.Count) map records, $($mismatches.Count) Perl DLL mismatches"
           if (!$maps.Count) { throw 'The diagnostic shim emitted no Perl map records' }
+          if ($env:HANDOFF_GUARD -eq 'true') {
+            $rounds = @(Get-ChildItem -LiteralPath $evidence -Recurse -Filter 'rounds.csv' |
+              ForEach-Object { Import-Csv -LiteralPath $_.FullName })
+            $failed = @($rounds | Where-Object Passed -ne 'True')
+            $fixed = @($maps | Where-Object Line -Match 'fixed_input base=0x380000000\b')
+            $notAtBase = @($fixed | Where-Object Line -NotMatch 'first_status=0x(?:0|40000003)\b.* first_output base=0x380000000\b')
+            $opened = @($fixed | Where-Object Line -Match 'image_ready_before_return=0x1\b')
+            Write-Host "Guarded results: $($rounds.Count - $failed.Count)/$expected complete fork rounds, $($fixed.Count - $notAtBase.Count)/$($fixed.Count) successful fixed Perl maps, $($opened.Count) gates opened on an installed image"
+            if ($rounds.Count -ne $expected -or $failed.Count -or !$fixed.Count -or $notAtBase.Count -or $mismatches.Count) {
+              throw 'The guarded fork soak did not complete all rounds at the original address'
+            }
+          }
       - uses: actions/upload-artifact@v7
         if: always()
         with:
