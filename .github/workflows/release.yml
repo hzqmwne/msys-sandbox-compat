@@ -8,7 +8,7 @@ on:
       suite:
         description: Run the release rehearsal or a CI suite from this ref
         type: choice
-        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault, host-psec-pair, legacy-exact-soak, host-psec-wide, legacy-main-soak, legacy-perl-map]
+        options: [release, core, psec, appcontainer, restrictedtoken, bare, versions, upstream-msys2, upstream-regressions, launchers, fork-soak, all, legacy-startup-fault, host-psec-pair, legacy-exact-soak, host-psec-wide, legacy-main-soak, legacy-perl-map, legacy-perl-worker]
         default: release
       runtime:
         type: choice
@@ -25,12 +25,12 @@ permissions:
   contents: read
 
 concurrency:
-  group: release-${{ github.ref }}${{ inputs.suite == 'legacy-perl-map' && '-legacy-perl-map' || '' }}
+  group: release-${{ github.ref }}${{ startsWith(inputs.suite, 'legacy-perl-') && format('-{0}', inputs.suite) || '' }}
   cancel-in-progress: false
 
 jobs:
   candidates:
-    if: inputs.suite != 'legacy-startup-fault' && inputs.suite != 'host-psec-pair' && inputs.suite != 'legacy-exact-soak' && inputs.suite != 'host-psec-wide' && inputs.suite != 'legacy-main-soak' && inputs.suite != 'legacy-perl-map'
+    if: inputs.suite != 'legacy-startup-fault' && inputs.suite != 'host-psec-pair' && inputs.suite != 'legacy-exact-soak' && inputs.suite != 'host-psec-wide' && inputs.suite != 'legacy-main-soak' && inputs.suite != 'legacy-perl-map' && inputs.suite != 'legacy-perl-worker'
     uses: ./.github/workflows/windows-candidates.yml
     with:
       suite: ${{ (inputs.suite == '' || inputs.suite == 'release') && 'core' || inputs.suite }}
@@ -201,7 +201,7 @@ jobs:
           if-no-files-found: ignore
 
   legacy-perl-map-build:
-    if: inputs.suite == 'legacy-perl-map'
+    if: inputs.suite == 'legacy-perl-map' || inputs.suite == 'legacy-perl-worker'
     runs-on: windows-2025
     timeout-minutes: 15
     steps:
@@ -210,6 +210,8 @@ jobs:
           persist-credentials: false
       - name: Build the ARM64 shim with targeted Perl map diagnostics
         shell: pwsh
+        env:
+          TRACE_WORKERS: ${{ inputs.suite == 'legacy-perl-worker' }}
         run: |
           $ErrorActionPreference = 'Stop'
           function Invoke-CMake {
@@ -223,7 +225,7 @@ jobs:
           $platforms = [ordered]@{x64='x64'; arm64='ARM64'; arm64ec='ARM64EC'}
           foreach ($abi in $platforms.Keys) {
             $dir = Join-Path $root $abi
-            Invoke-CMake -S . -B $dir -A $platforms[$abi] -T host=x64 -DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP=ON
+            Invoke-CMake -S . -B $dir -A $platforms[$abi] -T host=x64 -DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP=ON "-DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS=$env:TRACE_WORKERS"
             Invoke-CMake --build $dir --config Release --parallel --target msys-sandbox-compat-agent
             Copy-Item -LiteralPath "$dir/bin/msys-sandbox-compat-agent.dll" -Destination "$agents/msys-sandbox-compat-agent-$abi.dll"
           }
@@ -241,7 +243,7 @@ jobs:
           if-no-files-found: error
 
   legacy-perl-map:
-    if: inputs.suite == 'legacy-perl-map'
+    if: inputs.suite == 'legacy-perl-map' || inputs.suite == 'legacy-perl-worker'
     needs: legacy-perl-map-build
     runs-on: windows-11-arm
     timeout-minutes: 30
@@ -300,6 +302,28 @@ jobs:
           Copy-Item -LiteralPath "$root/diagnostic/agent-manifest.tsv","$root/diagnostic/source.txt" -Destination 'build/legacy-perl-map-evidence'
           @($original; Get-FileHash -LiteralPath $perlDll) | Export-Csv -NoTypeInformation -LiteralPath 'build/legacy-perl-map-evidence/pinned-files.csv'
           [Diagnostics.Stopwatch]::Frequency | Set-Content -LiteralPath 'build/legacy-perl-map-evidence/qpc-frequency.txt' -Encoding ascii
+      - name: Start kernel thread and allocation tracing
+        id: kernel-trace
+        if: inputs.suite == 'legacy-perl-worker'
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+        run: |
+          $tool = (Get-Command xperf.exe -ErrorAction SilentlyContinue).Source
+          if (!$tool) {
+            $tool = Join-Path ${env:ProgramFiles(x86)} 'Windows Kits/10/Windows Performance Toolkit/xperf.exe'
+          }
+          if (!(Test-Path -LiteralPath $tool)) {
+            Write-Warning 'xperf is unavailable on this runner'
+            return
+          }
+          $raw = Join-Path $env:CI_ROOT 'perl-workers.etl'
+          & $tool -on PROC_THREAD+LOADER+VIRT_ALLOC -stackwalk ThreadCreate+VirtualAlloc -BufferSize 128 -MinBuffers 64 -MaxBuffers 256 -f $raw
+          if ($LASTEXITCODE) {
+            Write-Warning "xperf could not start, exit code $LASTEXITCODE"
+            return
+          }
+          "tool=$tool" >> $env:GITHUB_OUTPUT
       - name: Capture same-round section maps during the full-window placeholder fork soak
         shell: pwsh
         env:
@@ -321,6 +345,37 @@ jobs:
           $mismatches | ForEach-Object { Write-Host $_ }
           Write-Host "Captured evidence: $($logs.Count) rounds, $($maps.Count) map records, $($mismatches.Count) Perl DLL mismatches"
           if (!$maps.Count) { throw 'The diagnostic shim emitted no Perl map records' }
+      - name: Save kernel events around a matching stack conflict
+        if: always() && steps.kernel-trace.outputs.tool != ''
+        shell: pwsh
+        env:
+          CI_ROOT: ${{ steps.workspace.outputs.root }}
+          XPERF: ${{ steps.kernel-trace.outputs.tool }}
+        run: |
+          $evidence = 'build/legacy-perl-map-evidence'
+          & $env:XPERF -stop
+          if ($LASTEXITCODE) { throw 'xperf could not stop its kernel session' }
+          $logs = @(Get-ChildItem -LiteralPath $evidence -Recurse -Filter 'placeholder-*.stderr.txt')
+          $pilots = @($logs | ForEach-Object {
+            Select-String -LiteralPath $_.FullName -Pattern 'first_status=0xc0000018.*stack_tid=0x([1-9a-f][0-9a-f]*)'
+          })
+          if (!$pilots.Count) { return }
+
+          $raw = Join-Path $env:CI_ROOT 'perl-workers.etl'
+          $report = Join-Path $env:CI_ROOT 'perl-workers.csv'
+          & $env:XPERF -i $raw -a tracestats | Out-File -LiteralPath "$evidence/kernel-tracestats.txt" -Encoding utf8
+          & $env:XPERF -i $raw -o $report -a dumper -stacktimeshifting -add_fieldnames
+          if ($LASTEXITCODE) { throw 'xperf could not decode its kernel session' }
+          foreach ($hit in $pilots) {
+            $id = $hit.Matches[0].Groups[1].Value
+            $windowsTid = [Convert]::ToInt32($id,16)
+            $pattern = "(?:^|[^0-9a-f])(?:0x0*$id|$windowsTid|(?:0x)?0*380000000|(?:0x)?0*380200000)(?:$|[^0-9a-f])"
+            Select-String -LiteralPath $report -Pattern $pattern -Context 2,24 |
+              ForEach-Object { $_.ToString() } |
+              Set-Content -LiteralPath "$evidence/kernel-tid-$id.txt" -Encoding utf8
+          }
+          Get-Content -LiteralPath $report -TotalCount 80 |
+            Set-Content -LiteralPath "$evidence/kernel-columns.txt" -Encoding utf8
       - uses: actions/upload-artifact@v7
         if: always()
         with:

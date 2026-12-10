@@ -112,6 +112,13 @@ struct NativeApi {
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
     NTSTATUS (NTAPI *query_performance_counter)(PLARGE_INTEGER, PLARGE_INTEGER);
 #endif
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
+    NTSTATUS (NTAPI *create_worker_factory)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, HANDLE,
+                                          HANDLE, PVOID, PVOID, ULONG, SIZE_T, SIZE_T);
+    NTSTATUS (NTAPI *set_worker_factory)(HANDLE, ULONG, const void *, ULONG);
+    NTSTATUS (NTAPI *wait_worker_factory)(HANDLE, void *, ULONG, PULONG, void *);
+    decltype(&RtlCaptureStackBackTrace) capture_worker_stack;
+#endif
 };
 
 } // namespace msys_sandbox_compat

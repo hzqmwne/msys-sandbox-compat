@@ -25,6 +25,12 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
     RESOLVE(query_performance_counter, "NtQueryPerformanceCounter");
 #endif
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
+    RESOLVE(create_worker_factory, "NtCreateWorkerFactory");
+    RESOLVE(set_worker_factory, "NtSetInformationWorkerFactory");
+    RESOLVE(wait_worker_factory, "NtWaitForWorkViaWorkerFactory");
+    RESOLVE(capture_worker_stack, "RtlCaptureStackBackTrace");
+#endif
     const auto modules = state.modules();
     const auto file_images = bit(Module::heap_window) | bit(Module::exe_placement);
     if (modules & (file_images | bit(Module::ipc))) {

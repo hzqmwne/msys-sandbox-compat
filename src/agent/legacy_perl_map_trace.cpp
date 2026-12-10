@@ -1,4 +1,5 @@
 #include "legacy_perl_map_trace.h"
+#include <intrin.h>
 
 using namespace msys_sandbox_compat;
 
@@ -260,3 +261,137 @@ void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &t
     line.text(" end");
     line.write(state);
 }
+
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
+namespace {
+
+void begin_worker_record(TraceLine &line, const char *operation, HANDLE factory, const void *caller) {
+    line.text("[legacy-perl-worker] ");
+    line.text(operation);
+    line.pointer("pid", NtReadCurrentTebPVOID(0x40));
+    line.pointer("tid", NtReadCurrentTebPVOID(0x48));
+    line.pointer("factory", factory);
+    line.pointer("caller", caller);
+}
+
+struct WorkerCaller {
+    PVOID frames[14];
+
+    __declspec(noinline) void capture(AgentState &state) {
+        register_unwind();
+        if (state.api.capture_worker_stack(1, ARRAYSIZE(frames), frames, nullptr))
+            return;
+#if defined(_M_ARM64) || defined(_M_ARM64EC)
+        struct Frame { uintptr_t previous; PVOID link; };
+        auto address = static_cast<uintptr_t>(__getReg(29));
+        const auto low = reinterpret_cast<uintptr_t>(NtReadCurrentTebPVOID(offsetof(NT_TIB, StackLimit)));
+        const auto high = reinterpret_cast<uintptr_t>(NtReadCurrentTebPVOID(offsetof(NT_TIB, StackBase)));
+        for (size_t i = 0; i < ARRAYSIZE(frames) && high > low && address >= low && address < high &&
+                           high - address >= sizeof(Frame) && !(address & 15); ++i) {
+            Frame frame{};
+            if (state.api.read(current_process(), reinterpret_cast<void *>(address), &frame,
+                               sizeof(frame), nullptr) < 0 || !frame.link)
+                break;
+            frames[i] = frame.link;
+            if (frame.previous <= address)
+                break;
+            address = frame.previous;
+        }
+#endif
+    }
+
+    void report(const AgentState &state, TraceLine &line, const void *caller) const {
+        MEMORY_BASIC_INFORMATION region{};
+        if (state.api.query_memory(current_process(), caller, 0, &region, sizeof(region), nullptr) >= 0)
+            line.pointer("caller_image_base", region.AllocationBase);
+        for (const auto frame : frames) {
+            if (!frame)
+                break;
+            line.pointer("frame", frame);
+        }
+    }
+};
+
+} // namespace
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_legacy_create_factory(
+    PHANDLE factory, ACCESS_MASK access, POBJECT_ATTRIBUTES attributes, HANDLE completion,
+    HANDLE process, PVOID start, PVOID parameter, ULONG max_threads, SIZE_T stack_reserve,
+    SIZE_T stack_commit) {
+    auto &state = g_agent_state;
+    const auto caller = _ReturnAddress();
+    const auto enter = legacy_map_time(state.api);
+    const auto status = state.api.create_worker_factory(factory, access, attributes, completion,
+        process, start, parameter, max_threads, stack_reserve, stack_commit);
+    const auto returned = legacy_map_time(state.api);
+    HANDLE handle = nullptr;
+    if (status >= 0)
+        state.api.read(current_process(), factory, &handle, sizeof(handle), nullptr);
+    WorkerCaller frames{};
+    frames.capture(state);
+    TraceLine line;
+    begin_worker_record(line, "create", handle, caller);
+    line.pointer("process", process);
+    line.pointer("entry", start);
+    line.pointer("parameter", parameter);
+    line.number("reserve", stack_reserve);
+    line.number("commit", stack_commit);
+    line.number("maximum", max_threads);
+    line.status("status", status);
+    line.number("enter", enter.QuadPart);
+    line.number("return", returned.QuadPart);
+    frames.report(state, line, caller);
+    line.write(state);
+    return status;
+}
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_legacy_set_factory(
+    HANDLE factory, ULONG info, const void *data, ULONG length) {
+    auto &state = g_agent_state;
+    if (info != 3 && info != 4 && info != 5)
+        return state.api.set_worker_factory(factory, info, data, length);
+    const auto caller = _ReturnAddress();
+    ULONG value = 0;
+    auto read = status_not_supported;
+    if (length == sizeof(value))
+        read = state.api.read(current_process(), data, &value, sizeof(value), nullptr);
+    const auto enter = legacy_map_time(state.api);
+    const auto status = state.api.set_worker_factory(factory, info, data, length);
+    const auto returned = legacy_map_time(state.api);
+    WorkerCaller frames{};
+    frames.capture(state);
+    TraceLine line;
+    begin_worker_record(line, "set", factory, caller);
+    line.number("class", info);
+    line.number("value", value);
+    line.status("value_read", read);
+    line.number("enter", enter.QuadPart);
+    line.number("return", returned.QuadPart);
+    line.status("status", status);
+    frames.report(state, line, caller);
+    line.write(state);
+    return status;
+}
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_legacy_wait_factory(
+    HANDLE factory, void *packets, ULONG count, PULONG returned, void *deferred) {
+    auto &state = g_agent_state;
+    const auto tid = static_cast<LONG>(reinterpret_cast<uintptr_t>(NtReadCurrentTebPVOID(0x48)));
+    for (auto &slot : state.local.legacy_worker_tids) {
+        const auto previous = _InterlockedCompareExchange(&slot, tid, 0);
+        if (previous == tid)
+            break;
+        if (!previous) {
+            const auto now = legacy_map_time(state.api);
+            TraceLine line;
+            begin_worker_record(line, "first_wait", factory, _ReturnAddress());
+            line.number("qpc", now.QuadPart);
+            line.pointer("stack_base", NtReadCurrentTebPVOID(offsetof(NT_TIB, StackBase)));
+            line.pointer("stack_limit", NtReadCurrentTebPVOID(offsetof(NT_TIB, StackLimit)));
+            line.write(state);
+            break;
+        }
+    }
+    return state.api.wait_worker_factory(factory, packets, count, returned, deferred);
+}
+#endif

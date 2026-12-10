@@ -82,6 +82,11 @@ enum class HookId : size_t {
     allocate_memory,
     allocate_memory_ex,
     create_thread_ex,
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
+    create_worker_factory,
+    set_worker_factory,
+    wait_worker_factory,
+#endif
     count
 };
 constexpr size_t hook_count = static_cast<size_t>(HookId::count);
@@ -97,6 +102,11 @@ template <typename Visit> void visit_hooks(NativeApi &api, Visit visit) {
     visit(HookId::allocate_memory, "hook_trace_allocate", api.allocate);
     visit(HookId::allocate_memory_ex, "hook_trace_allocate_ex", api.allocate_ex);
     visit(HookId::create_thread_ex, "hook_trace_create_thread", api.create_thread_ex);
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
+    visit(HookId::create_worker_factory, "hook_legacy_create_factory", api.create_worker_factory);
+    visit(HookId::set_worker_factory, "hook_legacy_set_factory", api.set_worker_factory);
+    visit(HookId::wait_worker_factory, "hook_legacy_wait_factory", api.wait_worker_factory);
+#endif
     visit(HookId::create_process, "hook_process", api.create_process);
     visit(HookId::set_token, "hook_set_token", api.set_token);
     visit(HookId::set_security, "hook_set_security", api.set_security);
@@ -165,6 +175,9 @@ struct DiagnosticPlaceholderState {
 };
 
 struct ProcessState {
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
+    volatile LONG legacy_worker_tids[24];
+#endif
     DiagnosticPlaceholderState diagnostic_placeholders;
     volatile LONG unwind_state;
     volatile LONG diagnostic_observed;
