@@ -48,7 +48,15 @@ struct LegacyPerlMapTrace {
     static constexpr unsigned handoff_capacity = 6;
     Handoff handoff[handoff_capacity];
     unsigned handoff_count;
+#ifdef MSYS_SANDBOX_COMPAT_LOADER_CENSUS
+    ULONG threads_before, threads_after;
+#endif
 };
+
+#ifdef MSYS_SANDBOX_COMPAT_LOADER_CENSUS
+ULONG count_loader_threads(const msys_sandbox_compat::NativeApi &api);
+ULONG *loader_threads_parameter();
+#endif
 
 void report_exe_occupancy(const msys_sandbox_compat::AgentState &state, HANDLE process,
                           uintptr_t image_base, const char *phase);

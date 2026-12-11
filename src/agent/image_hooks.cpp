@@ -1359,6 +1359,9 @@ NTSTATUS map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, S
         if (trace && !trace->retried) {
             legacy_map_args(api, trace->input, base, size, offset);
             legacy_map_vad(api, trace->before);
+#ifdef MSYS_SANDBOX_COMPAT_LOADER_CENSUS
+            trace->threads_before = count_loader_threads(api);
+#endif
         }
 #endif
         PlaceholderAddressLock lock(state, extended ? "map_ex" : "map", caller);
@@ -1390,6 +1393,9 @@ NTSTATUS map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, S
                 legacy_map_args(api, trace->retry_output, base, size, offset);
             } else {
                 trace->fixed_return = returned;
+#ifdef MSYS_SANDBOX_COMPAT_LOADER_CENSUS
+                trace->threads_after = count_loader_threads(api);
+#endif
                 trace->fixed_status = status;
                 trace->image_ready_before_return = lock.range_occupied();
                 if (status < 0)

@@ -267,5 +267,15 @@ extern "C" __declspec(dllexport) void NTAPI start_agent(LoaderContext *saved, vo
     }
     trace_cygheap_window(state, "cygheap occupied before original loader pid", true);
     reserve_diagnostic_heap(state);
+#ifdef MSYS_SANDBOX_COMPAT_SINGLE_LOADER
+    if (state.local.runtime == RuntimeKind::msys &&
+        state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder &&
+        state.enabled(Module::dll_placement)) {
+        // Run only the initial loader on one thread. Leave explicitly supplied policies alone.
+        auto *threads = loader_threads_parameter();
+        if (threads && !*threads)
+            *threads = 1;
+    }
+#endif
     reinterpret_cast<decltype(&start_agent)>(entry)(saved, arg2, arg3, arg4);
 }

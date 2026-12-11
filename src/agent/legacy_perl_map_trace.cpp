@@ -216,6 +216,39 @@ void report_handoff_wait(const AgentState &state, const char *site, const void *
 }
 #endif
 
+#ifdef MSYS_SANDBOX_COMPAT_LOADER_CENSUS
+ULONG *loader_threads_parameter() {
+    // Diagnostic only. This field is outside the public SDK definition.
+    static_assert(sizeof(void *) == 8);
+    constexpr size_t loader_threads_offset = 0x40c;
+    auto *parameters = *reinterpret_cast<BYTE **>(current_peb() + 0x20);
+    if (!parameters)
+        return nullptr;
+    const auto length = reinterpret_cast<const ULONG *>(parameters)[1];
+    if (length < loader_threads_offset + sizeof(ULONG))
+        return nullptr;
+    return reinterpret_cast<ULONG *>(parameters + loader_threads_offset);
+}
+
+ULONG count_loader_threads(const NativeApi &api) {
+    constexpr NTSTATUS no_more_entries = static_cast<NTSTATUS>(0x8000001a);
+    if (!api.next_thread)
+        return 0xffffffffu;
+    HANDLE previous = nullptr;
+    for (ULONG count = 0; count < 32; ++count) {
+        HANDLE thread = nullptr;
+        const auto status = api.next_thread(current_process(), previous, THREAD_QUERY_INFORMATION, 0, 0, &thread);
+        if (previous)
+            api.close(previous);
+        if (status < 0)
+            return status == no_more_entries ? count : 0xffffffffu;
+        previous = thread;
+    }
+    api.close(previous);
+    return 0xffffffffu;
+}
+#endif
+
 void report_exe_occupancy(const AgentState &state, HANDLE process, uintptr_t image_base, const char *phase) {
     if (!image_base)
         return;
@@ -309,6 +342,12 @@ void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &t
     line.number("allocation", trace.allocation);
     line.number("protection", trace.protection);
     line.number("forced", trace.forced);
+#ifdef MSYS_SANDBOX_COMPAT_LOADER_CENSUS
+    const auto *loader_threads = loader_threads_parameter();
+    line.number("loader_threads", loader_threads ? *loader_threads : 0xffffffffu);
+    line.number("threads_before", trace.threads_before);
+    line.number("threads_after", trace.threads_after);
+#endif
     if (trace.extended) {
         line.number("map_ex", 1);
         line.number("extended_count", trace.extended_count);

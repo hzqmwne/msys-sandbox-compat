@@ -22,6 +22,11 @@ on:
         description: Protect placeholder handoffs in the legacy Perl diagnostic
         type: boolean
         default: false
+      legacy_perl_loader:
+        description: Compare normal and single-threaded loading without the handoff guard
+        type: choice
+        options: [normal, observe, single]
+        default: normal
       legacy_perl_rounds:
         description: Rounds per lane in a legacy Perl diagnostic
         type: number
@@ -227,6 +232,7 @@ jobs:
         shell: pwsh
         env:
           TRACE_WORKERS: ${{ inputs.suite == 'legacy-perl-worker' }}
+          LOADER_PROBE: ${{ inputs.legacy_perl_loader || 'normal' }}
           HANDOFF_GUARD: ${{ inputs.handoff_guard }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -241,7 +247,7 @@ jobs:
           $platforms = [ordered]@{x64='x64'; arm64='ARM64'; arm64ec='ARM64EC'}
           foreach ($abi in $platforms.Keys) {
             $dir = Join-Path $root $abi
-            Invoke-CMake -S . -B $dir -A $platforms[$abi] -T host=x64 -DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP=ON "-DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS=$env:TRACE_WORKERS" "-DMSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF=$env:HANDOFF_GUARD"
+            Invoke-CMake -S . -B $dir -A $platforms[$abi] -T host=x64 -DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP=ON "-DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS=$env:TRACE_WORKERS" "-DMSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF=$env:HANDOFF_GUARD" "-DMSYS_SANDBOX_COMPAT_LOADER_PROBE=$env:LOADER_PROBE"
             Invoke-CMake --build $dir --config Release --parallel --target msys-sandbox-compat-agent
             Copy-Item -LiteralPath "$dir/bin/msys-sandbox-compat-agent.dll" -Destination "$agents/msys-sandbox-compat-agent-$abi.dll"
           }
@@ -253,6 +259,7 @@ jobs:
           Copy-Item -LiteralPath "$arm/bin/msys-sandbox-compat-shim.exe","$arm/agent-manifest.tsv" -Destination $artifacts
           $env:GITHUB_SHA | Set-Content -LiteralPath "$artifacts/source.txt" -Encoding ascii
           $env:HANDOFF_GUARD | Set-Content -LiteralPath "$artifacts/handoff-guard.txt" -Encoding ascii
+          $env:LOADER_PROBE | Set-Content -LiteralPath "$artifacts/loader-probe.txt" -Encoding ascii
       - uses: actions/upload-artifact@v7
         with:
           name: legacy-perl-map-shim
@@ -352,11 +359,16 @@ jobs:
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
           ROUNDS: ${{ inputs.legacy_perl_rounds }}
+          LOADER_PROBE: ${{ inputs.legacy_perl_loader || 'normal' }}
           HANDOFF_GUARD: ${{ inputs.handoff_guard }}
         run: |
           $ErrorActionPreference = 'Stop'
           $root = $env:CI_ROOT
           $evidence = 'build/legacy-perl-map-evidence'
+          $loaderFile = "$root/diagnostic/loader-probe.txt"
+          $loader = if (Test-Path -LiteralPath $loaderFile) { (Get-Content -LiteralPath $loaderFile -Raw).Trim() } else { 'normal' }
+          if ($loader -ne $env:LOADER_PROBE) { throw 'Wrong loader configuration in the diagnostic shim' }
+          $loader | Set-Content -LiteralPath "$evidence/loader-probe.txt" -Encoding ascii
           try {
             ./tests/ci/run-fork-soak.ps1 -PackageDirectory "$root/packages/arm64" -RuntimeRoot "$root/runtimes/git" -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" -WorkDirectory "$root/soak" -EvidenceDirectory $evidence -Lanes 4 -Rounds $env:ROUNDS -ThreadForks 20 -Variants placeholder
           } catch {
@@ -371,16 +383,22 @@ jobs:
           $mismatches | ForEach-Object { Write-Host $_ }
           Write-Host "Captured evidence: $($logs.Count) rounds, $($maps.Count) map records, $($mismatches.Count) Perl DLL mismatches"
           if (!$maps.Count) { throw 'The diagnostic shim emitted no Perl map records' }
-          if ($env:HANDOFF_GUARD -eq 'true') {
+          if ($env:HANDOFF_GUARD -eq 'true' -or $loader -ne 'normal') {
             $rounds = @(Get-ChildItem -LiteralPath $evidence -Recurse -Filter 'rounds.csv' |
               ForEach-Object { Import-Csv -LiteralPath $_.FullName })
             $failed = @($rounds | Where-Object Passed -ne 'True')
             $fixed = @($maps | Where-Object Line -Match 'fixed_input base=0x380000000\b')
             $notAtBase = @($fixed | Where-Object Line -NotMatch 'first_status=0x(?:0|40000003)\b.* first_output base=0x380000000\b')
             $opened = @($fixed | Where-Object Line -Match 'image_ready_before_return=0x1\b')
-            Write-Host "Guarded results: $($rounds.Count - $failed.Count)/$expected complete fork rounds, $($fixed.Count - $notAtBase.Count)/$($fixed.Count) successful fixed Perl maps, $($opened.Count) gates opened on an installed image"
+            if ($loader -ne 'normal') {
+              $single = @($fixed | Where-Object Line -Match 'loader_threads=0x1\b')
+              $alone = @($fixed | Where-Object Line -Match 'threads_before=0x1 threads_after=0x1\b')
+              Write-Host "Loader $loader, single requested $($single.Count), only one thread at both boundaries $($alone.Count)/$($fixed.Count)"
+              if ($loader -eq 'single' -and $single.Count -ne $fixed.Count) { throw 'The requested loader setting did not take effect' }
+            }
+            Write-Host "Placement results: $($rounds.Count - $failed.Count)/$expected complete fork rounds, $($fixed.Count - $notAtBase.Count)/$($fixed.Count) successful fixed Perl maps, $($opened.Count) gates opened on an installed image"
             if ($rounds.Count -ne $expected -or $failed.Count -or !$fixed.Count -or $notAtBase.Count -or $mismatches.Count) {
-              throw 'The guarded fork soak did not complete all rounds at the original address'
+              throw 'The fork soak did not complete all rounds at the original address'
             }
           }
       - uses: actions/upload-artifact@v7
