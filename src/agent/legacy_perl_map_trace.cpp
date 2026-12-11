@@ -350,17 +350,23 @@ __declspec(noinline) void report_loader_policy(const AgentState &state, TraceLin
             continue;
         line.number("policy_stamp", pe.FileHeader.TimeDateStamp);
         line.number("pdb_id", cv[1]);
-        ULONG flag = 0, pool = 0, work = 0;
+        ULONG flag = 0, pool = 0, work = 0, snapshot = 0;
         if (cv[1] == 0xec74ebf2 && cv[2] == 0x6c9f1605 && cv[3] == 0xed762167 &&
             cv[4] == 0x6ba07698 && cv[5] == 1) {
-            flag = 0x39de00;
-            pool = 0x39dc18;
-            work = 0x39dd90;
+            // ARM64X has two loaders. Use the data referenced by the EC
+            // #LdrpEnableParallelLoading on the observed factory stack.
+            if (pe.FileHeader.Machine != IMAGE_FILE_MACHINE_AMD64)
+                return;
+            flag = 0x39f980;
+            pool = 0x399a28;
+            work = 0x39f908;
+            snapshot = 0x395430;
         } else if (cv[1] == 0x803c635f && cv[2] == 0x456c6be3 && cv[3] == 0x4d7af01f &&
                    cv[4] == 0x6ef23d2e && cv[5] == 1) {
             flag = 0x1d7660;
             pool = 0x1d7610;
             work = 0x1d76a0;
+            snapshot = 0x1d3020;
         } else {
             return;
         }
@@ -370,6 +376,14 @@ __declspec(noinline) void report_loader_policy(const AgentState &state, TraceLin
             line.number("detour_exist", detour);
             line.number("loader_pool", thread_pool != 0);
             line.number("map_work", map_work != 0);
+            // Report only aggregate capture progress, never function bytes.
+            struct Sample { ULONG64 low, high; } samples[5]{};
+            if (read(snapshot, samples)) {
+                unsigned captured = 0;
+                for (const auto &sample : samples)
+                    captured += (sample.low || sample.high) ? 1u : 0u;
+                line.number("loader_samples", captured);
+            }
         }
         return;
     }
