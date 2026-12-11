@@ -59,7 +59,6 @@ PVOID preferred_view_base(const NativeApi &api, HANDLE section, PVOID *base, ULO
 
     SectionImageInformation flags{};
     if (api.query_section(section, 1, &flags, sizeof(flags), nullptr) < 0 ||
-        flags.machine != IMAGE_FILE_MACHINE_AMD64 || !(flags.image_characteristics & IMAGE_FILE_DLL) ||
         (flags.dll_characteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE))
         return nullptr;
 
@@ -72,20 +71,10 @@ PVOID preferred_view_base(const NativeApi &api, HANDLE section, PVOID *base, ULO
         return nullptr;
     return original;
 }
-} // namespace
-
-extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE process,
-                                                         PVOID *base, ULONG_PTR zero, SIZE_T commit,
-                                                         PLARGE_INTEGER offset, PSIZE_T size,
-                                                         ULONG inherit, ULONG allocation,
-                                                         ULONG protection) {
-    auto &state = g_agent_state;
-    register_unwind();
+template <typename Map>
+NTSTATUS map_preferred_view(AgentState &state, HANDLE section, PVOID *base, ULONG_PTR zero,
+                            PLARGE_INTEGER offset, PSIZE_T size, Map map) {
     const auto &api = state.api;
-    const auto map = [&] {
-        return api.map_section(section, process, base, zero, commit, offset, size,
-                               inherit, allocation, protection);
-    };
     // Leave aliased in/out arguments to the original call.
     if (!base || (reinterpret_cast<uintptr_t>(base) % alignof(PVOID)) ||
         base == reinterpret_cast<PVOID *>(offset) || base == reinterpret_cast<PVOID *>(size))
@@ -114,4 +103,29 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(HANDLE section, HANDLE 
         agent_log(state, "image mapping retry with original base", static_cast<ULONG>(status));
     }
     return map();
+}
+} // namespace
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(
+    HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, SIZE_T commit,
+    PLARGE_INTEGER offset, PSIZE_T size, ULONG inherit, ULONG allocation, ULONG protection) {
+    auto &state = g_agent_state;
+    register_unwind();
+    return map_preferred_view(state, section, base, zero, offset, size, [&] {
+        return state.api.map_section(section, process, base, zero, commit, offset, size, inherit,
+                                     allocation, protection);
+    });
+}
+
+extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map_ex(
+    HANDLE section, HANDLE process, PVOID *base, PLARGE_INTEGER offset, PSIZE_T size,
+    ULONG allocation, ULONG protection, PMEM_EXTENDED_PARAMETER parameters, ULONG count) {
+    auto &state = g_agent_state;
+    register_unwind();
+    const auto map = [&] {
+        return state.api.map_section_ex(section, process, base, offset, size, allocation,
+                                        protection, parameters, count);
+    };
+    // Extended parameters can specify address requirements for the view.
+    return count ? map() : map_preferred_view(state, section, base, 0, offset, size, map);
 }

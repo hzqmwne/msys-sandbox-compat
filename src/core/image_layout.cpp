@@ -1,9 +1,9 @@
 #include "msys_sandbox_compat/agent.h"
+#include "msys_sandbox_compat/object_security.h"
+#include "msys_sandbox_compat/pe_view.h"
 
 namespace msys_sandbox_compat {
-
 namespace {
-constexpr ULONG_PTR process_image_name = 0x20005;
 constexpr ULONG_PTR process_memory_reserve = 0x20007;
 
 struct CreateAttribute {
@@ -13,76 +13,105 @@ struct CreateAttribute {
     SIZE_T *return_size;
 };
 
-struct ReserveRange {
-    void *base;
-    SIZE_T size;
-};
-
-constexpr size_t reservation_tail =
-    sizeof(CreateAttribute) + sizeof(ReserveRange) + image_path_chars * sizeof(wchar_t);
-
-SIZE_T create_attribute_bytes(const NativeApi &api, const void *attributes) {
-    SIZE_T bytes = 0, received = 0;
-    if (!attributes ||
-        api.read(current_process(), attributes, &bytes, sizeof(bytes), &received) < 0 ||
-        received != sizeof(bytes) || bytes < sizeof(bytes) + sizeof(CreateAttribute) ||
-        (bytes - sizeof(bytes)) % sizeof(CreateAttribute) || bytes > SIZE_MAX - reservation_tail)
-        return 0;
-    return bytes;
-}
-} // namespace
-
-HeapReservation::HeapReservation(const NativeApi &api, void *attributes, uint32_t modules)
-    : HeapReservation(api, attributes, modules, create_attribute_bytes(api, attributes)) {}
-
-HeapReservation::HeapReservation(const NativeApi &api, void *attributes, uint32_t modules, SIZE_T bytes)
-    : storage_(api, bytes ? bytes + reservation_tail : 0), attributes_(attributes) {
-    auto input = storage_.as<BYTE>();
-    if (!input)
-        return;
-    auto total = reinterpret_cast<SIZE_T *>(input);
-    SIZE_T read = 0;
-    if (api.read(current_process(), attributes, input, bytes, &read) < 0 || read != bytes ||
-        *total != bytes)
-        return;
+void *reserve_heap(const NativeApi &api, NativeBuffer &storage, void *attributes) {
+    struct ReserveRange { void *base; SIZE_T size; };
+    constexpr size_t tail = sizeof(CreateAttribute) + sizeof(ReserveRange);
+    SIZE_T bytes = sizeof(SIZE_T);
+    if (attributes &&
+        (api.read(current_process(), attributes, &bytes, sizeof(bytes), nullptr) < 0 ||
+         bytes < sizeof(bytes) || (bytes - sizeof(bytes)) % sizeof(CreateAttribute) ||
+         bytes > SIZE_MAX - tail))
+        return attributes;
+    if (!storage.allocate(bytes + tail))
+        return attributes;
+    auto total = storage.as<SIZE_T>();
+    if (attributes &&
+        (api.read(current_process(), attributes, total, bytes, nullptr) < 0 || *total != bytes))
+        return attributes;
     const auto count = (bytes - sizeof(bytes)) / sizeof(CreateAttribute);
-    auto entries = reinterpret_cast<CreateAttribute *>(input + sizeof(bytes));
-    const CreateAttribute *image = nullptr;
-    bool reserve = (modules & bit(Module::heap_window)) != 0;
-    const bool serial = (modules & bit(Module::serial_loader)) != 0;
-    for (size_t index = 0; index < count; ++index) {
-        const auto &entry = entries[index];
-        if (entry.type == process_memory_reserve) {
-            if (!serial)
-                return;
-            reserve = false; // Keep the caller's reservation even when setting LoaderThreads.
-        }
-        if (entry.type == process_image_name)
-            image = &entry;
-    }
+    auto entries = reinterpret_cast<CreateAttribute *>(total + 1);
+    for (size_t index = 0; index < count; ++index)
+        if (entries[index].type == process_memory_reserve)
+            return attributes;
     auto range = reinterpret_cast<ReserveRange *>(entries + count + 1);
-    auto path = reinterpret_cast<wchar_t *>(range + 1);
-    ImageRecord target{};
-    if (!image || !image->size || image->size >= image_path_chars * sizeof(wchar_t) ||
-        image->size % sizeof(wchar_t) ||
-        api.read(current_process(), image->value, path, image->size, &read) < 0 ||
-        read != image->size ||
-        !identify_file(api, path, image->size / sizeof(wchar_t), target))
-        return;
-    serial_target_ = serial && target.runtime == RuntimeKind::msys &&
-                     target.machine == IMAGE_FILE_MACHINE_AMD64;
-    if (!reserve || target.runtime == RuntimeKind::native)
-        return;
-
     *range = {reinterpret_cast<void *>(msys_heap_base), msys_heap_extent};
     entries[count] = {process_memory_reserve, sizeof(*range), range, nullptr};
-    *total += sizeof(CreateAttribute);
-    attributes_ = input;
+    *total = bytes + sizeof(CreateAttribute);
+    return total;
+}
+
+struct ProcessObjectAttributes {
+    explicit ProcessObjectAttributes(const NativeApi &api) : security(api) {}
+    NTSTATUS adapt(POBJECT_ATTRIBUTES &input, AgentState &state) {
+        if (!input || state.api.read(current_process(), input, &copy, sizeof(copy), nullptr) < 0 ||
+            copy.Length != sizeof(copy))
+            return status_success;
+        const auto status = security.descriptor(copy.SecurityDescriptor, state);
+        if (auto replacement = security.adapted_descriptor()) {
+            copy.SecurityDescriptor = replacement;
+            input = &copy;
+        }
+        return status;
+    }
+
+    SecurityAdaptation security;
+    OBJECT_ATTRIBUTES copy;
+};
+} // namespace
+
+NTSTATUS create_with_policy(
+    AgentState &state, CreateUserProcess create, PHANDLE process, PHANDLE thread,
+    ACCESS_MASK process_access, ACCESS_MASK thread_access, POBJECT_ATTRIBUTES process_attributes,
+    POBJECT_ATTRIBUTES thread_attributes, ULONG process_flags, ULONG thread_flags,
+    PRTL_USER_PROCESS_PARAMETERS parameters, void *create_info, void *attributes, bool &reserved) {
+    const auto &api = state.api;
+    ProcessObjectAttributes process_security(api), thread_security(api);
+    if (state.enabled(Module::process_dacl)) {
+        auto status = process_security.adapt(process_attributes, state);
+        if (status >= 0)
+            status = thread_security.adapt(thread_attributes, state);
+        if (status < 0)
+            return status;
+    }
+#if defined(_M_ARM64EC)
+    NativeBuffer serial(api);
+    if (state.enabled(Module::serial_loader))
+        parameters = serial_loader_parameters(state, serial, parameters);
+#endif
+    const auto call = [&](void *list) {
+        return create(process, thread, process_access, thread_access, process_attributes,
+                      thread_attributes, process_flags, thread_flags, parameters, create_info, list);
+    };
+    reserved = false;
+    if (!state.enabled(Module::heap_window))
+        return call(attributes);
+
+    NativeBuffer storage(api);
+    auto list = reserve_heap(api, storage, attributes);
+    if (list == attributes)
+        return call(attributes);
+
+    // PS_CREATE_INFO is in/out. Restore its input state before the second call.
+    alignas(SIZE_T) BYTE initial[0x58];
+    SIZE_T received = 0;
+    if (api.read(current_process(), create_info, initial, sizeof(initial), &received) < 0 ||
+        received != sizeof(initial) || *reinterpret_cast<const SIZE_T *>(initial) != sizeof(initial))
+        return call(attributes);
+    const auto status = call(list);
+    if (status == status_conflicting_addresses) {
+        const auto restored = api.write(current_process(), create_info, initial, sizeof(initial), nullptr);
+        if (restored < 0)
+            return restored;
+        agent_log(state, "heap window conflict; retry without reservation", static_cast<ULONG>(status));
+        return call(attributes);
+    }
+    reserved = status >= 0;
+    return status;
 }
 
 void capture_parent_image(const NativeApi &api, uintptr_t base, ParentStartData &image) {
     image.image_base = base;
-    image.image_path[0] = 0;
+    image.path_chars = 0;
     constexpr auto capacity = sizeof(UNICODE_STRING) + sizeof(image.image_path);
     NativeBuffer storage(api, capacity);
     auto name = storage.as<UNICODE_STRING>();
@@ -97,63 +126,17 @@ void capture_parent_image(const NativeApi &api, uintptr_t base, ParentStartData 
         !(name->Length % sizeof(wchar_t)) && name->Length < sizeof(image.image_path) &&
         name->Length <= capacity - (text - start)) {
         memcpy(image.image_path, name->Buffer, name->Length);
-        image.image_path[name->Length / sizeof(wchar_t)] = 0;
+        image.path_chars = name->Length / sizeof(wchar_t);
+        image.image_path[image.path_chars] = 0;
     }
 }
 
 namespace {
-bool is_runtime_fork(const NativeApi &api, const BYTE *peb) {
-    // AMD64 RTL_USER_PROCESS_PARAMETERS stores STARTUPINFO's reserved payload
-    // in RuntimeData. Read only the shared child_info prefix.
-    struct RuntimeChild {
-        DWORD startup_count;
-        DWORD bytes;
-        DWORD intro;
-        DWORD magic;
-        WORD type;
-    };
-    constexpr size_t parameters_offset = 0x20;
-    constexpr size_t flags_offset = 0x08;
-    constexpr size_t runtime_data_offset = 0xe0;
-    constexpr ULONG normalized = 1;
-    constexpr DWORD runtime_intro = 0xaf00fa64;
-    constexpr WORD fork_type = 3;
-    uintptr_t parameters = 0;
-    memcpy(&parameters, peb + parameters_offset, sizeof(parameters));
-    if (!parameters)
-        return false;
-    ULONG flags = 0;
-    UNICODE_STRING data{};
-    const auto process = current_process();
-    if (api.read(process, reinterpret_cast<void *>(parameters + flags_offset), &flags,
-                 sizeof(flags), nullptr) < 0 ||
-        api.read(process, reinterpret_cast<void *>(parameters + runtime_data_offset), &data,
-                 sizeof(data), nullptr) < 0 ||
-        !data.Buffer || data.Length < sizeof(RuntimeChild) || data.Length > data.MaximumLength)
-        return false;
-    auto buffer = reinterpret_cast<uintptr_t>(data.Buffer);
-    if (!(flags & normalized)) {
-        if (buffer > UINTPTR_MAX - parameters)
-            return false;
-        buffer += parameters;
-    }
-    RuntimeChild runtime{};
-    SIZE_T received = 0;
-    return api.read(process, reinterpret_cast<void *>(buffer), &runtime, sizeof(runtime),
-                    &received) >= 0 && received == sizeof(runtime) &&
-           !runtime.startup_count && runtime.bytes == data.Length && runtime.intro == runtime_intro &&
-           runtime.magic && runtime.type == fork_type;
-}
-
-NTSTATUS map_exe(const NativeApi &api, const wchar_t *path, const ImageRecord &image,
-                 uintptr_t base, uintptr_t &target) {
-    size_t chars = 0;
-    while (chars < image_path_chars && path[chars])
-        ++chars;
-    if (!chars || chars == image_path_chars)
+NTSTATUS map_exe(const NativeApi &api, const ParentStartData &image, uintptr_t target) {
+    if (!image.path_chars)
         return status_invalid_image;
-    const auto bytes = static_cast<USHORT>(chars * sizeof(wchar_t));
-    UNICODE_STRING name{bytes, bytes, const_cast<PWSTR>(path)};
+    const auto bytes = static_cast<USHORT>(image.path_chars * sizeof(wchar_t));
+    UNICODE_STRING name{bytes, bytes, const_cast<PWSTR>(image.image_path)};
     OBJECT_ATTRIBUTES attributes{};
     InitializeObjectAttributes(&attributes, &name, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
     IO_STATUS_BLOCK io{};
@@ -164,25 +147,11 @@ NTSTATUS map_exe(const NativeApi &api, const wchar_t *path, const ImageRecord &i
     if (status < 0)
         return status;
     HANDLE section = nullptr;
-    const auto access = SECTION_MAP_READ | SECTION_MAP_EXECUTE | (target ? 0 : SECTION_QUERY);
-    status = api.create_section(&section, access, nullptr, nullptr,
+    status = api.create_section(&section, SECTION_MAP_READ | SECTION_MAP_EXECUTE, nullptr, nullptr,
                                 PAGE_READONLY, SEC_IMAGE, file);
     api.close(file);
     if (status < 0)
         return status;
-    if (!target) {
-        // An already mapped image header can reflect relocation. Query the section.
-        PVOID preferred = nullptr;
-        status = api.query_section(section, section_original_base_information, &preferred,
-                                   sizeof(preferred), nullptr);
-        target = reinterpret_cast<uintptr_t>(preferred);
-        if (status >= 0 && (!target || (target & 0xffff)))
-            status = status_invalid_image;
-        if (status < 0 || target == base) {
-            api.close(section);
-            return status;
-        }
-    }
     auto address = reinterpret_cast<void *>(target);
     SIZE_T extent = 0;
     const auto process = current_process();
@@ -191,63 +160,46 @@ NTSTATUS map_exe(const NativeApi &api, const wchar_t *path, const ImageRecord &i
     if (status < 0)
         return status;
     if (address != reinterpret_cast<void *>(target)) {
-        if (address && address != reinterpret_cast<void *>(base))
+        if (address && address != reinterpret_cast<void *>(image.image_base))
             api.unmap_section(process, address);
         return status_unsuccessful;
     }
 
-    ImageRecord mapped{};
-    status = identify_executable(api, process, address, mapped);
-    if (status < 0 || mapped.runtime != image.runtime || mapped.image_size != image.image_size ||
-        mapped.entry_rva != image.entry_rva || mapped.timestamp != image.timestamp ||
-        mapped.checksum != image.checksum || mapped.dynamic_base != image.dynamic_base) {
-        api.unmap_section(process, address);
-        return status < 0 ? status : status_invalid_image;
-    }
     return status_success;
 }
 } // namespace
 
-NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry, uintptr_t &base,
-                            const ImageRecord &image) {
-    const bool fork = is_runtime_fork(state.api, peb);
-    auto target = fork ? state.parent.image_base : 0;
-    if (fork ? target == base : image.dynamic_base)
-        return status_success;
-    if ((fork && !target) || image.entry_rva >= image.image_size ||
-        !saved_entry || *saved_entry != base + image.entry_rva)
-        return fork ? status_invalid_image : status_success;
-
+void prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry, uintptr_t &base,
+                        const ImageRecord &image) {
     auto &current = state.local.image;
-    if (!fork)
-        capture_parent_image(state.api, base, current);
-    auto status = map_exe(state.api, fork ? state.parent.image_path : current.image_path, image,
-                          base, target);
-    if (status < 0 || target == base) {
-        if (!fork && status < 0)
-            agent_log(state, "preferred EXE mapping skipped", static_cast<ULONG>(status));
-        return fork ? status : status_success;
+    const auto preferred = image.dynamic_base ? 0 : image.preferred_base;
+    if (!state.propagate && !state.parent.path_chars && (!preferred || preferred == base))
+        return;
+    capture_parent_image(state.api, base, current);
+    const bool same_path = state.parent.path_chars &&
+        wide_equal(current.image_path, current.path_chars, state.parent.image_path, state.parent.path_chars);
+    const auto target = same_path ? state.parent.image_base : preferred;
+    if (!target || target == base || image.entry_rva >= image.image_size ||
+        !saved_entry || *saved_entry != base + image.entry_rva)
+        return;
+
+    const auto status = map_exe(state.api, current, target);
+    if (status < 0) {
+        agent_log(state, "preferred EXE mapping skipped", static_cast<ULONG>(status));
+        return;
     }
     // Windows still uses the original view even after its loader switches bases.
     base = target;
     memcpy(peb + 0x10, &base, sizeof(base));
     *saved_entry = base + image.entry_rva;
-    if (!fork) {
-        current.image_base = base;
-        agent_log(state, "preferred EXE mapped", base);
-    }
-    return status_success;
+    current.image_base = base;
+    agent_log(state, "preferred EXE mapped", base);
 }
 
 NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const AgentState &state) {
     PVOID base = reinterpret_cast<void *>(msys_heap_base);
-    MEMORY_BASIC_INFORMATION info{};
-    auto status = api.query_memory(process, base, 0, &info, sizeof(info), nullptr);
-    if (status < 0 || info.BaseAddress != base || info.AllocationBase != base ||
-        info.State != MEM_RESERVE || info.RegionSize != msys_heap_extent)
-        return status < 0 ? status : status_unsuccessful;
     SIZE_T size = 0;
-    status = api.free(process, &base, &size, MEM_RELEASE);
+    const auto status = api.free(process, &base, &size, MEM_RELEASE);
     if (status >= 0)
         agent_log(state, "released MSYS heap window", msys_heap_base);
     return status;

@@ -1,5 +1,4 @@
 #include "host.h"
-#include "target_image.h"
 #include "msys_sandbox_compat/bind_agent_api.h"
 #include <cstdarg>
 #include <cstdio>
@@ -68,7 +67,7 @@ void redirect_host_stderr(HANDLE handle) {
         throw std::runtime_error("open session diagnostics stream");
     }
     setvbuf(host_stderr(), nullptr, _IONBF, 0);
-    // The inherited agent resolves its trace handle from the Win32 process parameters.
+    // Keep the process stderr handle usable after restoring console state.
     check(SetStdHandle(STD_ERROR_HANDLE, copy), "set session diagnostics handle");
 }
 
@@ -99,12 +98,4 @@ NativeApi resolve_api(const AgentState &state) {
     return api;
 }
 
-NativeApi resolve_target_api(const AgentState &state, const TargetNtdll &target) {
-    NativeApi api{};
-    const auto error = bind_agent_api(state, target.abi(), state.trace != 0,
-                                     [&](const char *name) { return target.entry(name); }, api);
-    if (error)
-        throw std::runtime_error(std::string("could not resolve target ") + error);
-    return api;
-}
 } // namespace msys_sandbox_compat

@@ -1,4 +1,5 @@
 #include "msys_sandbox_compat/process_ntdll.h"
+#include <string.h>
 
 namespace msys_sandbox_compat {
 namespace {
@@ -73,6 +74,28 @@ NTSTATUS ProcessNtdll::open(HANDLE process, uintptr_t hint) {
     size_ = pe->OptionalHeader.SizeOfImage;
     if (!image_.allocate(size_))
         return status_unsuccessful;
+    auto local = image_.as<BYTE>();
+    memcpy(local, scratch.as<BYTE>(), header_bytes);
+    const auto read_directory = [&](const IMAGE_DATA_DIRECTORY &directory) {
+        if (!directory.Size)
+            return true;
+        const auto rva = directory.VirtualAddress;
+        if (rva > size_ || directory.Size > size_ - rva)
+            return false;
+        SIZE_T bytes = 0;
+        return api_.read(process, reinterpret_cast<void *>(base_ + rva), local + rva,
+                         directory.Size, &bytes) >= 0 && bytes == directory.Size;
+    };
+    const auto &directories = pe->OptionalHeader.DataDirectory;
+    if (pe->FileHeader.Machine == IMAGE_FILE_MACHINE_AMD64 &&
+        read_directory(directories[IMAGE_DIRECTORY_ENTRY_LOAD_CONFIG]) &&
+        PeView(local, size_).abi() == ImageAbi::x64) {
+        // Plain AMD64 needs exports, without a snapshot of ntdll's code and data.
+        abi_ = ImageAbi::x64;
+        return read_directory(directories[IMAGE_DIRECTORY_ENTRY_EXPORT])
+                   ? status_success : status_invalid_image;
+    }
+
     for (size_t offset = 0; offset < size_;) {
         const auto address = base_ + offset;
         MEMORY_BASIC_INFORMATION region{};
@@ -95,7 +118,7 @@ NTSTATUS ProcessNtdll::open(HANDLE process, uintptr_t hint) {
         offset += count;
     }
     abi_ = PeView(image_.as<BYTE>(), size_).abi();
-    return abi_ == ImageAbi::arm64 || abi_ == ImageAbi::arm64ec ? status_success : status_not_supported;
+    return abi_ != ImageAbi::unknown ? status_success : status_not_supported;
 }
 
 uintptr_t ProcessNtdll::entry(const char *name) const {

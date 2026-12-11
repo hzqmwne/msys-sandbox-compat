@@ -57,22 +57,19 @@ shim 可用普通令牌或在既有受限上下文中调用。`--` 后的原生�
 
 ### 兼容模块对照
 
-使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。`auto` 默认对 MSYS 目标启用除 `serial-loader` 以外的模块。`on` 在适用时启用模块，`off` 关闭模块。例如 `--modules=dll-placement:off,exe-placement:off` 可关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。兼容层传播到的后代继承该策略。
+使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。默认 `auto` 在适用时启用各模块。`--modules=dll-placement:off,exe-placement:off` 关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。准备后的后代沿用各自启动器的策略。
 
-| 模块名 | 关闭时跳过的处理 |
-|---|---|
-| `propagation` | 子进程创建 hook 和自动传播，包括默认 relay。与显式 `--native-relay=on` 互斥 |
-| `heap-window` | 临时堆窗口及其交还 |
-| `exe-placement` | 冷启动和 exec 时尝试未设置 `DYNAMIC_BASE` 的 EXE 首选基址，以及 fork 时按父进程实载地址对齐 |
-| `dll-placement` | DLL 定址 hook 及其中的 section 查询 |
-| `ipc` | MSYS 命名对象路径和显式 ACL 适配，以及相应的命名空间准备 |
-| `process-dacl` | 受限上下文中适配创建进程和初始线程时的显式 DACL，以及 MSYS 运行时重设的自身进程 DACL |
-| `token-dacl` | MSYS 主 token 默认 DACL 适配 |
-| `serial-loader` | 为 AMD64 MSYS 目标请求单线程初始加载，需显式指定 `--modules=serial-loader:on` |
+| 模块名 | 行为 |
+| --- | --- |
+| `heap-window` | 创建期临时预留运行时地址窗口，启动前释放 |
+| `exe-placement` | 同路径 EXE 可借用父进程基址提示，固定映像也可尝试自身首选基址 |
+| `dll-placement` | 在两个 section 映射入口为符合条件的映像尝试首选基址 |
+| `named-objects` | 适配运行时所用的命名对象路径和 ACL |
+| `process-dacl` | 适配进程、线程的显式 ACL 和当前进程的 ACL 设置 |
+| `token-dacl` | 适配主 token 默认 ACL 的设置 |
+| `serial-loader` | ARM64EC 创建路径在调用者保留零值时请求单线程初始加载 |
 
-`heap-window` 和 `serial-loader` 都可能需要在创建前检查磁盘映像的导入表。后者保留调用方指定的非零线程数，遇到不支持的进程参数布局时跳过，不限制应用程序自身创建线程。
-
-关闭模块可能重现该模块处理的兼容故障。各进程使用自身主 token 决定 ACL 模块的适用性。嵌套启动器复用已有 relay 的配置，尝试关闭该树中已启用的模块会报错。`--log-level=trace` 显示启动器配置的模块，子端也会输出实际模块位掩码，位序按表格从最低位开始。
+`--propagation=off` 只准备显式指定的目标。`--native-relay=off` 保留 MSYS 和 Cygwin 内的传播，原生中转进程交由 Windows 处理。显式嵌套的 shim 使用自己的设置准备目标。
 
 接入受限令牌启动器时，使用固定前缀 `msys-sandbox-compat-shim.exe --`。将单文件 shim 和目标程序放在原策略允许读取和执行的位置。需要强制继承三路标准句柄时，使用 `msys-sandbox-compat-shim.exe --terminal=inherit --`。已验收配置见[兼容范围](compatibility.md)。
 
@@ -86,7 +83,7 @@ ConPTY 模式收发 VT 字节流。自动模式按外层控制台窗口尺寸启
 
 连接真实控制台时，终端桥启用原始 VT 输入和 VT 输出，并为相应方向设置 UTF-8 代码页。当前光标能用内层尺寸表示时，内层继承光标并保留外层已显示的内容。应用发出的清屏指令照常转发。输出排空后恢复原模式和代码页。原生等待宿主处理自身收到的 Ctrl+C 通知，前台目标继续按其控制台处理规则响应按键。
 
-native relay 默认开启，覆盖 AMD64 和 WoW64 原生首进程及中间进程。两种位数可在同一启动链交替，后续 AMD64 MSYS 自动接入。用 `--native-relay=off` 或 `run.ps1 -NoNativeRelay` 关闭该功能。已继承 relay 的嵌套兼容入口复用原配置，显式关闭会报错。见[兼容范围](compatibility.md)和[当前设计](design.md#原生-relay)。
+native relay 默认开启，覆盖 AMD64 和 WoW64 原生首进程及中间进程。两种位数可在同一启动链交替，后续 AMD64 MSYS 自动接入。用 `--native-relay=off` 或 `run.ps1 -NoNativeRelay` 关闭该功能。见[兼容范围](compatibility.md)和[当前设计](design.md#原生-relay)。
 
 ## 创建环境失败
 

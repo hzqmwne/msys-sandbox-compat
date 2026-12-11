@@ -1,10 +1,12 @@
 param([string]$GitRoot = 'C:\Program Files\Git',
-      [string]$BinaryDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'build/bin'))
+      [string]$BinaryDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'build/bin'),
+      [string]$ArtifactDirectory)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
 
 $root = Split-Path $PSScriptRoot -Parent
 $state = Join-Path $root 'unused/runtime/shim'
+if ($ArtifactDirectory) { $state = $ArtifactDirectory }
 $deployment = Join-Path $state 'single-file'
 New-Item -ItemType Directory -Force $state,$deployment,(Join-Path $state 'tmp'),(Join-Path $state 'home') |
     Out-Null
@@ -31,10 +33,10 @@ foreach ($size in '0x24','80x32768','4294967297x24','80x24extra') {
     }
 }
 $moduleArguments = @(
-    @('--modules=ipc', 'expects NAME:MODE'),
-    @('--modules=ipc:invalid', 'mode must be auto, on or off'),
-    @('--modules=ipc:auto,ipc:off', 'conflicting modes for module'),
-    @('--modules=ipc:on,', 'expects NAME:MODE')
+    @('--modules=named-objects', 'expects NAME:MODE'),
+    @('--modules=named-objects:invalid', 'mode must be auto, on or off'),
+    @('--modules=named-objects:auto,named-objects:off', 'conflicting modes for module'),
+    @('--modules=named-objects:on,', 'expects NAME:MODE')
 )
 foreach ($case in $moduleArguments) {
     $result = Invoke-TestProcess (New-TestProcessInfo $shim @($case[0],'--','cmd.exe') $state)
@@ -43,7 +45,7 @@ foreach ($case in $moduleArguments) {
     }
 }
 $info = New-TestProcessInfo $shim @() $state
-$info.Arguments = '--modules=ipc:off,heap-window:off --conpty-size=80x24 -- cmd /d /c "exit 37"'
+$info.Arguments = '--modules=named-objects:off,heap-window:off --conpty-size=80x24 -- cmd /d /c "exit 37"'
 $result = Invoke-TestProcess $info
 if ($result.ExitCode -ne 37 -or $result.Error -or $result.Output) {
     throw 'The original cmd tail must be forwarded without shim output'
@@ -90,7 +92,7 @@ foreach ($terminal in 'inherit','conpty') {
     }
 }
 $trace = [IO.File]::ReadAllText($log)
-if ($trace -notmatch '\[agent\] child modules' -or $trace -notmatch '\[agent\] injected MSYS child' -or
+if ($trace -notmatch '\[agent\] child modules' -or $trace -notmatch '\[agent\] prepared child agent' -or
     [regex]::Matches($trace, '\[summary\] exit=37').Count -ne 2 -or
     $trace -match 'trace file unavailable|FORK-MARKER|STDERR-MARKER') {
     throw "Shim diagnostics were not separated from the target streams: $log"

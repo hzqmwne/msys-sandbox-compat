@@ -1,8 +1,10 @@
 #include <windows.h>
 #include <winternl.h>
 #include <cstdio>
+#include <cstdint>
 #include <cstdlib>
 #include <cstring>
+#include <cwchar>
 
 extern "C" __declspec(dllimport) int import_name_marker();
 
@@ -44,7 +46,62 @@ static bool check_pty_event_dacl() {
     return matched && unrelated;
 }
 
+static bool check_map_ex() {
+    constexpr uintptr_t preferred_base = 0x170000000;
+    auto preferred = reinterpret_cast<void *>(preferred_base);
+    wchar_t path[MAX_PATH]{};
+    if (!GetModuleFileNameW(nullptr, path, _countof(path)))
+        return false;
+    auto filename = wcsrchr(path, L'\\');
+    if (!filename || wcscpy_s(filename + 1, _countof(path) - (filename + 1 - path),
+                               L"import-name-fixed.exe"))
+        return false;
+    const auto file = CreateFileW(path, GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ,
+                                  nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE)
+        return false;
+    const auto section = CreateFileMappingW(file, nullptr, PAGE_READONLY | SEC_IMAGE, 0, 0, nullptr);
+    CloseHandle(file);
+    if (!section)
+        return false;
+
+    using MapEx = NTSTATUS(NTAPI *)(HANDLE, HANDLE, void **, PLARGE_INTEGER, PSIZE_T, ULONG,
+                                    ULONG, PMEM_EXTENDED_PARAMETER, ULONG);
+    const auto map = reinterpret_cast<MapEx>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtMapViewOfSectionEx"));
+    const auto occupied = VirtualAlloc(preferred, 0x10000, MEM_RESERVE, PAGE_NOACCESS);
+    if (!map || occupied != preferred) {
+        CloseHandle(section);
+        return false;
+    }
+    const auto attempt = [&](void **base) {
+        SIZE_T size = 0;
+        return map(section, GetCurrentProcess(), base, nullptr, &size, 0, PAGE_READONLY, nullptr, 0);
+    };
+    auto explicit_base = preferred;
+    const auto explicit_status = attempt(&explicit_base);
+    if (explicit_status >= 0)
+        UnmapViewOfFile(explicit_base);
+    void *fallback = nullptr;
+    const auto fallback_status = attempt(&fallback);
+    if (fallback_status >= 0)
+        UnmapViewOfFile(fallback);
+    VirtualFree(occupied, 0, MEM_RELEASE);
+    void *fixed = nullptr;
+    const auto fixed_status = attempt(&fixed);
+    if (fixed_status >= 0)
+        UnmapViewOfFile(fixed);
+    CloseHandle(section);
+    printf("MAP-EX explicit=%08lx fallback=%08lx fallback-base=%p fixed=%08lx fixed-base=%p\n",
+           static_cast<ULONG>(explicit_status), static_cast<ULONG>(fallback_status), fallback,
+           static_cast<ULONG>(fixed_status), fixed);
+    return explicit_status == static_cast<NTSTATUS>(0xc0000018) && fallback_status >= 0 &&
+           fallback && fallback != preferred && fixed_status >= 0 && fixed == preferred;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "--map-ex"))
+        return check_map_ex() ? 0 : 1;
     if (argc == 3 && !std::strcmp(argv[1], "--loader-threads")) {
         const auto parameters = reinterpret_cast<const BYTE *>(
             NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters);
@@ -57,7 +114,7 @@ int main(int argc, char **argv) {
         "NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
         "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtMapViewOfSection",
         "NtCreateUserProcess", "NtSetInformationToken", "NtSetSecurityObject",
-        "NtCreateEvent", "NtOpenFile", "NtCreateFile",
+        "NtCreateEvent", "NtOpenFile", "NtCreateFile", "NtMapViewOfSectionEx",
     };
     const auto ntdll = GetModuleHandleW(L"ntdll.dll");
     unsigned installed = 0;
@@ -66,7 +123,7 @@ int main(int argc, char **argv) {
         if (code && code[0] == 0xe9)
             installed |= 1u << index;
     }
-    const auto expected = argc >= 2 ? strtoul(argv[1], nullptr, 16) : 0xfff;
+    const auto expected = argc >= 2 ? strtoul(argv[1], nullptr, 16) : 0x1fff;
     const int marker = import_name_marker();
     printf("IMPORT-NAME-MATCH marker=%d hooks=%03x base=%p\n", marker, installed,
            static_cast<void *>(GetModuleHandleW(nullptr)));

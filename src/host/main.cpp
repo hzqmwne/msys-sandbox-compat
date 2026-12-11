@@ -1,7 +1,6 @@
 #include "host.h"
 #include "console_stdio.h"
 #include "msys_sandbox_compat/agent.h"
-#include <bitset>
 #include <climits>
 #include <cstdio>
 #include <stdexcept>
@@ -9,6 +8,9 @@
 
 using namespace msys_sandbox_compat;
 namespace fs = std::filesystem;
+
+// The launcher owns preparation of its explicit target even inside a relay tree.
+extern "C" __declspec(dllexport) void msys_sandbox_compat_owns_children() {}
 
 namespace {
 struct UsageError : std::runtime_error {
@@ -33,6 +35,7 @@ constexpr char options_help[] =
     "      inherit                    Pass standard handles directly to COMMAND.\n"
     "      conpty                     Start an inner ConPTY with VT input on stdin.\n"
     "  --conpty-size=COLSxROWS         Use a fixed inner ConPTY size.\n"
+    "  --propagation=on|off           Prepare descendant processes (default: on).\n"
     "  --native-relay=on|off          Relay through native processes (default: on).\n"
     "  --modules=NAME:MODE[,NAME:MODE...]  Set module modes (auto, on, off).\n"
     "  --log-level=off|error|warning|info|trace  Set diagnostic level (default: off).\n"
@@ -67,14 +70,13 @@ constexpr struct {
     Module module;
     const char *description;
 } module_options[] = {
-    {L"propagation", Module::propagation, "Prepare child processes."},
     {L"heap-window", Module::heap_window, "Reserve the MSYS address window during creation."},
     {L"exe-placement", Module::exe_placement, "Keep MSYS executable mappings compatible with fork."},
     {L"dll-placement", Module::dll_placement, "Prefer compatible MSYS DLL image addresses."},
-    {L"ipc", Module::ipc, "Adapt the MSYS named-object namespace and access."},
+    {L"named-objects", Module::named_objects, "Adapt the MSYS named-object namespace and access."},
     {L"process-dacl", Module::process_dacl, "Adapt process and thread object access."},
     {L"token-dacl", Module::token_dacl, "Adapt the default object DACL."},
-    {L"serial-loader", Module::serial_loader, "Request serial loading for AMD64 MSYS (auto: off)."},
+    {L"serial-loader", Module::serial_loader, "Request serial loading from ARM64EC (auto: on for ARM64EC)."},
 };
 
 uint32_t module_option(std::wstring_view name) {
@@ -135,6 +137,7 @@ int wmain(int argc, wchar_t **argv) try {
     bool force_conpty = false;
     bool disable_conpty = false;
     bool fixed_terminal_size = false;
+    bool propagate = true;
     bool enable_native_relay = false;
     bool disable_native_relay = false;
     ModulePolicy module_policy;
@@ -172,6 +175,12 @@ int wmain(int argc, wchar_t **argv) try {
             explicit_options = true;
             disable_conpty = value == L"inherit";
             force_conpty = value == L"conpty";
+            ++first;
+        } else if (key == L"--propagation" && equals != std::wstring_view::npos) {
+            if (value != L"on" && value != L"off")
+                throw UsageError("--propagation expects on or off");
+            explicit_options = true;
+            propagate = value == L"on";
             ++first;
         } else if (key == L"--native-relay" && equals != std::wstring_view::npos) {
             if (value != L"on" && value != L"off")
@@ -251,12 +260,10 @@ int wmain(int argc, wchar_t **argv) try {
         throw std::runtime_error("--no-conpty conflicts with --conpty or --conpty-script");
     if (enable_native_relay && disable_native_relay)
         throw std::runtime_error("--no-native-relay conflicts with --native-relay");
-    const bool propagation_disabled = (module_policy.enabled() & bit(Module::propagation)) == 0;
-    if (separated && enable_native_relay && propagation_disabled)
-        throw UsageError("--native-relay=on requires the propagation module");
-    if (enable_native_relay && propagation_disabled)
-        throw std::runtime_error("--native-relay requires the propagation module");
-    bool native_relay = !disable_native_relay && !propagation_disabled;
+    if (enable_native_relay && !propagate)
+        throw UsageError("--native-relay=on requires --propagation=on");
+    const bool native_relay = !disable_native_relay && propagate;
+
     ConsoleStreams console{};
     ConsoleEndpoints endpoints;
     bool auto_conpty = false;
@@ -280,30 +287,16 @@ int wmain(int argc, wchar_t **argv) try {
         }
         return launcher_path;
     };
-    std::unique_ptr<AgentState> state;
-    auto inherited = inherited_agent();
-    std::unique_ptr<void, decltype(&CloseHandle)> object_directory(nullptr, CloseHandle);
-    if (inherited) {
-        if (disable_native_relay)
-            throw std::runtime_error("--no-native-relay conflicts with inherited relay");
-        const auto &parent_policy = inherited->module_policy;
-        if (specified_modules & ((module_policy.on ^ parent_policy.on) |
-                                 (module_policy.off ^ parent_policy.off)))
-            throw UsageError("module options conflict with inherited relay");
-        module_policy = parent_policy;
-        if (inherited->trace_file)
-            CloseHandle(inherited->trace_file);
-        configure_agent_log(*inherited, trace || (!separated && inherited->trace));
-        native_relay = true;
-    } else {
-        state = std::make_unique<AgentState>();
-        state->native_relay = native_relay;
-        state->module_policy = module_policy;
-        if (state->modules()) {
-            state->api = resolve_api(*state);
-            configure_agent_log(*state, trace);
-        }
+    auto state = std::make_unique<AgentState>();
+    state->propagate = propagate;
+    state->native_relay = native_relay;
+    state->module_policy = module_policy;
+    state->ntdll_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"ntdll.dll"));
+    if (!conpty && (state->prepares_process() || (state->modules() & creation_modules))) {
+        state->api = resolve_api(*state);
+        configure_agent_log(*state, trace);
     }
+    std::unique_ptr<void, decltype(&CloseHandle)> object_directory(nullptr, CloseHandle);
     using Handle = std::unique_ptr<void, decltype(&CloseHandle)>;
     Handle job(CreateJobObjectW(nullptr, nullptr), CloseHandle);
     check(job != nullptr, "create process-tree job");
@@ -349,6 +342,7 @@ int wmain(int argc, wchar_t **argv) try {
         auto session_command = quote(executable.wstring());
         session_command += session_stdio.prepare(
             stdio, auto_conpty ? console : ConsoleStreams{true, true, true});
+        session_command += propagate ? L" --propagation=on" : L" --propagation=off";
         session_command += native_relay ? L" --native-relay=on" : L" --native-relay=off";
         std::wstring module_modes;
         for (const auto &option : module_options) {
@@ -396,9 +390,9 @@ int wmain(int argc, wchar_t **argv) try {
         startup.StartupInfo.hStdError = stdio[2];
     }
     PROCESS_INFORMATION child{};
-    bool reserved = false, serial = false;
+    bool reserved = false;
     check(create_root(executable.empty() ? nullptr : executable.c_str(), command.data(), startup, conpty,
-                      !conpty || session_stdio.has_handles(), state.get(), child, reserved, serial),
+                      !conpty || session_stdio.has_handles(), state.get(), child, reserved),
           "create suspended root");
     attribute_list.reset();
     session_stdio.close();
@@ -406,52 +400,34 @@ int wmain(int argc, wchar_t **argv) try {
         pty.connected();
     try {
         check(AssignProcessToJobObject(job.get(), child.hProcess), "assign tree job");
-        if (inherited) {
-            host_log(LogLevel::info, "[launcher] pid=%lu prepared-by=inherited-relay\n",
-                     child.dwProcessId);
-        } else if (!state->modules()) {
-            host_log(LogLevel::info, "[launcher] pid=%lu classification=skipped hooks=0 debugger=none\n",
-                     child.dwProcessId);
-        } else {
-            bool wow64 = false;
-            ImageRecord image{};
-            const auto classification = identify_process(state->api, child.hProcess, image);
-            if (classification < 0) {
-                query_wow64_process(state->api, child.hProcess, wow64);
-                if (!wow64)
-                    check_nt(classification, "classify actual root image");
+        if (!conpty && state->prepares_process()) {
+            bool prepare = native_relay;
+            const char *classification = "skipped";
+            if (!native_relay) {
+                ImageRecord image{};
+                const auto status = identify_process(state->api, child.hProcess, image);
+                prepare = status >= 0 && image.runtime != RuntimeKind::native &&
+                    (state->propagate || selected_hooks(state->modules()) || !image.dynamic_base);
+                classification = status < 0 ? "unavailable"
+                               : image.runtime == RuntimeKind::msys ? "msys"
+                               : image.runtime == RuntimeKind::cygwin ? "cygwin" : "native";
             }
-            const bool related = image.runtime != RuntimeKind::native;
-            if (reserved && !related)
-                check_nt(status_invalid_image, "verify preflight runtime root");
-            if (serial && (image.runtime != RuntimeKind::msys || image.machine != IMAGE_FILE_MACHINE_AMD64))
-                check_nt(status_invalid_image, "verify serial-loader root");
-            if ((related || native_relay) && state->enabled(Module::ipc))
-                object_directory.reset(prepare_ipc_directory(*state));
-            const auto modules = state->modules_for_image(image.runtime);
-            const auto installed = selected_hooks(modules);
-            if (installed || ((modules & bit(Module::exe_placement)) && !image.dynamic_base))
-                inject_root(child.hProcess, installed, *state,
+            if (prepare) {
+                if (state->enabled(Module::named_objects))
+                    object_directory.reset(prepare_ipc_directory(*state));
+                inject_root(child.hProcess, *state,
                             allow_legacy_cli ? own_path().parent_path() / L"msys-sandbox-compat-agent.dll"
                                              : fs::path{});
-            if (reserved)
-                check_nt(release_heap_reservation(state->api, child.hProcess, *state),
-                         "release MSYS heap window");
-            host_log(
-                LogLevel::info,
-                "[launcher] pid=%lu classification=live-imports root=%s hooks=%zu debugger=none\n",
-                child.dwProcessId, wow64 ? "wow64"
-                    : image.runtime == RuntimeKind::cygwin ? "cygwin" : related ? "msys" : "native",
-                std::bitset<hook_count>(installed).count());
-            if (trace) {
-                std::string names;
-                for (const auto &option : module_options)
-                    if (modules & bit(option.module))
-                        names += " " + fs::path(option.name).u8string();
-                host_log(LogLevel::trace, "[launcher] modules=%02lx%s\n",
-                         static_cast<ULONG>(modules), names.c_str());
             }
+            host_log(LogLevel::info, "[launcher] pid=%lu classification=%s agent=%s\n",
+                     child.dwProcessId, classification, prepare ? "prepared" : "skipped");
+        } else {
+            host_log(LogLevel::info, "[launcher] pid=%lu classification=skipped agent=skipped\n",
+                     child.dwProcessId);
         }
+        if (reserved)
+            check_nt(release_heap_reservation(state->api, child.hProcess, *state),
+                     "release MSYS heap window");
         check(::ResumeThread(child.hThread) != static_cast<DWORD>(-1), "resume root");
         CloseHandle(child.hThread);
         child.hThread = nullptr;

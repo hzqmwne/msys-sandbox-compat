@@ -177,8 +177,7 @@ int main() {
         auto &root = image(L"arm64.exe", {library}, false, 0x100, IMAGE_FILE_MACHINE_ARM64);
         ImageRecord arm64{};
         const auto status = identify_executable(api, current_process(), root.bytes.data(), arm64);
-        expect(status >= 0 && arm64.machine == IMAGE_FILE_MACHINE_ARM64 &&
-                   arm64.runtime == runtime, library);
+        expect(status >= 0 && arm64.runtime == runtime, library);
     };
     expect_arm64_runtime("MSYS-2.0.DLL", RuntimeKind::msys);
     expect_arm64_runtime("CYGWIN1.DLL", RuntimeKind::cygwin);
@@ -186,20 +185,11 @@ int main() {
     auto similar = inspect("similar_library_name", {"cygwin1.dll.bak"});
     expect(similar.first >= 0 && similar.second == RuntimeKind::native,
            "a Cygwin-like name does not classify an executable");
-    std::wstring exe_path = std::wstring(app) + L"preflight.exe";
-    image(L"preflight.exe", {"target.dll"}, false);
-    file_opens = maps = 0;
-    expect(identify_file(api, exe_path.c_str(), exe_path.size(), record) &&
-               record.runtime == RuntimeKind::native && file_opens == 1 && maps == 1,
-           "EXE preflight inspects only the named file");
-    image(L"preflight.exe", {"msys-2.0.dll"}, false);
-    expect(identify_file(api, exe_path.c_str(), exe_path.size(), record) &&
-               record.runtime == RuntimeKind::msys && record.machine == IMAGE_FILE_MACHINE_AMD64,
-           "EXE preflight recognizes a direct MSYS import");
-    image(L"preflight.exe", {"cygwin1.dll"}, false);
-    expect(identify_file(api, exe_path.c_str(), exe_path.size(), record) &&
-               record.runtime == RuntimeKind::cygwin,
-           "EXE preflight recognizes a direct Cygwin import");
+    memory_reads = file_opens = 0;
+    const auto header_only = identify_executable(api, current_process(), loaded_root, record, false);
+    expect(header_only >= 0 && memory_reads == 1 && !file_opens &&
+               record.preferred_base == 0x140000000ULL,
+           "header-only startup path skips import parsing and obtains the PE base");
     printf("IDENTIFY-%s failures=%d\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;
 }

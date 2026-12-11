@@ -23,24 +23,22 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     RESOLVE(flush_code, "NtFlushInstructionCache");
     RESOLVE(close, "NtClose");
     const auto modules = state.modules();
-    const auto file_images = bit(Module::heap_window) | bit(Module::exe_placement) |
-                             bit(Module::serial_loader);
-    if (modules & (file_images | bit(Module::ipc))) {
+    const auto file_images = bit(Module::exe_placement);
+    if (modules & (file_images | bit(Module::named_objects))) {
         RESOLVE(open_file, "NtOpenFile");
+        RESOLVE(create_section, "NtCreateSection");
     }
     if (modules & file_images) {
         RESOLVE(unmap_section, "NtUnmapViewOfSection");
     }
-    if (modules & (file_images | bit(Module::ipc))) {
-        RESOLVE(create_section, "NtCreateSection");
-    }
     if (modules & (file_images | bit(Module::dll_placement))) {
         RESOLVE(map_section, "NtMapViewOfSection");
     }
-    if (modules & (bit(Module::dll_placement) | bit(Module::exe_placement))) {
+    if (state.enabled(Module::dll_placement)) {
         RESOLVE(query_section, "NtQuerySection");
+        api.map_section_ex = reinterpret_cast<MapSectionEx>(entry("NtMapViewOfSectionEx"));
     }
-    if (state.enabled(Module::ipc)) {
+    if (state.enabled(Module::named_objects)) {
         RESOLVE(query_object, "NtQueryObject");
         RESOLVE(create_directory, "NtCreateDirectoryObject");
         RESOLVE(create_mutant, "NtCreateMutant");
@@ -62,17 +60,15 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     if (state.enabled(Module::token_dacl)) {
         RESOLVE(open_token, "NtOpenProcessToken");
     }
-    if (state.enabled(Module::propagation)) {
+    if (state.propagate) {
         RESOLVE(resume, "NtResumeThread");
         RESOLVE(create_process, "NtCreateUserProcess");
         if (abi != ImageAbi::x64) {
             RESOLVE(allocate_ex, "NtAllocateVirtualMemoryEx");
         }
     }
-    const auto hooks = selected_hooks(modules);
-    if (hooks || state.enabled(Module::exe_placement)) {
-        RESOLVE(terminate, "NtTerminateProcess");
-    }
+    const auto hooks = selected_hooks(modules, state.propagate != 0);
+    RESOLVE(terminate, "NtTerminateProcess");
     if (hooks && abi == ImageAbi::arm64ec) {
         RESOLVE(add_growable_function_table, "RtlAddGrowableFunctionTable");
     } else if (hooks) {

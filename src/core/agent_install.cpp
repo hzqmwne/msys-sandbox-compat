@@ -7,12 +7,18 @@ namespace msys_sandbox_compat {
 
 uintptr_t allocate_agent_near(const NativeApi &api, HANDLE process, ImageAbi abi, uintptr_t ntdll,
                               SIZE_T bytes) {
+    constexpr auto alignment = uintptr_t{0x10000};
+    constexpr auto end = msys_heap_base + msys_heap_extent;
+    const auto extent = (bytes + alignment - 1) & ~(alignment - 1);
     const auto limit = abi == ImageAbi::x64 ? 0x70000000u : 0x5000000u;
     if (abi == ImageAbi::arm64ec && !api.allocate_ex)
         return 0;
     for (uintptr_t distance = 0x1000000; distance < limit && distance < ntdll; distance += 0x10000) {
-        auto address = reinterpret_cast<void *>((ntdll - distance) & ~uintptr_t(0xffff));
-        SIZE_T size = bytes;
+        const auto base = (ntdll - distance) & ~(alignment - 1);
+        if (base < end && (base >= msys_heap_base || extent > msys_heap_base - base))
+            continue;
+        auto address = reinterpret_cast<void *>(base);
+        SIZE_T size = extent;
         if (abi == ImageAbi::arm64ec) {
             MEM_EXTENDED_PARAMETER ec{};
             ec.Type = MemExtendedParameterAttributeFlags;
@@ -33,8 +39,8 @@ uintptr_t allocate_agent_near(const NativeApi &api, HANDLE process, ImageAbi abi
     return 0;
 }
 
-NTSTATUS copy_agent_payloads(const NativeApi &api, HANDLE process, const AgentPayloads &source,
-                              AgentPayloads &remote) {
+static NTSTATUS copy_agent_payloads(const NativeApi &api, HANDLE process, const AgentPayloads &source,
+                              AgentPayloads &remote, uintptr_t ntdll) {
     SIZE_T total = 0;
     for (const auto &image : source) {
         if (image.size > max_agent_image_size || (image.size && !image.bytes))
@@ -46,19 +52,18 @@ NTSTATUS copy_agent_payloads(const NativeApi &api, HANDLE process, const AgentPa
     if (!total)
         return status_success;
 
-    PVOID allocation = nullptr;
+    auto allocation = reinterpret_cast<void *>(
+        allocate_agent_near(api, process, ImageAbi::x64, ntdll, total));
+    if (!allocation)
+        return status_conflicting_addresses;
     SIZE_T region_size = total;
-    auto status = api.allocate(process, &allocation, 0, &region_size,
-                               MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
-    if (status < 0)
-        return status;
     auto at = static_cast<BYTE *>(allocation);
     for (size_t i = 0; i < agent_payload_count; ++i) {
         const auto &image = source[i];
         if (!image.size)
             continue;
         SIZE_T transferred = 0;
-        status = api.write(process, at, image.bytes, image.size, &transferred);
+        const auto status = api.write(process, at, image.bytes, image.size, &transferred);
         if (status < 0 || transferred != image.size)
             return status < 0 ? status : status_unsuccessful;
         remote[i] = {at, image.size};
@@ -68,9 +73,9 @@ NTSTATUS copy_agent_payloads(const NativeApi &api, HANDLE process, const AgentPa
     return api.protect(process, &allocation, &region_size, PAGE_READONLY, &old);
 }
 
-NTSTATUS install_agent_image(const NativeApi &api, HANDLE process, ImageAbi abi, AgentState &state,
+static NTSTATUS install_agent_image(const NativeApi &api, HANDLE process, ImageAbi abi, AgentState &state,
                              const AgentLayout &layout, BYTE *mapped, uintptr_t startup,
-                             uintptr_t stack_probe, const ParentStartData &parent) {
+                             uintptr_t stack_probe) {
     if (!startup || (!stack_probe && abi != ImageAbi::arm64ec) ||
         relocate_agent_image(mapped, state.self_size, state.self_base))
         return status_invalid_image;
@@ -103,21 +108,19 @@ NTSTATUS install_agent_image(const NativeApi &api, HANDLE process, ImageAbi abi,
     if (status < 0 || written != state.self_size)
         return status < 0 ? status : status_unsuccessful;
     auto remote_state = reinterpret_cast<AgentState *>(state.self_base + layout.state);
-    status = stage_startup(api, process, state, remote_state, parent);
+    status = install_hooks(api, process, state, bit(HookId::startup), remote_state->local.loader_entry);
     return status >= 0 ? protect_agent(api, process, mapped, state) : status;
 }
 
-NTSTATUS install_arm_descendant(HANDLE process, AgentState &source, USHORT machine) {
+NTSTATUS install_process_agent(HANDLE process, const AgentState &source, const AgentPayloads &payloads,
+                               bool verify_contract) {
     const auto &api = source.api;
     ProcessNtdll target(api);
     auto status = target.open(process, source.ntdll_base);
     if (status < 0)
         return status;
     const auto abi = target.abi();
-    if (machine != (abi == ImageAbi::arm64 ? IMAGE_FILE_MACHINE_ARM64 : IMAGE_FILE_MACHINE_AMD64))
-        return status_not_supported;
-
-    const auto &payload = source.payloads[payload_index(abi)];
+    const auto &payload = payloads[payload_index(abi)];
     const auto size = agent_image_size(payload.bytes, payload.size);
     if (!size)
         return status_not_supported;
@@ -125,28 +128,42 @@ NTSTATUS install_arm_descendant(HANDLE process, AgentState &source, USHORT machi
     NativeBuffer context(api, sizeof(AgentState));
     if (!storage || !context)
         return status_unsuccessful;
-    AgentLayout layout{};
-    auto bytes = storage.as<BYTE>();
-    if (map_agent_image(payload.bytes, payload.size, bytes, size, selected_hooks(source.modules()),
-                        abi, layout))
-        return status_invalid_image;
-
     auto &staged = *context.as<AgentState>();
     staged = source;
+    memset(&staged.local, 0, sizeof(staged.local));
+    staged.parent = source.local.image;
     staged.ntdll_base = target.base();
     if (bind_agent_api(staged, abi, staged.trace != 0,
                        [&](const char *name) { return target.entry(name); }, staged.api))
         return status_not_supported;
+
+    AgentLayout layout{};
+    auto bytes = storage.as<BYTE>();
+    const auto hooks = selected_hooks(source.modules(), source.propagate != 0,
+                                      staged.api.map_section_ex != nullptr);
+    if (map_agent_image(payload.bytes, payload.size, bytes, size, hooks, abi, layout,
+                        verify_contract))
+        return status_invalid_image;
     staged.self_base = allocate_agent_near(api, process, abi, target.base(), size);
     if (!staged.self_base)
-        return status_unsuccessful;
+        return status_conflicting_addresses;
     staged.self_size = static_cast<uint32_t>(size);
-    status = copy_agent_payloads(api, process, source.payloads, staged.payloads);
-    if (status < 0)
-        return status;
+    if (source.propagate) {
+        status = copy_agent_payloads(api, process, payloads, staged.payloads, target.base());
+        if (status < 0)
+            return status;
+    }
+    if (source.trace_file) {
+        staged.trace_file = nullptr;
+        status = api.duplicate_object(current_process(), source.trace_file, process,
+                                      &staged.trace_file, 0, 0, DUPLICATE_SAME_ACCESS);
+        if (status < 0) {
+            agent_log(source, "child trace file unavailable", static_cast<ULONG>(status));
+            staged.trace = 0;
+        }
+    }
     const auto startup = target.entry("LdrInitializeThunk");
     const auto stack_probe = abi == ImageAbi::arm64ec ? 0 : target.entry("__chkstk");
-    return install_agent_image(api, process, abi, staged, layout, bytes, startup, stack_probe,
-                               source.local.image);
+    return install_agent_image(api, process, abi, staged, layout, bytes, startup, stack_probe);
 }
 } // namespace msys_sandbox_compat
