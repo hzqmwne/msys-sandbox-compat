@@ -319,6 +319,63 @@ void legacy_map_args(const NativeApi &api, LegacyPerlMapTrace::Attempt &args, PV
         args.offset_read = api.read(self, offset, &args.offset, sizeof(args.offset), nullptr);
 }
 
+#ifdef MSYS_SANDBOX_COMPAT_LOADER_CENSUS
+// Observation only, after the map. Identify the in-memory image by CodeView
+// before interpreting private loader state from the matching public PDB.
+__declspec(noinline) void report_loader_policy(const AgentState &state, TraceLine &line,
+                                              const void *caller) {
+    MEMORY_BASIC_INFORMATION region{};
+    const auto &api = state.api;
+    if (api.query_memory(current_process(), const_cast<void *>(caller), 0, &region,
+                         sizeof(region), nullptr) < 0 || region.Type != MEM_IMAGE)
+        return;
+    const auto base = reinterpret_cast<uintptr_t>(region.AllocationBase);
+    auto read = [&](ULONG rva, auto &value) {
+        SIZE_T received = 0;
+        return api.read(current_process(), reinterpret_cast<void *>(base + rva), &value,
+                        sizeof(value), &received) >= 0 && received == sizeof(value);
+    };
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 pe{};
+    if (!read(0, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
+        !read(static_cast<ULONG>(dos.e_lfanew), pe) || pe.Signature != IMAGE_NT_SIGNATURE)
+        return;
+    const auto &directory = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    for (ULONG i = 0; i < directory.Size / sizeof(IMAGE_DEBUG_DIRECTORY) && i < 32; ++i) {
+        IMAGE_DEBUG_DIRECTORY entry{};
+        ULONG cv[6]{};
+        if (!read(directory.VirtualAddress + i * static_cast<ULONG>(sizeof(entry)), entry) ||
+            entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.SizeOfData < sizeof(cv) ||
+            !read(entry.AddressOfRawData, cv) || cv[0] != 0x53445352)
+            continue;
+        line.number("policy_stamp", pe.FileHeader.TimeDateStamp);
+        line.number("pdb_id", cv[1]);
+        ULONG flag = 0, pool = 0, work = 0;
+        if (cv[1] == 0xec74ebf2 && cv[2] == 0x6c9f1605 && cv[3] == 0xed762167 &&
+            cv[4] == 0x6ba07698 && cv[5] == 1) {
+            flag = 0x39de00;
+            pool = 0x39dc18;
+            work = 0x39dd90;
+        } else if (cv[1] == 0x803c635f && cv[2] == 0x456c6be3 && cv[3] == 0x4d7af01f &&
+                   cv[4] == 0x6ef23d2e && cv[5] == 1) {
+            flag = 0x1d7660;
+            pool = 0x1d7610;
+            work = 0x1d76a0;
+        } else {
+            return;
+        }
+        BYTE detour = 0;
+        uintptr_t thread_pool = 0, map_work = 0;
+        if (read(flag, detour) && read(pool, thread_pool) && read(work, map_work)) {
+            line.number("detour_exist", detour);
+            line.number("loader_pool", thread_pool != 0);
+            line.number("map_work", map_work != 0);
+        }
+        return;
+    }
+}
+#endif
+
 void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &trace) {
     TraceLine line;
     line.text("[legacy-perl-map]");
@@ -347,6 +404,7 @@ void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &t
     line.number("loader_threads", loader_threads ? *loader_threads : 0xffffffffu);
     line.number("threads_before", trace.threads_before);
     line.number("threads_after", trace.threads_after);
+    report_loader_policy(state, line, trace.caller);
 #endif
     if (trace.extended) {
         line.number("map_ex", 1);
