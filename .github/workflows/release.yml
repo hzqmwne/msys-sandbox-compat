@@ -25,7 +25,7 @@ on:
       legacy_perl_loader:
         description: Compare normal and single-threaded loading without the handoff guard
         type: choice
-        options: [normal, observe, single]
+        options: [normal, observe, single, create]
         default: normal
       legacy_perl_rounds:
         description: Rounds per lane in a legacy Perl diagnostic
@@ -394,7 +394,7 @@ jobs:
               $single = @($fixed | Where-Object Line -Match 'loader_threads=0x1\b')
               $alone = @($fixed | Where-Object Line -Match 'threads_before=0x1 threads_after=0x1\b')
               Write-Host "Loader $loader, single requested $($single.Count), only one thread at both boundaries $($alone.Count)/$($fixed.Count)"
-              if ($loader -eq 'single' -and $single.Count -ne $fixed.Count) { throw 'The requested loader setting did not take effect' }
+              if ($loader -in @('single','create') -and $single.Count -ne $fixed.Count) { throw 'The requested loader setting did not take effect' }
             }
             Write-Host "Placement results: $($rounds.Count - $failed.Count)/$expected complete fork rounds, $($fixed.Count - $notAtBase.Count)/$($fixed.Count) successful fixed Perl maps, $($opened.Count) gates opened on an installed image"
             if ($rounds.Count -ne $expected -or $failed.Count -or !$fixed.Count -or $notAtBase.Count -or $mismatches.Count) {

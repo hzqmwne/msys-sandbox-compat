@@ -1,3 +1,6 @@
+#ifdef MSYS_SANDBOX_COMPAT_CREATE_LOADER
+#include "msys_sandbox_compat/legacy_loader_copy.h"
+#endif
 #include "agent_runtime.h"
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
 #include "legacy_perl_map_trace.h"
@@ -138,6 +141,12 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
             fork_image = state.local.relocated_exe;
 #endif
         HeapReservation reserve(state.api, attributes, fork_image);
+#ifdef MSYS_SANDBOX_COMPAT_CREATE_LOADER
+        NativeBuffer copy(state.api);
+        if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder &&
+            state.enabled(Module::dll_placement) && reserve.attributes() != attributes)
+            parameters = legacy_loader_copy(state.api, copy, parameters);
+#endif
         status = create(reserve.attributes());
         owns_reservation = reserve.attributes() != attributes;
     } else

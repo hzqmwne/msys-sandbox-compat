@@ -1,3 +1,6 @@
+#ifdef MSYS_SANDBOX_COMPAT_CREATE_LOADER
+#include "msys_sandbox_compat/legacy_loader_copy.h"
+#endif
 #include "host.h"
 #include "agent_image.h"
 #include "target_image.h"
@@ -27,6 +30,12 @@ NTSTATUS NTAPI reserve_root_heaps(PHANDLE process, PHANDLE thread, ACCESS_MASK p
                                     create_info, attributes);
     agent_log(root->state, "root heap preflight");
     HeapReservation reserve(root->state.api, attributes);
+#ifdef MSYS_SANDBOX_COMPAT_CREATE_LOADER
+    NativeBuffer copy(root->state.api);
+    if (root->state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder &&
+        root->state.enabled(Module::dll_placement) && reserve.attributes() != attributes)
+        parameters = legacy_loader_copy(root->state.api, copy, parameters);
+#endif
     auto status = original_root_create(process, thread, process_access, thread_access, process_attrs,
                                        thread_attrs, process_flags, thread_flags, parameters,
                                        create_info, reserve.attributes());
