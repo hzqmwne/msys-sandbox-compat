@@ -72,7 +72,7 @@ function(add_compat_hook_backend target)
   set_source_files_properties("${detours_disasm}" PROPERTIES
     COMPILE_DEFINITIONS "DETOURS_X64_OFFLINE_LIBRARY;MSYS_COMPAT_DETOURS_X64")
 endfunction()
-set(compat_core src/core/identify.cpp src/core/process.cpp src/core/image_layout.cpp
+set(compat_core src/core/identify.cpp src/core/process.cpp src/core/image_layout.cpp src/core/serial_loader.cpp
   src/core/agent_payload.cpp src/core/agent_install.cpp src/core/process_ntdll.cpp)
 add_library(msys-sandbox-compat-agent SHARED ${compat_core}
   src/core/security_context.cpp src/core/object_security.cpp

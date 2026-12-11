@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 14;
+constexpr uint32_t agent_abi = 15;
 
 enum class Module : uint32_t {
     propagation = 1u << 0,
@@ -18,7 +18,8 @@ enum class Module : uint32_t {
     dll_placement = 1u << 3,
     ipc = 1u << 4,
     process_dacl = 1u << 5,
-    token_dacl = 1u << 6
+    token_dacl = 1u << 6,
+    serial_loader = 1u << 7 // Creation policy, opt-in only.
 };
 
 constexpr uint32_t bit(Module module) { return static_cast<uint32_t>(module); }
@@ -42,13 +43,15 @@ constexpr size_t msys_heap_extent = 0x1000000000ULL - msys_heap_base;
 
 class HeapReservation {
   public:
-    HeapReservation(const NativeApi &api, void *attributes);
+    HeapReservation(const NativeApi &api, void *attributes, uint32_t modules = bit(Module::heap_window));
     void *attributes() const { return attributes_; }
+    bool serial_target() const { return serial_target_; }
 
   private:
-    HeapReservation(const NativeApi &api, void *attributes, SIZE_T bytes);
+    HeapReservation(const NativeApi &api, void *attributes, uint32_t modules, SIZE_T bytes);
     NativeBuffer storage_;
     void *attributes_;
+    bool serial_target_ = false;
 };
 
 enum class HookId : size_t {
@@ -157,6 +160,8 @@ static_assert(std::is_trivially_copyable_v<AgentState> && std::is_standard_layou
 static_assert(std::is_trivially_copyable_v<ParentStartData> &&
               std::is_standard_layout_v<ParentStartData>);
 
+PRTL_USER_PROCESS_PARAMETERS serial_loader_parameters(const AgentState &state, NativeBuffer &copy,
+                                                      PRTL_USER_PROCESS_PARAMETERS input);
 NTSTATUS protect_agent(const NativeApi &api, HANDLE process, const void *image, AgentState &state);
 uint32_t selected_hooks(uint32_t modules);
 NativeApi bind_original_calls(const AgentState &state, uint32_t installed);

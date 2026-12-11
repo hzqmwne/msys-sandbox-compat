@@ -103,7 +103,7 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
              void *create_info, void *attributes) {
     auto &state = g_agent_state;
     register_unwind();
-    bool owns_reservation = false;
+    bool owns_reservation = false, serial = false;
     NTSTATUS status = status_success;
     auto create_original = [&](POBJECT_ATTRIBUTES process_input, POBJECT_ATTRIBUTES thread_input,
                                void *creation_attributes) {
@@ -127,9 +127,16 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
         return adapted < 0 ? adapted : create_original(process_input, thread_input,
                                                        creation_attributes);
     };
-    if (state.enabled(Module::heap_window)) {
-        agent_log(state, "child heap preflight");
-        HeapReservation reserve(state.api, attributes);
+    if (state.enabled(Module::heap_window) || state.enabled(Module::serial_loader)) {
+        if (state.enabled(Module::heap_window))
+            agent_log(state, "child heap preflight");
+        HeapReservation reserve(state.api, attributes, state.modules());
+        NativeBuffer copy(state.api);
+        if (reserve.serial_target()) {
+            auto input = serial_loader_parameters(state, copy, parameters);
+            serial = input != parameters;
+            parameters = input;
+        }
         status = create(reserve.attributes());
         owns_reservation = reserve.attributes() != attributes;
     } else
@@ -146,7 +153,7 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
 #else
     constexpr auto clone_machine = IMAGE_FILE_MACHINE_UNKNOWN;
 #endif
-    if (clone_machine || !state.native_relay || owns_reservation || state.trace) {
+    if (clone_machine || !state.native_relay || owns_reservation || serial || state.trace) {
         prepared = identify_process(state.api, *process, image);
         if (prepared < 0 && state.native_relay &&
             query_wow64_process(state.api, *process, wow64) >= 0 && wow64)
@@ -158,8 +165,11 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
         prepared = status_not_supported;
     if (owns_reservation && prepared >= 0 && !related)
         prepared = status_invalid_image;
+    if (serial && prepared >= 0 &&
+        (image.runtime != RuntimeKind::msys || image.machine != IMAGE_FILE_MACHINE_AMD64))
+        prepared = status_invalid_image;
     if (prepared < 0) {
-        if (owns_reservation || state.native_relay || related)
+        if (owns_reservation || serial || state.native_relay || related)
             goto failed;
         agent_log(state, "child classification unavailable; left uninstrumented",
                   static_cast<ULONG>(prepared));

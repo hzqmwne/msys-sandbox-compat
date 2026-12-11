@@ -21,7 +21,7 @@ struct ImageRecord {
 
 NTSTATUS identify_process(const NativeApi &api, HANDLE process, ImageRecord &image);
 NTSTATUS query_wow64_process(const NativeApi &api, HANDLE process, bool &wow64);
-bool imports_posix_runtime(const NativeApi &api, const wchar_t *path, size_t chars);
+bool identify_file(const NativeApi &api, const wchar_t *path, size_t chars, ImageRecord &image);
 NTSTATUS identify_executable(const NativeApi &api, HANDLE process, const void *base,
                              ImageRecord &image);
 

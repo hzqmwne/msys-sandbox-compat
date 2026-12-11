@@ -189,14 +189,16 @@ int main() {
     std::wstring exe_path = std::wstring(app) + L"preflight.exe";
     image(L"preflight.exe", {"target.dll"}, false);
     file_opens = maps = 0;
-    expect(!imports_posix_runtime(api, exe_path.c_str(), exe_path.size()) && file_opens == 1 &&
-               maps == 1,
+    expect(identify_file(api, exe_path.c_str(), exe_path.size(), record) &&
+               record.runtime == RuntimeKind::native && file_opens == 1 && maps == 1,
            "EXE preflight inspects only the named file");
     image(L"preflight.exe", {"msys-2.0.dll"}, false);
-    expect(imports_posix_runtime(api, exe_path.c_str(), exe_path.size()),
+    expect(identify_file(api, exe_path.c_str(), exe_path.size(), record) &&
+               record.runtime == RuntimeKind::msys && record.machine == IMAGE_FILE_MACHINE_AMD64,
            "EXE preflight recognizes a direct MSYS import");
     image(L"preflight.exe", {"cygwin1.dll"}, false);
-    expect(imports_posix_runtime(api, exe_path.c_str(), exe_path.size()),
+    expect(identify_file(api, exe_path.c_str(), exe_path.size(), record) &&
+               record.runtime == RuntimeKind::cygwin,
            "EXE preflight recognizes a direct Cygwin import");
     printf("IDENTIFY-%s failures=%d\n", failures ? "FAIL" : "PASS", failures);
     return failures ? 1 : 0;

@@ -24,7 +24,7 @@ AgentState *inherited_agent();
 HANDLE prepare_ipc_directory(AgentState &state);
 BOOL create_root(PCWSTR executable, PWSTR command, STARTUPINFOEXW &startup, bool conpty,
                  bool inherit_handles,
-                 const AgentState *state, PROCESS_INFORMATION &child, bool &reserved);
+                 const AgentState *state, PROCESS_INFORMATION &child, bool &reserved, bool &serial);
 void inject_root(HANDLE process, uint32_t installed, const AgentState &state,
                  const std::filesystem::path &agent);
 } // namespace msys_sandbox_compat

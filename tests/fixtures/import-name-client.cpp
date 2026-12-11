@@ -1,4 +1,5 @@
 #include <windows.h>
+#include <winternl.h>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -44,6 +45,14 @@ static bool check_pty_event_dacl() {
 }
 
 int main(int argc, char **argv) {
+    if (argc == 3 && !std::strcmp(argv[1], "--loader-threads")) {
+        const auto parameters = reinterpret_cast<const BYTE *>(
+            NtCurrentTeb()->ProcessEnvironmentBlock->ProcessParameters);
+        ULONG threads = 0;
+        memcpy(&threads, parameters + 0x40c, sizeof(threads));
+        printf("LoaderThreads=%lu\n", threads);
+        return import_name_marker() == 7 && threads == strtoul(argv[2], nullptr, 10) ? 0 : 1;
+    }
     const char *entries[] = {
         "NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
         "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtMapViewOfSection",

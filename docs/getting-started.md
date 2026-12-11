@@ -59,17 +59,20 @@ Launcher diagnostics default to `off` for both executables. Set `--log-level=err
 
 ### Compatibility modules
 
-Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. `auto` uses the default policy, which enables all current modules for MSYS targets. `on` enables a module where applicable and `off` disables it. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Prepared descendants inherit the policy.
+Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. `auto` enables all current modules except `serial-loader` for MSYS targets. `on` enables a module where applicable and `off` disables it. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Prepared descendants inherit the policy.
 
 | Module | What disabling it skips |
 |---|---|
 | `propagation` | The process creation hook and automatic propagation, including the default native relay. It conflicts with explicit `--native-relay=on` |
-| `heap-window` | Pre-creation import checks on disk, temporary heap-window reservation, and release |
+| `heap-window` | Temporary heap-window reservation and release |
 | `exe-placement` | An attempt to use the PE preferred base for non-`DYNAMIC_BASE` cold-start and exec images, and placement at the parent's actual base after fork |
 | `dll-placement` | DLL placement hook and its section queries |
 | `ipc` | MSYS named-object path and explicit ACL adaptation, including namespace preparation |
 | `process-dacl` | Adaptation of caller-supplied process and initial-thread DACLs, and of the process DACL that MSYS resets at startup |
 | `token-dacl` | Adaptation of the MSYS primary token's default DACL |
+| `serial-loader` | Requesting one initial loader thread for AMD64 MSYS targets (opt in with `--modules=serial-loader:on`) |
+
+Both `heap-window` and `serial-loader` can require an on-disk import check before creation. The latter preserves an explicit nonzero thread count and skips unsupported process parameter layouts. It does not limit application threads.
 
 Disabling a module can reproduce the failure it addresses. Each process determines whether ACL adaptation applies using its own primary token. A nested shim inherits the relay configuration. It reports an error if asked to disable a module already enabled in that tree. Trace diagnostics report the launcher settings and the actual child-side bitmask, starting with the least significant bit in table order.
 

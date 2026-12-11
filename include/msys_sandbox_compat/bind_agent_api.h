@@ -23,7 +23,8 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     RESOLVE(flush_code, "NtFlushInstructionCache");
     RESOLVE(close, "NtClose");
     const auto modules = state.modules();
-    const auto file_images = bit(Module::heap_window) | bit(Module::exe_placement);
+    const auto file_images = bit(Module::heap_window) | bit(Module::exe_placement) |
+                             bit(Module::serial_loader);
     if (modules & (file_images | bit(Module::ipc))) {
         RESOLVE(open_file, "NtOpenFile");
     }

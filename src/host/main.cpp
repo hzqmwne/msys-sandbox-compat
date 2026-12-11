@@ -74,6 +74,7 @@ constexpr struct {
     {L"ipc", Module::ipc, "Adapt the MSYS named-object namespace and access."},
     {L"process-dacl", Module::process_dacl, "Adapt process and thread object access."},
     {L"token-dacl", Module::token_dacl, "Adapt the default object DACL."},
+    {L"serial-loader", Module::serial_loader, "Request serial loading for AMD64 MSYS (auto: off)."},
 };
 
 uint32_t module_option(std::wstring_view name) {
@@ -395,9 +396,9 @@ int wmain(int argc, wchar_t **argv) try {
         startup.StartupInfo.hStdError = stdio[2];
     }
     PROCESS_INFORMATION child{};
-    bool reserved = false;
+    bool reserved = false, serial = false;
     check(create_root(executable.empty() ? nullptr : executable.c_str(), command.data(), startup, conpty,
-                      !conpty || session_stdio.has_handles(), state.get(), child, reserved),
+                      !conpty || session_stdio.has_handles(), state.get(), child, reserved, serial),
           "create suspended root");
     attribute_list.reset();
     session_stdio.close();
@@ -423,6 +424,8 @@ int wmain(int argc, wchar_t **argv) try {
             const bool related = image.runtime != RuntimeKind::native;
             if (reserved && !related)
                 check_nt(status_invalid_image, "verify preflight runtime root");
+            if (serial && (image.runtime != RuntimeKind::msys || image.machine != IMAGE_FILE_MACHINE_AMD64))
+                check_nt(status_invalid_image, "verify serial-loader root");
             if ((related || native_relay) && state->enabled(Module::ipc))
                 object_directory.reset(prepare_ipc_directory(*state));
             const auto modules = state->modules_for_image(image.runtime);

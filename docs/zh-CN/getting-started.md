@@ -57,17 +57,20 @@ shim 可用普通令牌或在既有受限上下文中调用。`--` 后的原生�
 
 ### 兼容模块对照
 
-使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。`auto` 使用默认策略，当前会为 MSYS 目标启用所有模块。`on` 在适用时启用模块，`off` 关闭模块。例如 `--modules=dll-placement:off,exe-placement:off` 可关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。兼容层传播到的后代继承该策略。
+使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。`auto` 默认对 MSYS 目标启用除 `serial-loader` 以外的模块。`on` 在适用时启用模块，`off` 关闭模块。例如 `--modules=dll-placement:off,exe-placement:off` 可关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。兼容层传播到的后代继承该策略。
 
 | 模块名 | 关闭时跳过的处理 |
 |---|---|
 | `propagation` | 子进程创建 hook 和自动传播，包括默认 relay。与显式 `--native-relay=on` 互斥 |
-| `heap-window` | 创建前的磁盘导入预检、临时堆窗口及其交还 |
+| `heap-window` | 临时堆窗口及其交还 |
 | `exe-placement` | 冷启动和 exec 时尝试未设置 `DYNAMIC_BASE` 的 EXE 首选基址，以及 fork 时按父进程实载地址对齐 |
 | `dll-placement` | DLL 定址 hook 及其中的 section 查询 |
 | `ipc` | MSYS 命名对象路径和显式 ACL 适配，以及相应的命名空间准备 |
 | `process-dacl` | 受限上下文中适配创建进程和初始线程时的显式 DACL，以及 MSYS 运行时重设的自身进程 DACL |
 | `token-dacl` | MSYS 主 token 默认 DACL 适配 |
+| `serial-loader` | 为 AMD64 MSYS 目标请求单线程初始加载，需显式指定 `--modules=serial-loader:on` |
+
+`heap-window` 和 `serial-loader` 都可能需要在创建前检查磁盘映像的导入表。后者保留调用方指定的非零线程数，遇到不支持的进程参数布局时跳过，不限制应用程序自身创建线程。
 
 关闭模块可能重现该模块处理的兼容故障。各进程使用自身主 token 决定 ACL 模块的适用性。嵌套启动器复用已有 relay 的配置，尝试关闭该树中已启用的模块会报错。`--log-level=trace` 显示启动器配置的模块，子端也会输出实际模块位掩码，位序按表格从最低位开始。
 

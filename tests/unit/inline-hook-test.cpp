@@ -64,10 +64,58 @@ void creation_attributes(PCWSTR image) {
                !tail->returned && !memcmp(tail->value, expected, sizeof(expected));
     }
     check(pass, "extend-70-creation-attributes");
+    HeapReservation serial(api, &input, bit(Module::serial_loader));
+    check(serial.serial_target() && serial.attributes() == &input && !reservation.serial_target(),
+          "serial-loader-without-heap");
 
     input.entries[0] = {memory_reserve, 0, nullptr, nullptr};
     HeapReservation existing(api, &input);
     check(existing.attributes() == &input, "preserve-caller-creation-reservation");
+    HeapReservation both(api, &input, bit(Module::heap_window) | bit(Module::serial_loader));
+    check(both.serial_target() && both.attributes() == &input, "serial-loader-caller-reservation");
+}
+
+void serial_parameters() {
+    auto state = std::make_unique<AgentState>();
+    state->api = native_api();
+    alignas(void *) BYTE data[0x480]{};
+    auto input = reinterpret_cast<PRTL_USER_PROCESS_PARAMETERS>(data);
+    auto fields = reinterpret_cast<ULONG *>(data);
+    fields[0] = fields[1] = sizeof(data);
+    fields[2] = 1;
+    auto &threads = fields[0x40c / sizeof(ULONG)];
+    auto runtime = reinterpret_cast<UNICODE_STRING *>(data + 0xe0);
+    runtime->Buffer = reinterpret_cast<PWSTR>(data + 0x448);
+    runtime->MaximumLength = runtime->Length = 3;
+    data[0x449] = 0xff;
+    wchar_t external[] = L"external";
+    input->CommandLine = {16, 18, external};
+    BYTE original[sizeof(data)];
+    memcpy(original, data, sizeof(data));
+    NativeBuffer copy(state->api);
+    auto result = serial_loader_parameters(*state, copy, input);
+    auto bytes = reinterpret_cast<BYTE *>(result);
+    auto moved = reinterpret_cast<UNICODE_STRING *>(bytes + 0xe0);
+    check(result != input && !memcmp(original, data, sizeof(data)) &&
+              *reinterpret_cast<ULONG *>(bytes + 0x40c) == 1 &&
+              moved->Buffer == reinterpret_cast<PWSTR>(bytes + 0x448) &&
+              !memcmp(moved->Buffer, runtime->Buffer, 3) && result->CommandLine.Buffer == external,
+          "serial-loader-private-copy-opaque-payload");
+    for (ULONG value : {1u, 4u}) {
+        threads = value;
+        NativeBuffer unused(state->api);
+        check(serial_loader_parameters(*state, unused, input) == input && !unused && threads == value,
+              "serial-loader-caller-value");
+    }
+    threads = 0;
+    fields[2] = 0;
+    NativeBuffer unused(state->api);
+    check(serial_loader_parameters(*state, unused, input) == input && !unused,
+          "serial-loader-unnormalized");
+    fields[2] = 1;
+    runtime->Buffer = reinterpret_cast<PWSTR>(data + sizeof(data) - 2);
+    check(serial_loader_parameters(*state, unused, input) == input && !threads,
+          "serial-loader-truncated-payload");
 }
 
 constexpr uintptr_t preferred_exe_base = 0x170000000;
@@ -487,6 +535,7 @@ int wmain(int argc, wchar_t **argv) {
     if (argc != 2)
         return 2;
     creation_attributes(argv[1]);
+    serial_parameters();
     preferred_exe_conflict();
     planner_cases();
     chained_entries();

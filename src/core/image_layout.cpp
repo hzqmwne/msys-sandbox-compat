@@ -32,10 +32,10 @@ SIZE_T create_attribute_bytes(const NativeApi &api, const void *attributes) {
 }
 } // namespace
 
-HeapReservation::HeapReservation(const NativeApi &api, void *attributes)
-    : HeapReservation(api, attributes, create_attribute_bytes(api, attributes)) {}
+HeapReservation::HeapReservation(const NativeApi &api, void *attributes, uint32_t modules)
+    : HeapReservation(api, attributes, modules, create_attribute_bytes(api, attributes)) {}
 
-HeapReservation::HeapReservation(const NativeApi &api, void *attributes, SIZE_T bytes)
+HeapReservation::HeapReservation(const NativeApi &api, void *attributes, uint32_t modules, SIZE_T bytes)
     : storage_(api, bytes ? bytes + reservation_tail : 0), attributes_(attributes) {
     auto input = storage_.as<BYTE>();
     if (!input)
@@ -48,20 +48,30 @@ HeapReservation::HeapReservation(const NativeApi &api, void *attributes, SIZE_T 
     const auto count = (bytes - sizeof(bytes)) / sizeof(CreateAttribute);
     auto entries = reinterpret_cast<CreateAttribute *>(input + sizeof(bytes));
     const CreateAttribute *image = nullptr;
+    bool reserve = (modules & bit(Module::heap_window)) != 0;
+    const bool serial = (modules & bit(Module::serial_loader)) != 0;
     for (size_t index = 0; index < count; ++index) {
         const auto &entry = entries[index];
-        if (entry.type == process_memory_reserve)
-            return; // Preserve a reservation already supplied by the caller.
+        if (entry.type == process_memory_reserve) {
+            if (!serial)
+                return;
+            reserve = false; // Keep the caller's reservation even when setting LoaderThreads.
+        }
         if (entry.type == process_image_name)
             image = &entry;
     }
     auto range = reinterpret_cast<ReserveRange *>(entries + count + 1);
     auto path = reinterpret_cast<wchar_t *>(range + 1);
+    ImageRecord target{};
     if (!image || !image->size || image->size >= image_path_chars * sizeof(wchar_t) ||
         image->size % sizeof(wchar_t) ||
         api.read(current_process(), image->value, path, image->size, &read) < 0 ||
         read != image->size ||
-        !imports_posix_runtime(api, path, image->size / sizeof(wchar_t)))
+        !identify_file(api, path, image->size / sizeof(wchar_t), target))
+        return;
+    serial_target_ = serial && target.runtime == RuntimeKind::msys &&
+                     target.machine == IMAGE_FILE_MACHINE_AMD64;
+    if (!reserve || target.runtime == RuntimeKind::native)
         return;
 
     *range = {reinterpret_cast<void *>(msys_heap_base), msys_heap_extent};

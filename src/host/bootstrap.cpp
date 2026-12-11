@@ -10,6 +10,7 @@ namespace {
 struct RootCreation {
     const AgentState &state;
     bool &reserved;
+    bool &serial;
 };
 
 thread_local RootCreation *root_creation;
@@ -25,12 +26,17 @@ NTSTATUS NTAPI reserve_root_heaps(PHANDLE process, PHANDLE thread, ACCESS_MASK p
         return original_root_create(process, thread, process_access, thread_access, process_attrs,
                                     thread_attrs, process_flags, thread_flags, parameters,
                                     create_info, attributes);
-    agent_log(root->state, "root heap preflight");
-    HeapReservation reserve(root->state.api, attributes);
+    if (root->state.enabled(Module::heap_window))
+        agent_log(root->state, "root heap preflight");
+    HeapReservation reserve(root->state.api, attributes, root->state.modules());
+    NativeBuffer copy(root->state.api);
+    auto input = reserve.serial_target() ? serial_loader_parameters(root->state, copy, parameters)
+                                         : parameters;
     auto status = original_root_create(process, thread, process_access, thread_access, process_attrs,
-                                       thread_attrs, process_flags, thread_flags, parameters,
+                                       thread_attrs, process_flags, thread_flags, input,
                                        create_info, reserve.attributes());
     root->reserved = status >= 0 && reserve.attributes() != attributes;
+    root->serial = status >= 0 && input != parameters;
     return status;
 }
 
@@ -70,7 +76,7 @@ CreateUserProcess *root_create_slot() {
 
 BOOL create_root(PCWSTR executable, PWSTR command, STARTUPINFOEXW &startup, bool conpty,
                  bool inherit_handles,
-                 const AgentState *state, PROCESS_INFORMATION &child, bool &reserved) {
+                 const AgentState *state, PROCESS_INFORMATION &child, bool &reserved, bool &serial) {
     // Keep Win32 in charge of console attachment, handle inheritance and the
     // other creation attributes. The inherited relay already handles this call.
     const auto create = [&] {
@@ -78,18 +84,18 @@ BOOL create_root(PCWSTR executable, PWSTR command, STARTUPINFOEXW &startup, bool
                               CREATE_SUSPENDED | (conpty ? EXTENDED_STARTUPINFO_PRESENT : 0),
                               nullptr, nullptr, &startup.StartupInfo, &child);
     };
-    if (!state || conpty || !state->enabled(Module::heap_window))
+    if (!state || conpty || !(state->enabled(Module::heap_window) || state->enabled(Module::serial_loader)))
         return create();
     auto slot = root_create_slot();
     DWORD protection = 0;
     if (!slot || !VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection)) {
-        host_log(LogLevel::warning, "[warning] root heap preflight unavailable\n");
+        host_log(LogLevel::warning, "[warning] root creation preflight unavailable\n");
         return create();
     }
 
     original_root_create = *slot;
     auto entry = reinterpret_cast<PVOID volatile *>(slot);
-    RootCreation root{*state, reserved};
+    RootCreation root{*state, reserved, serial};
     root_creation = &root;
     InterlockedExchangePointer(entry, reinterpret_cast<PVOID>(reserve_root_heaps));
     const auto created = create();

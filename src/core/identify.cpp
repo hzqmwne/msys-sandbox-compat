@@ -138,13 +138,11 @@ struct ImageFile {
 
 } // namespace
 
-bool imports_posix_runtime(const NativeApi &api, const wchar_t *path, size_t chars) {
+bool identify_file(const NativeApi &api, const wchar_t *path, size_t chars, ImageRecord &image) {
     ImageFile file{api};
     if (file.open(path, chars) < 0 || file.map() < 0)
         return false;
-    ImageRecord image{};
-    return identify_executable(api, current_process(), file.view, image) >= 0 &&
-           image.runtime != RuntimeKind::native;
+    return identify_executable(api, current_process(), file.view, image) >= 0;
 }
 
 NTSTATUS identify_executable(const NativeApi &api, HANDLE process, const void *base,
