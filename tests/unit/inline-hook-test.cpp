@@ -65,6 +65,18 @@ void creation_attributes(PCWSTR image) {
     }
     check(pass, "extend-70-creation-attributes");
 
+    const DiagnosticAddressRange fork_image{0x100400000, 0x10040c000};
+    HeapReservation paired(api, &input, fork_image);
+    const auto extra = static_cast<const decltype(input) *>(paired.attributes());
+    bool contains_both = extra != &input && extra->bytes == sizeof(input) + sizeof(Attribute);
+    if (contains_both) {
+        auto tail = reinterpret_cast<const Attribute *>(
+            reinterpret_cast<const BYTE *>(extra) + sizeof(input));
+        uintptr_t expected[]{msys_heap_base, msys_heap_extent, fork_image.begin, 0xc000};
+        contains_both = tail->type == memory_reserve && tail->size == sizeof(expected) &&
+                        !memcmp(tail->value, expected, sizeof(expected));
+    }
+    check(contains_both, "reserve-parent-exe-alongside-heap");
     input.entries[0] = {memory_reserve, 0, nullptr, nullptr};
     HeapReservation existing(api, &input);
     check(existing.attributes() == &input, "preserve-caller-creation-reservation");

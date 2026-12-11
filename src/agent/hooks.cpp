@@ -107,6 +107,7 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
     auto &state = g_agent_state;
     register_unwind();
     bool owns_reservation = false;
+    DiagnosticAddressRange fork_image{};
     NTSTATUS status = status_success;
     auto create_original = [&](POBJECT_ATTRIBUTES process_input, POBJECT_ATTRIBUTES thread_input,
                                void *creation_attributes) {
@@ -132,7 +133,11 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
     };
     if (state.enabled(Module::heap_window)) {
         agent_log(state, "child heap preflight");
-        HeapReservation reserve(state.api, attributes);
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        if (state.local.relocated_exe.begin && is_runtime_fork(state.api, parameters))
+            fork_image = state.local.relocated_exe;
+#endif
+        HeapReservation reserve(state.api, attributes, fork_image);
         status = create(reserve.attributes());
         owns_reservation = reserve.attributes() != attributes;
     } else
@@ -140,7 +145,7 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
     if (status < 0)
         return status;
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
-    if (owns_reservation)
+    if (owns_reservation && !fork_image.begin)
         report_exe_occupancy(state, *process, state.local.image.image_base, "created_suspended");
 #endif
     ImageRecord image{};
@@ -184,11 +189,16 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
     }
     if (owns_reservation) {
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
-        report_exe_occupancy(state, *process, state.local.image.image_base, "prepared_suspended");
+        if (!fork_image.begin)
+            report_exe_occupancy(state, *process, state.local.image.image_base, "prepared_suspended");
 #endif
-        prepared = release_heap_reservation(state.api, *process, state);
+        prepared = release_heap_reservation(state.api, *process, state, fork_image);
         if (prepared < 0)
             goto failed;
+#if defined(MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP) && defined(MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF)
+        if (fork_image.begin && !_InterlockedExchange(&state.local.exe_reservation_reported, 1))
+            agent_log(state, "verified fork EXE reservation before resume", fork_image.begin, true);
+#endif
     }
     if (!(thread_flags & thread_create_suspended)) {
         prepared = state.api.resume(*thread, nullptr);

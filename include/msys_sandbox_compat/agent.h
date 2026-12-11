@@ -11,7 +11,7 @@ namespace msys_sandbox_compat {
 constexpr size_t object_root_chars = 512;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
 // Guarded agents have extra hook slots and process-local state.
-constexpr uint32_t agent_abi = 31;
+constexpr uint32_t agent_abi = 32;
 #else
 constexpr uint32_t agent_abi = 24;
 #endif
@@ -61,11 +61,11 @@ constexpr size_t msys_heap_extent = 0x1000000000ULL - msys_heap_base;
 
 class HeapReservation {
   public:
-    HeapReservation(const NativeApi &api, void *attributes);
+    HeapReservation(const NativeApi &api, void *attributes, DiagnosticAddressRange image = {});
     void *attributes() const { return attributes_; }
 
   private:
-    HeapReservation(const NativeApi &api, void *attributes, SIZE_T bytes);
+    HeapReservation(const NativeApi &api, void *attributes, SIZE_T bytes, DiagnosticAddressRange image);
     NativeBuffer storage_;
     void *attributes_;
 };
@@ -243,6 +243,10 @@ struct ProcessState {
     BYTE loader_entry[hook_patch_bytes];
     PVOID volatile object_security;
     ParentStartData image;
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+    DiagnosticAddressRange relocated_exe;
+    volatile LONG exe_reservation_reported;
+#endif
 };
 
 struct AgentPayload {
@@ -297,7 +301,9 @@ NTSTATUS stage_startup(const NativeApi &api, HANDLE process, const AgentState &s
 void capture_parent_image(const NativeApi &api, uintptr_t base, ParentStartData &image);
 NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry, uintptr_t &base,
                             const ImageRecord &image);
-NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const AgentState &state);
+bool is_runtime_fork(const NativeApi &api, const void *process_parameters);
+NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const AgentState &state,
+                                  DiagnosticAddressRange image = {});
 NTSTATUS clone_agent(HANDLE process, AgentState &source);
 void agent_log(const AgentState &state, const char *event, ULONG_PTR number = 0);
 void agent_log(const AgentState &state, const char *event, ULONG_PTR number, bool diagnostic);
