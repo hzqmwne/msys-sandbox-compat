@@ -191,6 +191,7 @@ void report_handoff_wait(const AgentState &state, const char *site, const void *
     line.number("range_end", snapshot.range.end);
     line.number("expected_type", snapshot.expected_type);
     line.number("release_syscall", snapshot.release_syscall);
+    line.number("bounded_hole", snapshot.bounded_hole);
     line.number("released", snapshot.released);
     line.number("range_occupied", snapshot.range_occupied);
     line.number("qpc", legacy_map_time(state.api).QuadPart);
@@ -214,6 +215,36 @@ void report_handoff_wait(const AgentState &state, const char *site, const void *
     line.write(state);
 }
 #endif
+
+void report_exe_occupancy(const AgentState &state, HANDLE process, uintptr_t image_base, const char *phase) {
+    if (!image_base)
+        return;
+    MEMORY_BASIC_INFORMATION region{};
+    if (state.api.query_memory(process, reinterpret_cast<void *>(image_base), 0,
+                               &region, sizeof(region), nullptr) < 0 || region.Type != MEM_PRIVATE)
+        return;
+    PROCESS_BASIC_INFORMATION basic{};
+    if (state.api.query_process(process, ProcessBasicInformation, &basic, sizeof(basic), nullptr) < 0)
+        return;
+    TraceLine line;
+    line.text("[fork-exe-vad] ");
+    line.text(phase);
+    line.number("pid", basic.UniqueProcessId);
+    line.number("requested", image_base);
+    line.pointer("allocation", region.AllocationBase);
+    line.number("bytes", region.RegionSize);
+    line.number("state", region.State);
+    line.number("protect", region.Protect);
+    line.number("allocation_protect", region.AllocationProtect);
+    line.pointer("peb", basic.PebBaseAddress);
+    if (process == current_process()) {
+        line.pointer("stack_base", NtReadCurrentTebPVOID(0x08));
+        line.pointer("stack_limit", NtReadCurrentTebPVOID(0x10));
+        line.pointer("payload", state.payloads[0].bytes);
+        line.number("agent", state.self_base);
+    }
+    line.write(state);
+}
 
 LARGE_INTEGER legacy_map_time(const NativeApi &api) {
     LARGE_INTEGER counter{};

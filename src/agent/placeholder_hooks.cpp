@@ -214,8 +214,15 @@ bool handoff_diagnostic_placeholders(AgentState &state, DiagnosticAddressRange r
         PVOID base = reinterpret_cast<void *>(cut.begin);
         SIZE_T size = 0;
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
-        if (step == PlaceholderHandoffStep::release_prepared)
+        if (step == PlaceholderHandoffStep::release_prepared) {
+            // Both adjacent placeholders stay owned until this writer admits other table users.
+            // A larger system-selected allocation cannot fit in this isolated hole.
+            if (cut.begin == request.begin && cut.end == request.end &&
+                index && local.ranges[index - 1].end == cut.begin &&
+                index + 1 < local.count && local.ranges[index + 1].begin == cut.end)
+                _InterlockedExchange(&local.address_gate.bounded_hole, 1);
             _InterlockedExchange(&local.address_gate.release_syscall, 1);
+        }
 #endif
         const auto status = state.api.free(current_process(), &base, &size, MEM_RELEASE);
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF

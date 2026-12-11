@@ -606,6 +606,7 @@ class PlaceholderAddressLock {
                 gate.writer = gate.released = gate.range_occupied = false;
                 gate.writer_thread = 0;
                 gate.expected_type = 0;
+                _InterlockedExchange(&gate.bounded_hole, 0);
                 gate.writer_site = nullptr;
                 gate.writer_caller = nullptr;
                 gate.range = {};
@@ -664,8 +665,10 @@ class PlaceholderAddressLock {
             LONG sequence = 0;
             {
                 AddressStateLock state_lock(gate.lock);
-                const bool safe_allocation = gate.writer && allocation_base &&
-                    allocation_can_proceed(allocation_base, allocation_size, allocation_type, gate.range);
+                const bool too_large = gate.writer && !allocation_base && allocation_type == MEM_COMMIT &&
+                    allocation_size > gate.range.end - gate.range.begin && ReadAcquire(&gate.bounded_hole);
+                const bool safe_allocation = too_large || (gate.writer && allocation_base &&
+                    allocation_can_proceed(allocation_base, allocation_size, allocation_type, gate.range));
                 if (writer ? !gate.writer && !gate.readers :
                              !gate.writer || gate.range_occupied || safe_allocation) {
                     if (writer) {
@@ -700,7 +703,7 @@ class PlaceholderAddressLock {
                     allocation->base == reinterpret_cast<const PVOID *>(allocation->size) ||
                     state_.api.read(self, allocation->base, &allocation_base, sizeof(allocation_base), nullptr) < 0 ||
                     state_.api.read(self, allocation->size, &allocation_size, sizeof(allocation_size), nullptr) < 0)
-                    allocation_base = 0;
+                    allocation_size = allocation_base = 0;
                 continue;
             }
 

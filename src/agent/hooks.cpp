@@ -1,4 +1,7 @@
 #include "agent_runtime.h"
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+#include "legacy_perl_map_trace.h"
+#endif
 #include "msys_sandbox_compat/agent_payload.h"
 
 #include "msys_sandbox_compat/object_security.h"
@@ -136,6 +139,10 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
         status = create(attributes);
     if (status < 0)
         return status;
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    if (owns_reservation)
+        report_exe_occupancy(state, *process, state.local.image.image_base, "created_suspended");
+#endif
     ImageRecord image{};
     bool wow64 = false;
     auto prepared = status_success;
@@ -176,6 +183,9 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
         agent_log(state, "native child left uninstrumented", reinterpret_cast<ULONG_PTR>(*process));
     }
     if (owns_reservation) {
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        report_exe_occupancy(state, *process, state.local.image.image_base, "prepared_suspended");
+#endif
         prepared = release_heap_reservation(state.api, *process, state);
         if (prepared < 0)
             goto failed;

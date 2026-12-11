@@ -1,4 +1,7 @@
 #include "agent_runtime.h"
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+#include "legacy_perl_map_trace.h"
+#endif
 #include "msys_sandbox_compat/object_security.h"
 #include "msys_sandbox_compat/pe_view.h"
 #include <intrin.h>
@@ -118,6 +121,7 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
             constexpr NTSTATUS conflicting_addresses = static_cast<NTSTATUS>(0xc0000018);
             if (status == conflicting_addresses) {
+                report_exe_occupancy(state, process, state.parent.image_base, "exe_map_failed");
                 agent_log(state, "fork EXE layout conflict pid", reinterpret_cast<ULONG_PTR>(
                               NtReadCurrentTebPVOID(0x40)), true);
                 agent_log(state, "fork EXE layout original base", base, true);

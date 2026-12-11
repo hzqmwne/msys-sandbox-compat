@@ -50,6 +50,8 @@ struct LegacyPerlMapTrace {
     unsigned handoff_count;
 };
 
+void report_exe_occupancy(const msys_sandbox_compat::AgentState &state, HANDLE process,
+                          uintptr_t image_base, const char *phase);
 LARGE_INTEGER legacy_map_time(const msys_sandbox_compat::NativeApi &api);
 void legacy_map_vad(const msys_sandbox_compat::NativeApi &api, LegacyPerlMapTrace::Vad &vad);
 void legacy_map_args(const msys_sandbox_compat::NativeApi &api, LegacyPerlMapTrace::Attempt &args,
