@@ -1,4 +1,5 @@
 #include "legacy_perl_map_trace.h"
+#include "msys_sandbox_compat/pe_view.h"
 #include <intrin.h>
 
 using namespace msys_sandbox_compat;
@@ -319,6 +320,51 @@ void legacy_map_args(const NativeApi &api, LegacyPerlMapTrace::Attempt &args, PV
         args.offset_read = api.read(self, offset, &args.offset, sizeof(args.offset), nullptr);
 }
 
+#if defined(_M_ARM64EC) && defined(MSYS_SANDBOX_COMPAT_LOADER_CENSUS)
+// Check the ABI of the EC loader's five observed samples in the live view.
+// Keep raw addresses and function bytes out of the trace. No loader writes.
+__declspec(noinline) void report_sample_abi(const AgentState &state, TraceLine &line,
+                                            uintptr_t base, ULONG size) {
+    const PeView image(reinterpret_cast<const void *>(base), size);
+    if (image.abi() != ImageAbi::arm64ec)
+        return;
+    // This table belongs to the same matched EC loader as the snapshot below.
+    constexpr ULONG table_rva = 0x320f60;
+    uintptr_t targets[5]{};
+    SIZE_T received = 0;
+    if (state.api.read(current_process(), reinterpret_cast<const void *>(base + table_rva),
+                       targets, sizeof(targets), &received) < 0 || received != sizeof(targets))
+        return;
+    const char *const names[] = {"NtOpenFile", "NtCreateSection", "NtQueryAttributesFile",
+                                 "NtOpenSection", "NtMapViewOfSection"};
+    unsigned x64 = 0, ec = 0, exports = 0, redirects = 0;
+    for (unsigned i = 0; i < 5; ++i) {
+        if (targets[i] < base || targets[i] - base >= size)
+            return;
+        const auto rva = static_cast<ULONG>(targets[i] - base);
+        const auto abi = image.code_at(rva, base);
+        x64 += abi == ImageAbi::x64;
+        ec += abi == ImageAbi::arm64ec;
+        const auto exported = image.exported_rva(names[i]);
+        if (!exported || exported != rva)
+            continue;
+        ++exports;
+        const auto destination = image.entry_rva(names[i], base, ImageAbi::arm64ec);
+        if (abi == ImageAbi::x64 && destination && destination != exported &&
+            image.code_at(destination, base) == ImageAbi::arm64ec)
+            ++redirects;
+    }
+    line.number("sample_x64", x64);
+    line.number("sample_ec", ec);
+    line.number("sample_exports", exports);
+    line.number("sample_ec_redirects", redirects);
+    const auto map = image.entry_rva("NtMapViewOfSection", base, ImageAbi::arm64ec);
+    const auto actual = state.hooks[static_cast<size_t>(HookId::map_view)].target;
+    line.number("map_target_is_ec", map && actual == base + map);
+    line.number("map_sample_is_export", targets[4] == base + image.exported_rva("NtMapViewOfSection"));
+}
+#endif
+
 #ifdef MSYS_SANDBOX_COMPAT_LOADER_CENSUS
 // Observation only, after the map. Identify the in-memory image by CodeView
 // before interpreting private loader state from the matching public PDB.
@@ -361,6 +407,9 @@ __declspec(noinline) void report_loader_policy(const AgentState &state, TraceLin
             pool = 0x399a28;
             work = 0x39f908;
             snapshot = 0x395430;
+#if defined(_M_ARM64EC)
+            report_sample_abi(state, line, base, pe.OptionalHeader.SizeOfImage);
+#endif
         } else if (cv[1] == 0x803c635f && cv[2] == 0x456c6be3 && cv[3] == 0x4d7af01f &&
                    cv[4] == 0x6ef23d2e && cv[5] == 1) {
             flag = 0x1d7660;
