@@ -510,10 +510,57 @@ bool may_target_local_address_space(const NativeApi &api, HANDLE process) {
 #endif
 
 struct AllocationArguments {
-    const PVOID *base;
-    const SIZE_T *size;
+    PVOID *base;
+    PSIZE_T size;
     ULONG type;
+    ULONG_PTR zero;
+    PMEM_EXTENDED_PARAMETER parameters;
+    ULONG count;
 };
+
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+NTSTATUS allocate_away_from_handoff(const NativeApi &api, HANDLE process, const AllocationArguments &args,
+                                    ULONG protection, DiagnosticAddressRange avoid) {
+    // Preserve the caller's extended parameters. Only narrow where the system may choose a base.
+    constexpr ULONG capacity = 8;
+    MEM_EXTENDED_PARAMETER parameters[capacity]{};
+    if (args.count > capacity || (args.count && (!args.parameters ||
+        api.read(current_process(), args.parameters, parameters, args.count * sizeof(*parameters), nullptr) < 0)))
+        return status_not_supported;
+
+    MEM_ADDRESS_REQUIREMENTS bounds{};
+    ULONG count = args.count;
+    ULONG slot = count;
+    for (ULONG i = 0; i < count; ++i) {
+        if (parameters[i].Type != MemExtendedParameterAddressRequirements)
+            continue;
+        if (slot != count || !parameters[i].Pointer ||
+            api.read(current_process(), parameters[i].Pointer, &bounds, sizeof(bounds), nullptr) < 0)
+            return status_not_supported;
+        slot = i;
+    }
+    if (slot == count) {
+        if (count == capacity)
+            return status_not_supported;
+        parameters[count++].Type = MemExtendedParameterAddressRequirements;
+    }
+
+    constexpr uintptr_t mask = 0xffff;
+    const auto first_above = (avoid.end + mask) & ~mask;
+    const auto low = reinterpret_cast<uintptr_t>(bounds.LowestStartingAddress);
+    const auto high = reinterpret_cast<uintptr_t>(bounds.HighestEndingAddress);
+    if (low < avoid.end && (!high || high >= avoid.begin)) {
+        if (!high || high >= first_above)
+            bounds.LowestStartingAddress = reinterpret_cast<PVOID>(first_above);
+        else if (low < avoid.begin)
+            bounds.HighestEndingAddress = reinterpret_cast<PVOID>(avoid.begin - 1);
+        else
+            return status_not_supported;
+    }
+    parameters[slot].Pointer = &bounds;
+    return api.allocate_ex(process, args.base, args.size, args.type, protection, parameters, count);
+}
+#endif
 
 class PlaceholderAddressLock {
   public:
@@ -589,6 +636,31 @@ class PlaceholderAddressLock {
         (void)process;
         (void)allocation;
 #endif
+    }
+
+    bool allocate_if_contended(HANDLE process, const AllocationArguments &args, ULONG protection,
+                               NTSTATUS &status) {
+        acquire_shared(process, &args);
+#ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
+        if (avoid_.begin) {
+            status = allocate_away_from_handoff(state_.api, process, args, protection, avoid_);
+            if (status >= 0)
+                return true;
+            // A caller constraint may leave no suitable space on the selected side.
+            // Restore ordinary admission before using the original unmodified request.
+            release();
+            avoid_ = {};
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+            agent_log(state_, "constrained allocation status", static_cast<ULONG>(status), true);
+            agent_log(state_, "constrained allocation parameter count", args.count, true);
+#endif
+            acquire_shared(process);
+        }
+#else
+        (void)protection;
+        (void)status;
+#endif
+        return false;
     }
 
     void release() {
@@ -669,8 +741,15 @@ class PlaceholderAddressLock {
                     allocation_size > gate.range.end - gate.range.begin && ReadAcquire(&gate.bounded_hole);
                 const bool safe_allocation = too_large || (gate.writer && allocation_base &&
                     allocation_can_proceed(allocation_base, allocation_size, allocation_type, gate.range));
+                // A translation callback can need an anonymous allocation while a different
+                // thread is in the release service. Keep the writer's range unavailable to it.
+                if (gate.writer && !gate.range_occupied && !safe_allocation &&
+                    allocation && !allocation->zero && !allocation_base && allocation_size &&
+                    (allocation_type == MEM_COMMIT || allocation_type == MEM_RESERVE ||
+                     allocation_type == (MEM_COMMIT | MEM_RESERVE)) && ReadAcquire(&gate.release_syscall))
+                    avoid_ = gate.range;
                 if (writer ? !gate.writer && !gate.readers :
-                             !gate.writer || gate.range_occupied || safe_allocation) {
+                             !gate.writer || gate.range_occupied || safe_allocation || avoid_.begin) {
                     if (writer) {
                         gate.writer = true;
                         gate.writer_thread = thread_;
@@ -798,6 +877,7 @@ class PlaceholderAddressLock {
     bool shared_ = false;
     const ULONG_PTR thread_ = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x48));
     PlaceholderAddressOwner owner_{};
+    DiagnosticAddressRange avoid_{};
 #endif
 };
 
@@ -1192,11 +1272,12 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
         ? handoff_placeholder_allocation(state, process, base, size, type, protection, zero == 0,
                                          replacement_status, lock)
         : handoff_for_fixed_allocation(state, process, base, size, type);
-    const AllocationArguments allocation{base, size, type};
-    if (request.released != placeholder_replaced && (type & (MEM_RESERVE | MEM_COMMIT)))
-        lock.acquire_shared(process, &allocation);
-    const auto status = request.released == placeholder_replaced
-        ? replacement_status : state.api.allocate(process, base, zero, size, type, protection);
+    const AllocationArguments allocation{base, size, type, zero, nullptr, 0};
+    bool completed = request.released == placeholder_replaced;
+    if (!completed && (type & (MEM_RESERVE | MEM_COMMIT)))
+        completed = lock.allocate_if_contended(process, allocation, protection, replacement_status);
+    const auto status = completed ? replacement_status :
+        state.api.allocate(process, base, zero, size, type, protection);
     lock.release();
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemory pid");
     trace_failed_fixed_reservation(state, process, base, size, type, status);
@@ -1221,11 +1302,12 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
         ? handoff_placeholder_allocation(state, process, base, size, type, protection, count == 0,
                                          replacement_status, lock)
         : handoff_for_fixed_allocation(state, process, base, size, type);
-    const AllocationArguments allocation{base, size, type};
-    if (request.released != placeholder_replaced && (type & (MEM_RESERVE | MEM_COMMIT)))
-        lock.acquire_shared(process, &allocation);
-    const auto status = request.released == placeholder_replaced
-        ? replacement_status : state.api.allocate_ex(process, base, size, type, protection, parameters, count);
+    const AllocationArguments allocation{base, size, type, 0, parameters, count};
+    bool completed = request.released == placeholder_replaced;
+    if (!completed && (type & (MEM_RESERVE | MEM_COMMIT)))
+        completed = lock.allocate_if_contended(process, allocation, protection, replacement_status);
+    const auto status = completed ? replacement_status :
+        state.api.allocate_ex(process, base, size, type, protection, parameters, count);
     lock.release();
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemoryEx pid");
     trace_failed_fixed_reservation(state, process, base, size, type, status);
