@@ -1,7 +1,6 @@
 #include "agent_runtime.h"
 #include "msys_sandbox_compat/agent_payload.h"
 
-#include "msys_sandbox_compat/object_security.h"
 #include "msys_sandbox_compat/pe_view.h"
 #include <intrin.h>
 
@@ -75,27 +74,6 @@ void register_unwind() {
     _InterlockedExchange(&registration, added ? registered : pending);
 }
 
-namespace {
-struct ProcessObjectAttributes {
-    explicit ProcessObjectAttributes(const NativeApi &api) : security(api) {}
-
-    NTSTATUS adapt(POBJECT_ATTRIBUTES &input, AgentState &state) {
-        if (!input || state.api.read(current_process(), input, &copy, sizeof(copy), nullptr) < 0 ||
-            copy.Length != sizeof(copy))
-            return status_success;
-        const auto status = security.descriptor(copy.SecurityDescriptor, state);
-        if (auto replacement = security.adapted_descriptor()) {
-            copy.SecurityDescriptor = replacement;
-            input = &copy;
-        }
-        return status;
-    }
-
-    SecurityAdaptation security;
-    OBJECT_ATTRIBUTES copy;
-};
-} // namespace
-
 extern "C" __declspec(dllexport) NTSTATUS NTAPI
 hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS_MASK thread_access,
              POBJECT_ATTRIBUTES process_attributes, POBJECT_ATTRIBUTES thread_attributes,
@@ -103,87 +81,29 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
              void *create_info, void *attributes) {
     auto &state = g_agent_state;
     register_unwind();
-    bool owns_reservation = false, serial = false;
-    NTSTATUS status = status_success;
-    auto create_original = [&](POBJECT_ATTRIBUTES process_input, POBJECT_ATTRIBUTES thread_input,
-                               void *creation_attributes) {
-        return state.api.create_process(
-            process, thread, process_access, thread_access, process_input, thread_input,
-            process_flags, thread_flags | thread_create_suspended, parameters, create_info,
-            creation_attributes);
-    };
-    auto create = [&](void *creation_attributes) {
-        if ((!process_attributes && !thread_attributes) ||
-            !state.enabled(Module::process_dacl))
-            return create_original(process_attributes, thread_attributes, creation_attributes);
-
-        // MSYS fork supplies the DACL at creation and skips the cold-start setter.
-        // Its signal sender must still reopen the target with PROCESS_DUP_HANDLE.
-        auto process_input = process_attributes, thread_input = thread_attributes;
-        ProcessObjectAttributes process_security(state.api), thread_security(state.api);
-        auto adapted = process_security.adapt(process_input, state);
-        if (adapted >= 0)
-            adapted = thread_security.adapt(thread_input, state);
-        return adapted < 0 ? adapted : create_original(process_input, thread_input,
-                                                       creation_attributes);
-    };
-    if (state.enabled(Module::heap_window) || state.enabled(Module::serial_loader)) {
-        if (state.enabled(Module::heap_window))
-            agent_log(state, "child heap preflight");
-        HeapReservation reserve(state.api, attributes, state.modules());
-        NativeBuffer copy(state.api);
-        if (reserve.serial_target()) {
-            auto input = serial_loader_parameters(state, copy, parameters);
-            serial = input != parameters;
-            parameters = input;
-        }
-        status = create(reserve.attributes());
-        owns_reservation = reserve.attributes() != attributes;
-    } else
-        status = create(attributes);
+    bool owns_reservation = false;
+    const auto status = create_with_policy(
+        state, state.api.create_process, process, thread, process_access, thread_access,
+        process_attributes, thread_attributes, process_flags, thread_flags | thread_create_suspended,
+        parameters, create_info, attributes, owns_reservation);
     if (status < 0)
         return status;
-    ImageRecord image{};
-    bool wow64 = false;
+
     auto prepared = status_success;
-#if defined(_M_ARM64EC)
-    constexpr auto clone_machine = IMAGE_FILE_MACHINE_AMD64;
-#elif defined(_M_ARM64)
-    constexpr auto clone_machine = IMAGE_FILE_MACHINE_ARM64;
-#else
-    constexpr auto clone_machine = IMAGE_FILE_MACHINE_UNKNOWN;
-#endif
-    if (clone_machine || !state.native_relay || owns_reservation || serial || state.trace) {
-        prepared = identify_process(state.api, *process, image);
-        if (prepared < 0 && state.native_relay &&
-            query_wow64_process(state.api, *process, wow64) >= 0 && wow64)
-            prepared = status_success;
+    auto runtime = RuntimeKind::native;
+    if (!state.native_relay) {
+        ImageRecord image{};
+        const auto classification = identify_process(state.api, *process, image);
+        if (classification >= 0)
+            runtime = image.runtime;
+        else
+            agent_log(state, "child classification unavailable", static_cast<ULONG>(classification));
     }
-    const bool related = image.runtime != RuntimeKind::native;
-    if (clone_machine && !state.ntdll_base && (related || state.native_relay) && prepared >= 0 &&
-        image.machine != clone_machine)
-        prepared = status_not_supported;
-    if (owns_reservation && prepared >= 0 && !related)
-        prepared = status_invalid_image;
-    if (serial && prepared >= 0 &&
-        (image.runtime != RuntimeKind::msys || image.machine != IMAGE_FILE_MACHINE_AMD64))
-        prepared = status_invalid_image;
-    if (prepared < 0) {
-        if (owns_reservation || serial || state.native_relay || related)
-            goto failed;
-        agent_log(state, "child classification unavailable; left uninstrumented",
-                  static_cast<ULONG>(prepared));
-    } else if (related || state.native_relay) {
-        prepared = state.ntdll_base ? install_arm_descendant(*process, state, image.machine)
-                                    : clone_agent(*process, state);
+    if (state.native_relay || runtime != RuntimeKind::native) {
+        prepared = install_process_agent(*process, state, state.payloads);
         if (prepared < 0)
             goto failed;
-        agent_log(state, image.runtime == RuntimeKind::cygwin ? "injected Cygwin child"
-                         : related ? "injected MSYS child"
-                         : wow64   ? "injected WoW64 relay" : "injected native relay",
-                  reinterpret_cast<ULONG_PTR>(*process));
-    } else {
-        agent_log(state, "native child left uninstrumented", reinterpret_cast<ULONG_PTR>(*process));
+        agent_log(state, "prepared child agent");
     }
     if (owns_reservation) {
         prepared = release_heap_reservation(state.api, *process, state);

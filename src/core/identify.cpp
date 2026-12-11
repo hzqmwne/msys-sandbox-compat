@@ -1,6 +1,5 @@
 #include "msys_sandbox_compat/identify.h"
 #include "msys_sandbox_compat/pe_view.h"
-#include "msys_sandbox_compat/native_buffer.h"
 #include <string.h>
 #include <stdlib.h>
 
@@ -43,7 +42,7 @@ struct ImageReader {
         return false;
     }
 
-    NTSTATUS inspect(ImageRecord &image) {
+    NTSTATUS inspect(ImageRecord &image, bool scan_imports, bool check_launcher) {
         // Most images have both headers in the first kilobyte.
         BYTE headers[1024];
         bool have_prefix = read(0, headers, sizeof(headers));
@@ -70,10 +69,22 @@ struct ImageReader {
             return status_invalid_image;
         if (pe.FileHeader.Characteristics & IMAGE_FILE_DLL)
             return status_success;
-        image = {size, pe.OptionalHeader.AddressOfEntryPoint, pe.FileHeader.TimeDateStamp,
-                 pe.OptionalHeader.CheckSum,
+        image = {size, pe.OptionalHeader.AddressOfEntryPoint,
                  (pe.OptionalHeader.DllCharacteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE) != 0,
-                 RuntimeKind::native, pe.FileHeader.Machine};
+                 RuntimeKind::native, pe.OptionalHeader.ImageBase};
+        if (check_launcher) {
+            const auto &directory = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+            IMAGE_EXPORT_DIRECTORY exports{};
+            uint32_t first_name = 0;
+            char marker[256];
+            if (directory.Size >= sizeof(exports) &&
+                read(directory.VirtualAddress, &exports, sizeof(exports)) && exports.NumberOfNames &&
+                read(exports.AddressOfNames, &first_name, sizeof(first_name)) &&
+                name(first_name, marker) && ascii_equal(marker, "msys_sandbox_compat_owns_children"))
+                image.owns_child_preparation = true;
+        }
+        if (!scan_imports || image.owns_child_preparation)
+            return status_success;
         const auto &imports = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
         if (imports.VirtualAddress > size || imports.Size > size - imports.VirtualAddress)
             return status_invalid_image;
@@ -100,62 +111,17 @@ struct ImageReader {
     }
 };
 
-struct ImageFile {
-    const NativeApi &api;
-    HANDLE file = nullptr;
-    void *view = nullptr;
-
-    NTSTATUS open(const wchar_t *path, size_t chars) {
-        UNICODE_STRING name{static_cast<USHORT>(chars * 2), static_cast<USHORT>(chars * 2),
-                            const_cast<PWSTR>(path)};
-        OBJECT_ATTRIBUTES attributes{};
-        InitializeObjectAttributes(&attributes, &name, OBJ_CASE_INSENSITIVE, nullptr, nullptr);
-        IO_STATUS_BLOCK io{};
-        return api.open_file(&file, FILE_READ_DATA | FILE_READ_ATTRIBUTES | SYNCHRONIZE,
-                             &attributes, &io,
-                             FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
-                             FILE_SYNCHRONOUS_IO_NONALERT | FILE_NON_DIRECTORY_FILE);
-    }
-    NTSTATUS map() {
-        HANDLE section = nullptr;
-        auto status = api.create_section(&section, SECTION_MAP_READ | SECTION_QUERY, nullptr,
-                                         nullptr, PAGE_READONLY, SEC_IMAGE_NO_EXECUTE, file);
-        if (status < 0)
-            return status;
-        SIZE_T extent = 0;
-        status = api.map_section(section, current_process(), &view, 0, 0, nullptr, &extent, 2, 0,
-                                 PAGE_READONLY);
-        api.close(section);
-        return status;
-    }
-    ~ImageFile() {
-        if (view)
-            api.unmap_section(current_process(), view);
-        if (file)
-            api.close(file);
-    }
-};
-
 } // namespace
 
-bool identify_file(const NativeApi &api, const wchar_t *path, size_t chars, ImageRecord &image) {
-    ImageFile file{api};
-    if (file.open(path, chars) < 0 || file.map() < 0)
-        return false;
-    return identify_executable(api, current_process(), file.view, image) >= 0;
-}
-
 NTSTATUS identify_executable(const NativeApi &api, HANDLE process, const void *base,
-                             ImageRecord &image) {
+                             ImageRecord &image, bool scan_imports, bool check_launcher) {
     image.runtime = RuntimeKind::native;
-    image.machine = IMAGE_FILE_MACHINE_UNKNOWN;
     ImageReader reader{api, process, reinterpret_cast<uintptr_t>(base)};
-    return reader.inspect(image);
+    return reader.inspect(image, scan_imports, check_launcher);
 }
 
 NTSTATUS identify_process(const NativeApi &api, HANDLE process, ImageRecord &image) {
     image.runtime = RuntimeKind::native;
-    image.machine = IMAGE_FILE_MACHINE_UNKNOWN;
     PROCESS_BASIC_INFORMATION basic{};
     auto status = api.query_process(process, ProcessBasicInformation, &basic, sizeof(basic), nullptr);
     if (status < 0)

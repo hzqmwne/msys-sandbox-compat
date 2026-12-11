@@ -27,16 +27,21 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
     uintptr_t base = 0;
     memcpy(&base, peb + 0x10, sizeof(base));
     ImageRecord image{};
-    auto status = identify_executable(api, process, reinterpret_cast<void *>(base), image);
+    const auto requested = state.modules() &
+        (acl_modules | bit(Module::exe_placement) | bit(Module::dll_placement));
+    auto status = identify_executable(api, process, reinterpret_cast<void *>(base), image,
+                                      requested != 0, state.propagate != 0);
     if (status < 0) {
         bool wow64 = false;
         if (!state.native_relay || query_wow64_process(api, process, wow64) < 0 || !wow64)
             return status;
-        // WoW64 calls the native system entry from its AMD64 thunk.
+        // WoW64 uses the native creation entry through its transition layer.
     }
+    if (image.owns_child_preparation)
+        return status_success;
 
     state.local.runtime = image.runtime;
-    auto modules = state.modules_for_image(image.runtime);
+    auto modules = image.runtime == RuntimeKind::native ? 0 : requested;
     if (modules & acl_modules) {
         const ObjectSecurityContext *security = nullptr;
         status = get_object_security(state, security);
@@ -46,14 +51,10 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
             modules &= ~acl_modules;
     }
     agent_log(state, "child modules", modules);
-    if (modules & bit(Module::exe_placement)) {
-        status = prepare_exe_layout(state, peb, saved_entry, base, image);
-        if (status < 0)
-            return status;
-        if ((modules & bit(Module::propagation)) && !state.local.image.image_base)
-            capture_parent_image(api, base, state.local.image);
-    }
-    return install_runtime_hooks(state, selected_hooks(modules));
+    if (modules & bit(Module::exe_placement))
+        prepare_exe_layout(state, peb, saved_entry, base, image);
+    return install_runtime_hooks(state, selected_hooks(modules, state.propagate != 0,
+                                                       api.map_section_ex != nullptr));
 }
 } // namespace
 

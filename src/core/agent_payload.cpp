@@ -10,18 +10,22 @@ size_t agent_image_size(const BYTE *raw, size_t size) {
 }
 
 const char *map_agent_image(const BYTE *raw, size_t raw_size, BYTE *mapped, size_t mapped_size,
-                            uint32_t required_hooks, ImageAbi abi, AgentLayout &result) {
+                            uint32_t required_hooks, ImageAbi abi, AgentLayout &result,
+                            bool verify_contract) {
     const PeView file(raw, raw_size);
     const auto pe = file.headers();
-    if (!pe || !(pe->FileHeader.Characteristics & IMAGE_FILE_DLL) ||
-        pe->OptionalHeader.NumberOfRvaAndSizes < IMAGE_NUMBEROF_DIRECTORY_ENTRIES)
-        return "agent must be a supported PE DLL";
+    if (!pe)
+        return "agent PE headers";
     const auto &header = pe->OptionalHeader;
-    const auto &directories = header.DataDirectory;
-    if (header.AddressOfEntryPoint || directories[IMAGE_DIRECTORY_ENTRY_IMPORT].Size ||
-        directories[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].Size ||
-        directories[IMAGE_DIRECTORY_ENTRY_TLS].Size)
-        return "agent DLL must have no entry point, imports or TLS";
+    if (verify_contract) {
+        const auto &directories = header.DataDirectory;
+        if (!(pe->FileHeader.Characteristics & IMAGE_FILE_DLL) ||
+            header.NumberOfRvaAndSizes < IMAGE_NUMBEROF_DIRECTORY_ENTRIES ||
+            header.AddressOfEntryPoint || directories[IMAGE_DIRECTORY_ENTRY_IMPORT].Size ||
+            directories[IMAGE_DIRECTORY_ENTRY_DELAY_IMPORT].Size ||
+            directories[IMAGE_DIRECTORY_ENTRY_TLS].Size)
+            return "agent DLL must have no entry point, imports or TLS";
+    }
     if (!mapped_size || mapped_size > max_agent_image_size || mapped_size != header.SizeOfImage ||
         !header.SizeOfHeaders || header.SizeOfHeaders > raw_size || header.SizeOfHeaders > mapped_size)
         return "agent DLL header and image sizes";
@@ -44,12 +48,13 @@ const char *map_agent_image(const BYTE *raw, size_t raw_size, BYTE *mapped, size
     }
 
     const PeView image(mapped, mapped_size);
-    if (abi == ImageAbi::unknown || image.abi() != abi)
-        return "agent DLL ABI does not match the target";
-    const auto abi_rva = image.exported_rva("g_agent_abi");
-    const auto state_abi = abi_rva ? image.at<uint32_t>(abi_rva) : nullptr;
-    if (!state_abi || *state_abi != agent_abi)
-        return "agent state version";
+    if (verify_contract) {
+        if (abi == ImageAbi::unknown || image.abi() != abi)
+            return "agent DLL ABI does not match the target";
+        const auto state_abi = image.at<uint32_t>(image.exported_rva("g_agent_abi"));
+        if (!state_abi || *state_abi != agent_abi)
+            return "agent state version";
+    }
     result = {};
     result.state = image.exported_rva("g_agent_state");
     result.thunks = image.exported_rva("g_agent_thunks");

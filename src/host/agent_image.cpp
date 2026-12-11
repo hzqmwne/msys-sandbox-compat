@@ -10,7 +10,7 @@ void require(bool condition, const char *message) {
 }
 } // namespace
 
-AgentImage load_agent_image(const std::filesystem::path &path, uint32_t required_hooks, ImageAbi abi) {
+std::vector<BYTE> read_agent_file(const std::filesystem::path &path) {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     require(input.good(), "open agent DLL");
     const auto bytes = static_cast<std::streamoff>(input.tellg());
@@ -19,6 +19,11 @@ AgentImage load_agent_image(const std::filesystem::path &path, uint32_t required
     input.seekg(0);
     require(static_cast<bool>(input.read(reinterpret_cast<char *>(raw.data()), bytes)),
             "read agent DLL");
+    return raw;
+}
+
+AgentImage load_agent_image(const std::filesystem::path &path, uint32_t required_hooks, ImageAbi abi) {
+    const auto raw = read_agent_file(path);
     return load_agent_image(raw.data(), raw.size(), required_hooks, abi);
 }
 

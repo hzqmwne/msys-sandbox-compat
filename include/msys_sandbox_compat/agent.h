@@ -9,25 +9,30 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 15;
+constexpr uint32_t agent_abi = 16;
 
 enum class Module : uint32_t {
-    propagation = 1u << 0,
     heap_window = 1u << 1,
     exe_placement = 1u << 2,
     dll_placement = 1u << 3,
-    ipc = 1u << 4,
+    named_objects = 1u << 4,
     process_dacl = 1u << 5,
     token_dacl = 1u << 6,
-    serial_loader = 1u << 7 // Creation policy, opt-in only.
+    serial_loader = 1u << 7
 };
 
 constexpr uint32_t bit(Module module) { return static_cast<uint32_t>(module); }
-constexpr uint32_t runtime_modules = bit(Module::propagation) | bit(Module::heap_window) |
+constexpr uint32_t runtime_modules = bit(Module::heap_window) |
                                      bit(Module::exe_placement) | bit(Module::dll_placement) |
-                                     bit(Module::ipc) | bit(Module::process_dacl) |
-                                     bit(Module::token_dacl);
-constexpr uint32_t acl_modules = bit(Module::ipc) | bit(Module::process_dacl) | bit(Module::token_dacl);
+                                     bit(Module::named_objects) | bit(Module::process_dacl) |
+                                     bit(Module::token_dacl) | bit(Module::serial_loader);
+constexpr uint32_t acl_modules = bit(Module::named_objects) | bit(Module::process_dacl) | bit(Module::token_dacl);
+
+constexpr uint32_t creation_modules = bit(Module::heap_window) | bit(Module::process_dacl)
+#if defined(_M_ARM64EC)
+    | bit(Module::serial_loader)
+#endif
+    ;
 
 struct ModulePolicy {
     uint32_t on{};
@@ -41,18 +46,12 @@ struct ModulePolicy {
 constexpr uintptr_t msys_heap_base = 0x200000000ULL;
 constexpr size_t msys_heap_extent = 0x1000000000ULL - msys_heap_base;
 
-class HeapReservation {
-  public:
-    HeapReservation(const NativeApi &api, void *attributes, uint32_t modules = bit(Module::heap_window));
-    void *attributes() const { return attributes_; }
-    bool serial_target() const { return serial_target_; }
-
-  private:
-    HeapReservation(const NativeApi &api, void *attributes, uint32_t modules, SIZE_T bytes);
-    NativeBuffer storage_;
-    void *attributes_;
-    bool serial_target_ = false;
-};
+struct AgentState;
+NTSTATUS create_with_policy(
+    AgentState &state, CreateUserProcess create, PHANDLE process, PHANDLE thread,
+    ACCESS_MASK process_access, ACCESS_MASK thread_access, POBJECT_ATTRIBUTES process_attributes,
+    POBJECT_ATTRIBUTES thread_attributes, ULONG process_flags, ULONG thread_flags,
+    PRTL_USER_PROCESS_PARAMETERS parameters, void *create_info, void *attributes, bool &reserved);
 
 enum class HookId : size_t {
     directory,
@@ -61,6 +60,7 @@ enum class HookId : size_t {
     symbolic_link,
     named_pipe,
     map_view,
+    map_view_ex,
     create_process,
     set_token,
     set_security,
@@ -80,6 +80,7 @@ template <typename Visit> void visit_hooks(NativeApi &api, Visit visit) {
     visit(HookId::symbolic_link, "hook_link", api.create_link);
     visit(HookId::named_pipe, "hook_pipe", api.create_pipe);
     visit(HookId::map_view, "hook_map", api.map_section);
+    visit(HookId::map_view_ex, "hook_map_ex", api.map_section_ex);
     visit(HookId::create_process, "hook_process", api.create_process);
     visit(HookId::set_token, "hook_set_token", api.set_token);
     visit(HookId::set_security, "hook_set_security", api.set_security);
@@ -111,6 +112,7 @@ static_assert(hook_trampoline_bytes == 64);
 
 struct ParentStartData {
     uintptr_t image_base;
+    size_t path_chars;
     wchar_t image_path[image_path_chars];
 };
 
@@ -132,6 +134,7 @@ using AgentPayloads = AgentPayload[agent_payload_count];
 struct AgentState {
     uint32_t trace;
     uint32_t native_relay;
+    uint32_t propagate;
     uintptr_t self_base;
     uint32_t self_size;
     uintptr_t ntdll_base;
@@ -140,7 +143,7 @@ struct AgentState {
     wchar_t object_root[object_root_chars];
     uint32_t root_chars;
     HookSlot hooks[hook_count];
-    // Process-local fields are reset when cloning into a new suspended child.
+    // Each process begins with fresh local state.
     ProcessState local;
     ParentStartData parent;
     ModulePolicy module_policy;
@@ -148,9 +151,9 @@ struct AgentState {
 
     uint32_t modules() const { return module_policy.enabled(); }
     bool enabled(Module module) const { return (modules() & bit(module)) != 0; }
-    uint32_t modules_for_image(RuntimeKind runtime) const {
-        return runtime != RuntimeKind::native ? modules()
-                                             : native_relay ? bit(Module::propagation) : 0;
+    bool prepares_process() const {
+        return propagate || (modules() & (acl_modules | bit(Module::exe_placement) |
+                                          bit(Module::dll_placement)));
     }
 };
 
@@ -163,19 +166,16 @@ static_assert(std::is_trivially_copyable_v<ParentStartData> &&
 PRTL_USER_PROCESS_PARAMETERS serial_loader_parameters(const AgentState &state, NativeBuffer &copy,
                                                       PRTL_USER_PROCESS_PARAMETERS input);
 NTSTATUS protect_agent(const NativeApi &api, HANDLE process, const void *image, AgentState &state);
-uint32_t selected_hooks(uint32_t modules);
+uint32_t selected_hooks(uint32_t modules, bool propagate = false, bool map_ex = true);
 NativeApi bind_original_calls(const AgentState &state, uint32_t installed);
 NTSTATUS install_hooks(const NativeApi &api, HANDLE process, const AgentState &state,
                         uint32_t installed, BYTE *loader_entry = nullptr);
 NTSTATUS replace_entry(const NativeApi &api, HANDLE process, void *entry, const BYTE *code,
                        SIZE_T patch_size);
-NTSTATUS stage_startup(const NativeApi &api, HANDLE process, const AgentState &state,
-                        AgentState *remote, const ParentStartData &parent);
 void capture_parent_image(const NativeApi &api, uintptr_t base, ParentStartData &image);
-NTSTATUS prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry, uintptr_t &base,
-                            const ImageRecord &image);
+void prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry, uintptr_t &base,
+                        const ImageRecord &image);
 NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const AgentState &state);
-NTSTATUS clone_agent(HANDLE process, AgentState &source);
 void agent_log(const AgentState &state, const char *event, ULONG_PTR number = 0);
 
 } // namespace msys_sandbox_compat

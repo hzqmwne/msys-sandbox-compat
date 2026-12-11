@@ -59,22 +59,19 @@ Launcher diagnostics default to `off` for both executables. Set `--log-level=err
 
 ### Compatibility modules
 
-Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. `auto` enables all current modules except `serial-loader` for MSYS targets. `on` enables a module where applicable and `off` disables it. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Prepared descendants inherit the policy.
+Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. The default is `auto`, which enables each module where applicable. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Prepared descendants use their launcher's policy.
 
-| Module | What disabling it skips |
-|---|---|
-| `propagation` | The process creation hook and automatic propagation, including the default native relay. It conflicts with explicit `--native-relay=on` |
-| `heap-window` | Temporary heap-window reservation and release |
-| `exe-placement` | An attempt to use the PE preferred base for non-`DYNAMIC_BASE` cold-start and exec images, and placement at the parent's actual base after fork |
-| `dll-placement` | DLL placement hook and its section queries |
-| `ipc` | MSYS named-object path and explicit ACL adaptation, including namespace preparation |
-| `process-dacl` | Adaptation of caller-supplied process and initial-thread DACLs, and of the process DACL that MSYS resets at startup |
-| `token-dacl` | Adaptation of the MSYS primary token's default DACL |
-| `serial-loader` | Requesting one initial loader thread for AMD64 MSYS targets (opt in with `--modules=serial-loader:on`) |
+| Module | Behavior |
+| --- | --- |
+| `heap-window` | Reserves the runtime address window during process creation and releases it before startup |
+| `exe-placement` | Uses the parent's base as a hint for the same EXE path, or tries the preferred base for a fixed image |
+| `dll-placement` | Tries the preferred address of eligible mappings at both section map entry points |
+| `named-objects` | Adapts the named-object paths and ACLs used by the runtime |
+| `process-dacl` | Adapts explicit process and thread ACLs and changes to the current process ACL |
+| `token-dacl` | Adapts changes to the primary token's default ACL |
+| `serial-loader` | Requests one initial loader thread from ARM64EC creation paths when the caller leaves the count at zero |
 
-Both `heap-window` and `serial-loader` can require an on-disk import check before creation. The latter preserves an explicit nonzero thread count and skips unsupported process parameter layouts. It does not limit application threads.
-
-Disabling a module can reproduce the failure it addresses. Each process determines whether ACL adaptation applies using its own primary token. A nested shim inherits the relay configuration. It reports an error if asked to disable a module already enabled in that tree. Trace diagnostics report the launcher settings and the actual child-side bitmask, starting with the least significant bit in table order.
+Use `--propagation=off` to limit preparation to the explicit target. Use `--native-relay=off` to keep propagation among MSYS and Cygwin processes while leaving native intermediaries to Windows. An explicit nested shim applies its own settings to its target.
 
 ### Terminal modes and exit status
 
@@ -88,7 +85,7 @@ The bridge sets VT modes and UTF-8 code pages for the console directions it uses
 
 ### Native relay
 
-Native relay is on by default for AMD64 and WoW64 roots and intermediate processes. Both architectures can alternate in the launch chain before it reaches AMD64 MSYS. Use `--native-relay=off` or `run.ps1 -NoNativeRelay` to stop automatic propagation at a native process. A nested shim that has inherited relay state reports an error if asked to turn it off. [Native relay design](design.md#native-relay)
+Native relay is on by default for AMD64 and WoW64 roots and intermediate processes. Both architectures can alternate in the launch chain before it reaches AMD64 MSYS. Use `--native-relay=off` or `run.ps1 -NoNativeRelay` to stop automatic propagation at a native process. [Native relay design](design.md#native-relay)
 
 ## Run inside an existing sandbox
 

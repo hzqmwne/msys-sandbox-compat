@@ -22,25 +22,19 @@
 
 声明此导入名就是选择该 ABI 的兼容处理。识别仅读取当前 EXE 的导入表，传递依赖及延迟导入在范围外。原生 EXE 改名为 Bash 不会命中，运行中才安装的 EXE 可在首次创建时识别。
 
-创建时先按 Native 参数中的映像路径做一次导入预检。命中后追加 `PS_ATTRIBUTE_MEMORY_RESERVE`，短暂预留 `[8,64)` GiB，使内核在窗口之外分配 PEB 和初始线程栈。窗口覆盖许多 MSYS DLL 的低位首选地址、运行时线程栈池、cygheap 和 userheap 起始区。agent 使用已有的创建 hook。独立宿主仅在本次直接启动期间替换自身 KernelBase 的一个导入槽，仍由 `CreateProcessW` 处理标准句柄、环境与控制台。已继承 relay 的宿主调用由 relay 处理。
+创建策略直接消费调用方的参数。创建前不打开目标 EXE。开启 heap-window 后追加 `[8,64) GiB` 临时预留，使内核在窗口之外分配 PEB 和初始线程栈。若系统返回 `STATUS_CONFLICTING_ADDRESSES`，去掉这次追加的预留重试一次。创建方在交回线程前释放自己成功追加的预留。显式进程和线程 DACL 由调用方的描述符决定。ARM64EC 创建路径可以通过进程参数请求单线程初始加载。
 
-识别返回状态码与命中结果。导入表越界或读取失败会返回错误。启用 relay 时，已确认的 WoW64 进程走原生传播路径。其他无法分类或准备的目标按失败回收。关闭 relay 时，无法确认的后代保持原样，trace 标明识别不可用。
-
-实际挂起映像仍决定是否注入。创建前追加过预留的进程必须再次确认为 MSYS 才能恢复。完成挂起准备后，父进程在恢复或交还线程句柄前释放自己追加的预留。调用者已有的创建属性和预留原样保留。仅在创建后识别到 MSYS 时，继续准备实际映像及对象兼容，堆由 MSYS 自行分配。决定见 [ADR-0011](decisions/0011-release-heap-reservations-before-start.md)。
+启用 native relay 时，父端直接准备目标，无需扫描目标导入表。关闭 relay 时，父端从挂起子进程已映射的 EXE 判断是否直接导入 MSYS 或 Cygwin。子端在本地模块需要时自行识别自己的映像。
 
 ## 初始准备
 
-宿主按模块和令牌条件准备命名空间和传播策略。普通令牌使用 Windows 自身的对象路径和 ACL。
+父端按目标 ABI 准备 agent。Agent 及常驻 payload 在目标进程自主选址，避开 `[8,64) GiB`。子进程首次进入 `LdrInitializeThunk` 时恢复加载器入口并安装本地 hook。各进程的 agent 实载地址互不依赖。
 
-宿主和 agent 使用相同的模块配置。创建前预检由堆窗口模块触发。创建阶段的显式对象 DACL 适配以调用者的主 token 和当前请求为准。IPC 模块使用启动树传入的目录名，各进程自行确定 ACL 适配需要的 SID。关闭所有模块时，宿主挂起创建根进程，纳入 Job 后恢复。
-
-父端准备 agent 和模块配置，并安排子进程首次进入 `LdrInitializeThunk` 时执行初始化。独立 launcher 冷启动传入空的父映像数据。由 agent 传播时传入其所在进程已记录的映像数据，供 MSYS fork 使用。挂起期间的应用启动上下文仍可由创建者读取或更新。首次恢复后，agent 恢复加载器入口，按实际子进程映像和令牌条件选择并安装正式 hook，再把控制权交回 Windows 加载器。恢复后的初始化失败通过子进程退出状态报告。见 [ADR-0015](decisions/0015-initialize-at-child-loader-entry.md)。
-
-冷启动与 exec 时，未设置 `DYNAMIC_BASE` 的 MSYS 主 EXE 可尝试一次 PE 首选基址。首选址已使用时直接继续，尝试失败时沿用 Windows 已选定的基址。设置该标志的映像沿用 Windows 选址。fork 子进程仍在基址不同于父端实载基址时按父端路径对齐。新视图验证成功后才更新 PEB 和应用启动上下文，原视图继续保留。MSYS 启动后自行分配 cygheap 和 userheap。
+子进程从自己的 PEB 获取 EXE 实载地址。父 EXE 路径相同时，父实载基址可作为一次性提示。其他固定映像可以使用自身 PE 头中的首选基址。新视图在目标地址映射成功后才更新 PEB 和应用启动上下文，原视图继续保留。失败继续走原执行视图。规则对各类创建统一适用。
 
 ## DLL 映射范围
 
-完整 MSYS 兼容进程在 `NtMapViewOfSection` 入口处理后续 DLL 映射。调用方传入 `*BaseAddress == 0` 时，兼容层用 `NtQuerySection` 从当次 section 取得映像类型、长度、PE 标志和首选基址。首选基址必须非零且按 64 KiB 对齐，映像必须是未设置 `DYNAMIC_BASE` 的 AMD64 `SEC_IMAGE` DLL。按同一规则处理各路径下的 DLL，包括原生 DLL、主 EXE 的传递依赖和运行时加载的扩展。
+未指定基址、没有 `DYNAMIC_BASE` 的映像 section 可尝试首选基址。该规则同时适用于 `NtMapViewOfSection` 和 `NtMapViewOfSectionEx`。带扩展参数的请求直接透传。
 
 在受测 AMD64 路径上，非零 `ZeroBits` 的数量编码以低 32 位为基准，例如 `1` 要求映像落在 2 GiB 以下。位图编码按最高置位确定上限。整个首选映像区间都必须落在上限内，原始 `ZeroBits` 继续传给内核。
 
@@ -88,11 +82,9 @@ MSYS 创建的原生后代可显式调用兼容宿主启动原生或 MSYS 目标
 
 ## 原生 relay
 
-relay 默认覆盖原生根和后代，可通过 `--native-relay=off` 关闭。原生进程仅启用创建 hook，并与 MSYS 调用者使用同一规则处理创建时的显式 DACL。WoW64 通过其 AMD64 转换层调用原生 `NtCreateUserProcess`，因此复用同一份 AMD64 agent。完整布局与 IPC 适配只用于已识别的 AMD64 MSYS。调用者原有的挂起状态保留。
+relay 默认开启。`--native-relay=off` 把原生中间进程交回 Windows，`--propagation=off` 只处理显式目标。原生中间进程只安装创建 hook。显式嵌套 shim 和 ConPTY 会话宿主各自负责直接目标的准备，通过自身 EXE 的导出声明这一点。已有 agent 将该进程的创建入口留给它自己。
 
-原生创建 hook 在恢复前传播 agent，子端再识别映像和所需模块，因而覆盖 MSYS → 多层普通原生程序 → MSYS。已处于 relay 中的显式兼容启动器从本进程创建 hook 对应的 agent 映像识别继承状态，复用模块配置及 IPC 目录名。创建 hook 已负责准备子进程。首次映射在独立的 agent 状态副本中绑定 trampoline。ConPTY 的原生会话宿主同样适用。该模式继承到进程树后代。
-
-各进程只为自身实际安装的 hook 读取入口和生成 trampoline。未改写的入口由当前进程直接调用，以便原生 relay 执行后代准备。复制 agent 时根据子进程的 hook 集合重新绑定其原入口调用。启用传播时，agent 同时保存后代可能启用的 handler 位置。宿主通过版本标记核对配套 DLL 和继承的 relay 状态。
+后代根据自己的 ABI 和地址安装 agent、入口和 trampoline。准备期间保持初始线程挂起，结束后按调用方原来的挂起要求处理。
 
 子端 agent 使用自身主 token 的只读伪句柄取得 ACL 适配所需的主体。MSYS 在启用 ACL 模块时初始化本进程的主体，原生 relay 则在第一次适配显式 DACL 时才查询。SID 保存在进程自己的内存里，新进程从空的本地状态开始。默认 DACL 继承和实际访问检查由 Windows 负责。IPC 目录名是启动树的配置，访问仍由目录 ACL 决定。见 [ADR-0018](decisions/0018-resolve-acl-context-in-each-process.md)。
 

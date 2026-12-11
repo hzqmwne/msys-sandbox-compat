@@ -29,7 +29,7 @@
 | 测试 | 检查内容 |
 |---|---|
 | `inline-hook-test` | Detours 搬迁计划、逻辑 VA/RIP 位移、指令与页面边界、已有跳转串接、批量安装、relay 范围与保护恢复 |
-| `identify-test` | EXE 直接导入、间接导入不命中、PE 头跨读取范围和准备失败保留识别结果。检查关闭 EXE 布局时进程路径查询和重新打开文件均为零。创建前预检只打开目标 EXE。无需创建 PSEC |
+| `identify-test` | EXE 直接导入、间接导入不命中、PE 头跨读取范围和准备失败保留识别结果。检查关闭 EXE 布局时进程路径查询和重新打开文件均为零。只读映像头的路径不会遍历导入表。无需创建 PSEC |
 | `object-security-test` | ACL 最小追加、enabled groups、空/NULL、输入不变、absolute/self-relative 的 owner/group/SACL/control 保留 |
 | `stream-write-test` | ConPTY 双向转发共用的写入循环，覆盖连续短写、零进展和写入失败 |
 | `acl.ps1` | 真实 MSYS 内显式对象与后续默认设置；有限权限、deny、其他 token、adjust-only/query-only 句柄；-Existing 可直接使用已有受限上下文 |

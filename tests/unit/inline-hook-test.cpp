@@ -1,6 +1,9 @@
-#include "msys_sandbox_compat/agent.h"
+#include "msys_sandbox_compat/agent_payload.h"
 #include "msys_sandbox_compat/pe_view.h"
 #include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <vector>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -33,46 +36,139 @@ NativeApi native_api() {
     return api;
 }
 
-void creation_attributes(PCWSTR image) {
-    constexpr ULONG_PTR image_name = 0x20005, memory_reserve = 0x20007;
-    struct Attribute {
-        ULONG_PTR type;
-        SIZE_T size;
-        const void *value;
-        SIZE_T *returned;
-    };
-    struct {
-        SIZE_T bytes;
-        Attribute entries[70];
-    } input{};
-    auto path = std::wstring(L"\\??\\") + image;
-    for (auto &c : path)
-        if (c == L'/')
-            c = L'\\';
-    input.bytes = sizeof(input);
-    input.entries[69] = {image_name, path.size() * sizeof(wchar_t), path.c_str(), nullptr};
-    const auto api = native_api();
-    HeapReservation reservation(api, &input);
-    const auto expanded = static_cast<const decltype(input) *>(reservation.attributes());
-    bool pass = expanded != &input && expanded->bytes == sizeof(input) + sizeof(Attribute) &&
-                !memcmp(expanded->entries, input.entries, sizeof(input.entries));
-    if (pass) {
-        auto tail = reinterpret_cast<const Attribute *>(
-            reinterpret_cast<const BYTE *>(expanded) + sizeof(input));
-        uintptr_t expected[]{msys_heap_base, msys_heap_extent};
-        pass = tail->type == memory_reserve && tail->size == sizeof(expected) &&
-               !tail->returned && !memcmp(tail->value, expected, sizeof(expected));
-    }
-    check(pass, "extend-70-creation-attributes");
-    HeapReservation serial(api, &input, bit(Module::serial_loader));
-    check(serial.serial_target() && serial.attributes() == &input && !reservation.serial_target(),
-          "serial-loader-without-heap");
+constexpr ULONG_PTR memory_reserve = 0x20007;
+struct Attribute {
+    ULONG_PTR type;
+    SIZE_T size;
+    const void *value;
+    SIZE_T *returned;
+};
+struct AttributeList {
+    SIZE_T bytes;
+    Attribute entries[71];
+};
+struct CreateInfo {
+    SIZE_T size;
+    ULONG state;
+    BYTE payload[0x58 - sizeof(SIZE_T) - sizeof(ULONG)];
+};
+static_assert(sizeof(CreateInfo) == 0x58);
+int create_attempts = 0;
+bool force_conflict = false;
+bool create_attributes_pass = false;
+AttributeList *original_list = nullptr;
 
+NTSTATUS NTAPI capture_creation(PHANDLE, PHANDLE, ACCESS_MASK, ACCESS_MASK, POBJECT_ATTRIBUTES,
+                                 POBJECT_ATTRIBUTES, ULONG, ULONG, PRTL_USER_PROCESS_PARAMETERS,
+                                 void *info, void *list) {
+    ++create_attempts;
+    const auto attributes = static_cast<const AttributeList *>(list);
+    auto &state = *static_cast<CreateInfo *>(info);
+    if (attributes == original_list) {
+        create_attributes_pass &= state.state == 0 && state.payload[0] == 0x4e;
+        return status_success;
+    }
+    const auto &tail = attributes->entries[70];
+    const uintptr_t expected[]{msys_heap_base, msys_heap_extent};
+    create_attributes_pass &= attributes->bytes == original_list->bytes + sizeof(Attribute) &&
+        !memcmp(attributes->entries, original_list->entries, 70 * sizeof(Attribute)) &&
+        tail.type == memory_reserve && tail.size == sizeof(expected) && !tail.returned &&
+        !memcmp(tail.value, expected, sizeof(expected));
+    if (force_conflict) {
+        state.state = 3;
+        state.payload[0] = 0;
+        return status_conflicting_addresses;
+    }
+    return status_success;
+}
+
+void creation_attributes() {
+    auto state = std::make_unique<AgentState>();
+    state->api = native_api();
+    state->module_policy.off = bit(Module::serial_loader) | bit(Module::process_dacl);
+    AttributeList input{};
+    original_list = &input;
+    input.bytes = sizeof(SIZE_T) + 70 * sizeof(Attribute);
+    input.entries[69] = {0x20005, 4, nullptr, nullptr};
+    const auto create = [&](bool conflict, bool reserved_expected, int attempts_expected) {
+        CreateInfo info{sizeof(CreateInfo), 0, {0x4e}};
+        create_attempts = 0;
+        force_conflict = conflict;
+        create_attributes_pass = true;
+        bool reserved = false;
+        return create_with_policy(*state, capture_creation, nullptr, nullptr, 0, 0, nullptr,
+                                  nullptr, 0, 0, nullptr, &info, &input, reserved) == status_success &&
+            create_attributes_pass && reserved == reserved_expected &&
+            create_attempts == attempts_expected;
+    };
+    check(create(false, true, 1), "extend-70-creation-attributes-without-image-preflight");
+    check(create(true, false, 2), "retry-once-restores-create-info-and-caller-attributes");
     input.entries[0] = {memory_reserve, 0, nullptr, nullptr};
-    HeapReservation existing(api, &input);
-    check(existing.attributes() == &input, "preserve-caller-creation-reservation");
-    HeapReservation both(api, &input, bit(Module::heap_window) | bit(Module::serial_loader));
-    check(both.serial_target() && both.attributes() == &input, "serial-loader-caller-reservation");
+    check(create(false, false, 1), "preserve-caller-creation-reservation");
+}
+
+uintptr_t attempted_base;
+NTSTATUS NTAPI capture_allocation(HANDLE, PVOID *address, ULONG_PTR, PSIZE_T, ULONG, ULONG) {
+    attempted_base = reinterpret_cast<uintptr_t>(*address);
+    return status_success;
+}
+
+void agent_window() {
+    NativeApi api{};
+    api.allocate = capture_allocation;
+    constexpr auto end = msys_heap_base + msys_heap_extent;
+    constexpr size_t distance = 0x1000000;
+    // The first candidate crosses into the protected interval by one byte.
+    const auto base = allocate_agent_near(api, current_process(), ImageAbi::x64,
+                                         msys_heap_base + distance - 0x10000, 0x10001);
+    check(base == attempted_base && base == msys_heap_base - 0x20000,
+          "agent-image-skips-base-whose-tail-overlaps-window");
+    const auto above = allocate_agent_near(api, current_process(), ImageAbi::x64,
+                                          end + distance, 0x10001);
+    check(above == end && attempted_base == end, "agent-image-upper-window-boundary");
+}
+
+void install_at_a_different_address(const wchar_t *program, const wchar_t *agent) {
+    std::ifstream dll(std::filesystem::path(agent), std::ios::binary | std::ios::ate);
+    const auto size = static_cast<std::streamoff>(dll.tellg());
+    if (size <= 0) {
+        check(false, "read-agent-for-independent-placement");
+        return;
+    }
+    std::vector<BYTE> raw(static_cast<size_t>(size));
+    dll.seekg(0);
+    if (!dll.read(reinterpret_cast<char *>(raw.data()), size)) {
+        check(false, "read-agent-for-independent-placement");
+        return;
+    }
+    auto command = std::wstring(L"\"") + program + L"\" --loader-threads 0";
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION child{};
+    if (!CreateProcessW(program, command.data(), nullptr, nullptr, FALSE, CREATE_SUSPENDED,
+                        nullptr, nullptr, &startup, &child)) {
+        check(false, "start-suspended-placement-target");
+        return;
+    }
+    auto source = std::make_unique<AgentState>();
+    source->api = native_api();
+    source->module_policy.off = runtime_modules;
+    source->ntdll_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"ntdll.dll"));
+    source->self_base = allocate_agent_near(source->api, child.hProcess, ImageAbi::x64,
+                                            source->ntdll_base, raw.size());
+    AgentPayloads payloads{};
+    payloads[payload_index(ImageAbi::x64)] = {raw.data(), raw.size()};
+    DWORD exit_code = 1;
+    const bool pass = source->self_base &&
+        install_process_agent(child.hProcess, *source, payloads, true) >= 0 &&
+        ::ResumeThread(child.hThread) != DWORD(-1) &&
+        WaitForSingleObject(child.hProcess, 10000) == WAIT_OBJECT_0 &&
+        GetExitCodeProcess(child.hProcess, &exit_code) && !exit_code;
+    if (!pass)
+        ::TerminateProcess(child.hProcess, 1);
+    CloseHandle(child.hThread);
+    CloseHandle(child.hProcess);
+    check(pass, "install-when-parent-agent-address-is-occupied-in-child");
 }
 
 void serial_parameters() {
@@ -137,16 +233,12 @@ void preferred_exe_conflict() {
         *file = reinterpret_cast<HANDLE>(1);
         return status_success;
     };
-    state->api.create_section = [](PHANDLE section, ACCESS_MASK access, POBJECT_ATTRIBUTES,
+    state->api.create_section = [](PHANDLE section, ACCESS_MASK, POBJECT_ATTRIBUTES,
                                    PLARGE_INTEGER, ULONG, ULONG, HANDLE) -> NTSTATUS {
         *section = reinterpret_cast<HANDLE>(2);
-        return access & SECTION_QUERY ? status_success : status_access_denied;
+        return status_success;
     };
     state->api.close = [](HANDLE) -> NTSTATUS { return status_success; };
-    state->api.query_section = [](HANDLE, ULONG kind, void *output, SIZE_T, PSIZE_T) -> NTSTATUS {
-        *static_cast<PVOID *>(output) = reinterpret_cast<PVOID>(preferred_exe_base);
-        return kind == section_original_base_information ? status_success : status_not_supported;
-    };
     state->api.map_section = [](HANDLE, HANDLE, PVOID *address, ULONG_PTR, SIZE_T, PLARGE_INTEGER,
                                 PSIZE_T, ULONG, ULONG, ULONG) -> NTSTATUS {
         if (*address == reinterpret_cast<PVOID>(preferred_exe_base))
@@ -157,12 +249,12 @@ void preferred_exe_conflict() {
     uintptr_t base = original;
     BYTE peb[64]{};
     memcpy(peb + 0x10, &base, sizeof(base));
-    ImageRecord image{0x4000, 0x1000, 0, 0, false};
+    ImageRecord image{0x4000, 0x1000, false, RuntimeKind::msys, preferred_exe_base};
     CONTEXT saved{};
     saved.ContextFlags = CONTEXT_INTEGER;
     saved.Rcx = base + image.entry_rva;
-    const auto status = prepare_exe_layout(*state, peb, &saved.Rcx, base, image);
-    check(status == status_success && exe_map_attempts == 1 && base == original &&
+    prepare_exe_layout(*state, peb, &saved.Rcx, base, image);
+    check(exe_map_attempts == 1 && base == original &&
               !memcmp(peb + 0x10, &original, sizeof(original)) &&
               saved.Rcx == original + image.entry_rva,
           "preferred-exe-conflict-keeps-original-startup");
@@ -494,8 +586,7 @@ void installer(bool relay) {
     const BYTE original[] = {0xb8, 41, 0, 0, 0, 0xc3};
     const BYTE replacement[] = {0xb8, 42, 0, 0, 0, 0xc3};
     state->native_relay = relay;
-    const auto installed = selected_hooks(state->modules_for_image(
-        relay ? RuntimeKind::native : RuntimeKind::msys));
+    const auto installed = selected_hooks(relay ? 0 : state->modules(), true);
     for (size_t i = 0; i < hook_count; ++i) {
         auto target = pages + i * 32, destination = pages + 1024 + i * 32;
         memcpy(target, original, sizeof(original));
@@ -507,7 +598,7 @@ void installer(bool relay) {
     DWORD previous = 0;
     VirtualProtect(pages, 4096, PAGE_EXECUTE_READ, &previous);
     auto status = install_hooks(api, current_process(), *state, installed);
-    bool pass = status >= 0 && installed == (relay ? bit(HookId::create_process) : 0xfffu);
+    bool pass = status >= 0 && installed == (relay ? bit(HookId::create_process) : (bit(HookId::startup) - 1));
     VirtualProtect(pages + 4096, 4096, PAGE_EXECUTE_READ, &previous);
     FlushInstructionCache(GetCurrentProcess(), pages, 8192);
     for (size_t i = 0; i < hook_count; ++i) {
@@ -532,9 +623,11 @@ void installer(bool relay) {
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
-    if (argc != 2)
+    if (argc != 3)
         return 2;
-    creation_attributes(argv[1]);
+    creation_attributes();
+    agent_window();
+    install_at_a_different_address(argv[1], argv[2]);
     serial_parameters();
     preferred_exe_conflict();
     planner_cases();

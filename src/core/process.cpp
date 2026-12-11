@@ -57,16 +57,19 @@ NTSTATUS read_hook_source(const NativeApi &api, HANDLE process, uintptr_t addres
 
 } // namespace
 
-uint32_t selected_hooks(uint32_t modules) {
+uint32_t selected_hooks(uint32_t modules, bool propagate, bool map_ex) {
     uint32_t selected = 0;
-    if (modules & bit(Module::propagation))
+    if (propagate)
         selected |= bit(HookId::create_process);
-    if (modules & bit(Module::ipc))
+    if (modules & bit(Module::named_objects))
         selected |= bit(HookId::directory) | bit(HookId::section) | bit(HookId::mutant) |
                     bit(HookId::symbolic_link) | bit(HookId::named_pipe) | bit(HookId::event) |
                     bit(HookId::pipe_open) | bit(HookId::pipe_connect);
-    if (modules & bit(Module::dll_placement))
+    if (modules & bit(Module::dll_placement)) {
         selected |= bit(HookId::map_view);
+        if (map_ex)
+            selected |= bit(HookId::map_view_ex);
+    }
     if (modules & bit(Module::process_dacl))
         selected |= bit(HookId::set_security);
     if (modules & bit(Module::token_dacl))
@@ -124,7 +127,8 @@ NTSTATUS install_hooks(const NativeApi &api, HANDLE process, const AgentState &s
                                   item.source_size, hook.instructions};
         auto error = plan_inline_hook(request, item.plan);
         if (error != HookPlanError::none) {
-            agent_log(state, "hook plan rejected", (index << 8) | static_cast<size_t>(error));
+            if (process == current_process())
+                agent_log(state, "hook plan rejected", (index << 8) | static_cast<size_t>(error));
             return status_not_supported;
         }
     }
@@ -191,75 +195,6 @@ NTSTATUS protect_agent(const NativeApi &api, HANDLE process, const void *image, 
             return status;
     }
     return status_success;
-}
-
-NTSTATUS stage_startup(const NativeApi &api, HANDLE process, const AgentState &state,
-                        AgentState *remote, const ParentStartData &parent) {
-    NativeBuffer storage(api, sizeof(ProcessState));
-    auto local = storage.as<ProcessState>();
-    if (!local)
-        return status_unsuccessful;
-    auto status = api.write(process, &remote->local, local, sizeof(*local), nullptr);
-    if (status < 0)
-        return status;
-    status = api.write(process, &remote->parent, &parent, sizeof(parent), nullptr);
-    if (status < 0)
-        return status;
-    if (state.trace_file) {
-        HANDLE child_file = nullptr;
-        const auto duplicated = api.duplicate_object(current_process(), state.trace_file, process,
-                                                      &child_file, 0, 0, DUPLICATE_SAME_ACCESS);
-        if (duplicated < 0) {
-            agent_log(state, "child trace file unavailable", static_cast<ULONG>(duplicated));
-            const uint32_t off = 0;
-            status = api.write(process, &remote->trace, &off, sizeof(off), nullptr);
-            if (status < 0)
-                return status;
-        }
-        status = api.write(process, &remote->trace_file, &child_file, sizeof(child_file), nullptr);
-        if (status < 0)
-            return status;
-    }
-    const auto child_api = bind_original_calls(state, 0);
-    status = api.write(process, &remote->api, &child_api, sizeof(child_api), nullptr);
-    if (status < 0)
-        return status;
-    return install_hooks(api, process, state, bit(HookId::startup), remote->local.loader_entry);
-}
-
-NTSTATUS clone_agent(HANDLE process, AgentState &source) {
-    auto &api = source.api;
-    PVOID remote = reinterpret_cast<void *>(source.self_base);
-    SIZE_T size = source.self_size;
-    NTSTATUS status;
-#if defined(_M_ARM64EC)
-    if (!api.allocate_ex)
-        return status_not_supported;
-    MEM_EXTENDED_PARAMETER ec{};
-    ec.Type = MemExtendedParameterAttributeFlags;
-    ec.ULong64 = MEM_EXTENDED_PARAMETER_EC_CODE;
-    status = api.allocate_ex(process, &remote, &size, MEM_RESERVE,
-                             PAGE_EXECUTE_READ | PAGE_TARGETS_INVALID, &ec, 1);
-    if (status >= 0) {
-        if (reinterpret_cast<uintptr_t>(remote) != source.self_base)
-            return status_unsuccessful;
-        status = api.allocate(process, &remote, 0, &size, MEM_COMMIT, PAGE_READWRITE);
-    }
-#else
-    status = api.allocate(process, &remote, 0, &size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-#endif
-    if (status < 0 || reinterpret_cast<uintptr_t>(remote) != source.self_base)
-        return status < 0 ? status : status_unsuccessful;
-    // Preserve the agent's relocated addresses. The child rebuilds its own
-    // runtime hooks before Windows initializes its imports.
-    status = api.write(process, remote, reinterpret_cast<void *>(source.self_base),
-                       source.self_size, nullptr);
-    if (status < 0)
-        return status;
-    status = stage_startup(api, process, source, &source, source.local.image);
-    if (status < 0)
-        return status;
-    return protect_agent(api, process, reinterpret_cast<void *>(source.self_base), source);
 }
 
 void agent_log(const AgentState &state, const char *event, ULONG_PTR number) {

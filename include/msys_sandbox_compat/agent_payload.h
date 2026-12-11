@@ -20,14 +20,11 @@ size_t agent_image_size(const BYTE *raw, size_t size);
 // The caller owns zero-initialized image storage. Errors are static strings
 // so the runtime relay can use the same parser before loading any libraries.
 const char *map_agent_image(const BYTE *raw, size_t size, BYTE *mapped, size_t mapped_size,
-                            uint32_t required_hooks, ImageAbi abi, AgentLayout &result);
+                            uint32_t required_hooks, ImageAbi abi, AgentLayout &result,
+                            bool verify_contract = true);
 const char *relocate_agent_image(BYTE *mapped, size_t size, uintptr_t base);
 uintptr_t allocate_agent_near(const NativeApi &api, HANDLE process, ImageAbi abi, uintptr_t ntdll,
                               SIZE_T bytes);
-NTSTATUS copy_agent_payloads(const NativeApi &api, HANDLE process, const AgentPayloads &source,
-                              AgentPayloads &remote);
-NTSTATUS install_agent_image(const NativeApi &api, HANDLE process, ImageAbi abi, AgentState &state,
-                             const AgentLayout &layout, BYTE *mapped, uintptr_t startup,
-                             uintptr_t stack_probe, const ParentStartData &parent);
-NTSTATUS install_arm_descendant(HANDLE process, AgentState &source, USHORT machine);
+NTSTATUS install_process_agent(HANDLE process, const AgentState &source, const AgentPayloads &payloads,
+                               bool verify_contract = false);
 } // namespace msys_sandbox_compat

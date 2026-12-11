@@ -96,17 +96,17 @@ if(MSYS_SANDBOX_COMPAT_POWERSHELL)
     endforeach()
   endforeach()
 endif()
-set(serial_only "heap-window:off,exe-placement:off,dll-placement:off,ipc:off,process-dacl:off,token-dacl:off")
+set(serial_only "heap-window:off,exe-placement:off,dll-placement:off,named-objects:off,process-dacl:off,token-dacl:off")
 foreach(mode on off auto)
   add_test(NAME serial-loader.root.${mode} COMMAND msys-sandbox-compat-shim --terminal=inherit
-    "--modules=${serial_only},propagation:off,serial-loader:${mode}" --
-    "$<TARGET_FILE:import-name-client>" --loader-threads "$<IF:$<STREQUAL:${mode},on>,1,0>")
+    --propagation=off "--modules=${serial_only},serial-loader:${mode}" --
+    "$<TARGET_FILE:import-name-client>" --loader-threads 0)
 endforeach()
 add_test(NAME serial-loader.relay COMMAND msys-sandbox-compat-shim --terminal=inherit
   "--modules=${serial_only},serial-loader:on" -- "$<TARGET_FILE:native-bridge>" --relay --suspended 0
-  "$<TARGET_FILE:import-name-client>" --loader-threads 1)
+  "$<TARGET_FILE:import-name-client>" --loader-threads 0)
 add_test(NAME serial-loader.with-heap COMMAND msys-sandbox-compat-shim --terminal=inherit
-  --modules=serial-loader:on -- "$<TARGET_FILE:import-name-client>" --loader-threads 1)
+  --modules=serial-loader:on -- "$<TARGET_FILE:import-name-client>" --loader-threads 0)
 
 add_executable(identify-test unit/identify-test.cpp ../src/core/identify.cpp)
 target_include_directories(identify-test PRIVATE ../include)
@@ -124,7 +124,8 @@ add_executable(inline-hook-test unit/inline-hook-test.cpp ${hook_test_core})
 add_compat_hook_backend(inline-hook-test)
 target_include_directories(inline-hook-test PRIVATE ../include)
 target_compile_options(inline-hook-test PRIVATE /EHsc)
-add_test(NAME inline-hook COMMAND inline-hook-test "$<TARGET_FILE:import-name-client>")
+add_test(NAME inline-hook COMMAND inline-hook-test "$<TARGET_FILE:import-name-client>"
+  "$<TARGET_FILE:msys-sandbox-compat-agent>")
 add_executable(stream-write-test unit/stream-write-test.cpp)
 target_include_directories(stream-write-test PRIVATE ../src/host)
 add_test(NAME stream-write COMMAND stream-write-test)

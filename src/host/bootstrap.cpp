@@ -1,22 +1,18 @@
 #include "host.h"
 #include "agent_image.h"
-#include "target_image.h"
-#include "msys_sandbox_compat/agent.h"
-#include "msys_sandbox_compat/pe_view.h"
 #include <psapi.h>
 
 namespace msys_sandbox_compat {
 namespace {
 struct RootCreation {
-    const AgentState &state;
+    AgentState &state;
     bool &reserved;
-    bool &serial;
 };
 
 thread_local RootCreation *root_creation;
 CreateUserProcess original_root_create;
 
-NTSTATUS NTAPI reserve_root_heaps(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access,
+NTSTATUS NTAPI apply_root_creation_policy(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access,
                                     ACCESS_MASK thread_access, POBJECT_ATTRIBUTES process_attrs,
                                     POBJECT_ATTRIBUTES thread_attrs, ULONG process_flags,
                                     ULONG thread_flags, PRTL_USER_PROCESS_PARAMETERS parameters,
@@ -26,18 +22,10 @@ NTSTATUS NTAPI reserve_root_heaps(PHANDLE process, PHANDLE thread, ACCESS_MASK p
         return original_root_create(process, thread, process_access, thread_access, process_attrs,
                                     thread_attrs, process_flags, thread_flags, parameters,
                                     create_info, attributes);
-    if (root->state.enabled(Module::heap_window))
-        agent_log(root->state, "root heap preflight");
-    HeapReservation reserve(root->state.api, attributes, root->state.modules());
-    NativeBuffer copy(root->state.api);
-    auto input = reserve.serial_target() ? serial_loader_parameters(root->state, copy, parameters)
-                                         : parameters;
-    auto status = original_root_create(process, thread, process_access, thread_access, process_attrs,
-                                       thread_attrs, process_flags, thread_flags, input,
-                                       create_info, reserve.attributes());
-    root->reserved = status >= 0 && reserve.attributes() != attributes;
-    root->serial = status >= 0 && input != parameters;
-    return status;
+    return create_with_policy(root->state, original_root_create, process, thread,
+                              process_access, thread_access, process_attrs, thread_attrs,
+                              process_flags, thread_flags, parameters, create_info, attributes,
+                              root->reserved);
 }
 
 CreateUserProcess *root_create_slot() {
@@ -76,28 +64,28 @@ CreateUserProcess *root_create_slot() {
 
 BOOL create_root(PCWSTR executable, PWSTR command, STARTUPINFOEXW &startup, bool conpty,
                  bool inherit_handles,
-                 const AgentState *state, PROCESS_INFORMATION &child, bool &reserved, bool &serial) {
+                 AgentState *state, PROCESS_INFORMATION &child, bool &reserved) {
     // Keep Win32 in charge of console attachment, handle inheritance and the
-    // other creation attributes. The inherited relay already handles this call.
+    // other creation attributes.
     const auto create = [&] {
         return CreateProcessW(executable, command, nullptr, nullptr, inherit_handles,
                               CREATE_SUSPENDED | (conpty ? EXTENDED_STARTUPINFO_PRESENT : 0),
                               nullptr, nullptr, &startup.StartupInfo, &child);
     };
-    if (!state || conpty || !(state->enabled(Module::heap_window) || state->enabled(Module::serial_loader)))
+    if (!state || conpty || !(state->modules() & creation_modules))
         return create();
     auto slot = root_create_slot();
     DWORD protection = 0;
     if (!slot || !VirtualProtect(slot, sizeof(*slot), PAGE_READWRITE, &protection)) {
-        host_log(LogLevel::warning, "[warning] root creation preflight unavailable\n");
+        host_log(LogLevel::warning, "[warning] root creation policy unavailable\n");
         return create();
     }
 
     original_root_create = *slot;
     auto entry = reinterpret_cast<PVOID volatile *>(slot);
-    RootCreation root{*state, reserved, serial};
+    RootCreation root{*state, reserved};
     root_creation = &root;
-    InterlockedExchangePointer(entry, reinterpret_cast<PVOID>(reserve_root_heaps));
+    InterlockedExchangePointer(entry, reinterpret_cast<PVOID>(apply_root_creation_policy));
     const auto created = create();
     const DWORD create_error = created ? ERROR_SUCCESS : GetLastError();
     InterlockedExchangePointer(entry, reinterpret_cast<PVOID>(original_root_create));
@@ -117,121 +105,32 @@ BOOL create_root(PCWSTR executable, PWSTR command, STARTUPINFOEXW &startup, bool
     return created;
 }
 
-AgentState *inherited_agent() {
-    // An explicit launcher inside an opted-in tree already has the relay.
-    // Its CreateProcess call prepares the child; do not inject it a second time.
-    const TargetNtdll local(current_process());
-    auto entry = reinterpret_cast<const BYTE *>(local.entry("NtCreateUserProcess"));
-    if (!entry)
-        return nullptr;
-    const BYTE *handler = nullptr;
-    const auto instructions = local.abi() == ImageAbi::x64 ? HookInstructionSet::x64 : HookInstructionSet::arm64;
-    if (instructions == HookInstructionSet::x64) {
-        if (entry[0] != 0xe9)
-            return nullptr;
-        LONG offset = 0;
-        memcpy(&offset, entry + 1, sizeof(offset));
-        handler = entry + hook_patch_bytes + offset;
-    } else {
-        uint32_t branch = 0;
-        memcpy(&branch, entry, sizeof(branch));
-        if ((branch & 0xfc000000u) != 0x14000000u)
-            return nullptr;
-        const auto offset = static_cast<int32_t>(branch << 6) >> 4;
-        handler = entry + offset;
-    }
-    MEMORY_BASIC_INFORMATION region{};
-    if (!VirtualQuery(handler, &region, sizeof(region)))
-        return nullptr;
-    auto base = static_cast<const BYTE *>(region.AllocationBase);
-    if (!VirtualQuery(base, &region, sizeof(region)) || region.State != MEM_COMMIT ||
-        (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-        return nullptr;
-    auto pe = PeView(base, region.RegionSize).headers();
-    if (!pe || !pe->OptionalHeader.SizeOfImage ||
-        pe->OptionalHeader.SizeOfImage > max_agent_image_size)
-        return nullptr;
-    size_t size = pe->OptionalHeader.SizeOfImage;
-    for (size_t at = 0; at < size;) {
-        if (!VirtualQuery(base + at, &region, sizeof(region)) || region.AllocationBase != base ||
-            region.State != MEM_COMMIT || (region.Protect & (PAGE_NOACCESS | PAGE_GUARD)))
-            return nullptr;
-        at = static_cast<const BYTE *>(region.BaseAddress) + region.RegionSize - base;
-    }
-    PeView view(base, size);
-    auto state_rva = view.exported_rva("g_agent_state");
-    auto handler_rva = view.entry_rva("hook_process", reinterpret_cast<uintptr_t>(base), local.abi());
-    if (!state_rva || !handler_rva || base + handler_rva != handler)
-        return nullptr;
-    const auto abi_rva = view.exported_rva("g_agent_abi");
-    const auto abi = abi_rva ? view.at<uint32_t>(abi_rva) : nullptr;
-    check_nt(abi && *abi == agent_abi ? status_success : status_not_supported,
-             "inherited relay agent state version");
-    auto state = view.at<AgentState>(state_rva);
-    if (!state || !state->native_relay || state->self_base != reinterpret_cast<uintptr_t>(base) ||
-        state->self_size != size)
-        return nullptr;
-    auto &slot = state->hooks[static_cast<size_t>(HookId::create_process)];
-    return slot.instructions == instructions && slot.target == reinterpret_cast<uintptr_t>(entry) &&
-                   slot.handler == reinterpret_cast<uintptr_t>(handler) &&
-                   reinterpret_cast<uintptr_t>(state->api.create_process) == slot.trampoline
-               ? const_cast<AgentState *>(state)
-               : nullptr;
-}
-
-void inject_root(HANDLE process, uint32_t installed, const AgentState &host_state,
-                 const std::filesystem::path &agent) {
-    const TargetNtdll target(process);
-    const auto abi = target.abi();
-    auto payload = std::make_unique<AgentState>(host_state);
-    auto &state = *payload;
-    const auto possible = state.enabled(Module::propagation)
-                              ? selected_hooks(state.modules())
-                              : installed;
+void inject_root(HANDLE process, const AgentState &state, const std::filesystem::path &agent) {
+    AgentPayloads resources{};
 #ifdef MSYS_SANDBOX_COMPAT_EMBEDDED
     (void)agent;
-    AgentPayloads resources{};
-    for (const auto kind : {ImageAbi::x64, ImageAbi::arm64, ImageAbi::arm64ec}) {
-        if (kind != abi && (abi == ImageAbi::x64 || !state.enabled(Module::propagation)))
-            continue;
-        const auto resource = FindResourceW(nullptr, MAKEINTRESOURCEW(payload_resource_id(kind)),
-                                            RT_RCDATA);
-        if (!resource)
-            continue;
-        const auto handle = LoadResource(nullptr, resource);
-        check(handle != nullptr, "load embedded agent DLL");
-        auto &image = resources[payload_index(kind)];
-        image = {static_cast<const BYTE *>(LockResource(handle)), SizeofResource(nullptr, resource)};
-        if (!image.bytes || !image.size)
-            throw std::runtime_error("empty embedded agent DLL");
+    for (const auto abi : {ImageAbi::x64, ImageAbi::arm64, ImageAbi::arm64ec}) {
+        const auto resource = FindResourceW(nullptr, MAKEINTRESOURCEW(payload_resource_id(abi)),
+                                           RT_RCDATA);
+        if (resource) {
+            const auto handle = LoadResource(nullptr, resource);
+            check(handle != nullptr, "load embedded agent DLL");
+            resources[payload_index(abi)] = {
+                static_cast<const BYTE *>(LockResource(handle)), SizeofResource(nullptr, resource)};
+        }
     }
-    const auto &selected = resources[payload_index(abi)];
-    if (!selected.size)
-        throw std::runtime_error("no embedded agent DLL for the child ABI");
-    auto image = load_agent_image(selected.bytes, selected.size, possible, abi);
+    check_nt(install_process_agent(process, state, resources), "prepare root agent");
 #else
-    auto image = load_agent_image(agent, possible, abi);
+#if defined(_M_ARM64EC)
+    constexpr auto abi = ImageAbi::arm64ec;
+#elif defined(_M_ARM64)
+    constexpr auto abi = ImageAbi::arm64;
+#else
+    constexpr auto abi = ImageAbi::x64;
 #endif
-
-    // Installation calls use the parent ABI. The serialized state uses the child ABI.
-    const NativeApi &originals = host_state.api;
-    if (abi != ImageAbi::x64)
-        state.api = resolve_target_api(state, target);
-    const auto startup = target.entry("LdrInitializeThunk");
-    const auto stack_probe = abi == ImageAbi::arm64ec ? 0 : target.entry("__chkstk");
-    check(startup != 0, "loader startup entry");
-    check(abi == ImageAbi::arm64ec || stack_probe != 0, "ntdll stack probe");
-    state.self_base = allocate_agent_near(originals, process, abi, target.base(), image.mapped.size());
-    check(state.self_base != 0, "allocate agent near ntdll");
-    state.self_size = static_cast<uint32_t>(image.mapped.size());
-#ifdef MSYS_SANDBOX_COMPAT_EMBEDDED
-    if (resources[payload_index(ImageAbi::arm64)].size && resources[payload_index(ImageAbi::arm64ec)].size) {
-        state.ntdll_base = target.base();
-        check_nt(copy_agent_payloads(originals, process, resources, state.payloads),
-                 "retain the agent DLLs for descendants");
-    }
+    const auto raw = read_agent_file(agent);
+    resources[payload_index(abi)] = {raw.data(), raw.size()};
+    check_nt(install_process_agent(process, state, resources, true), "prepare external root agent");
 #endif
-    check_nt(install_agent_image(originals, process, abi, state, image, image.mapped.data(),
-                                 startup, stack_probe, {}), "stage root initialization");
 }
 } // namespace msys_sandbox_compat
