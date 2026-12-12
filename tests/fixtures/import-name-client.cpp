@@ -124,14 +124,24 @@ static bool check_loader_heap() {
     };
     if (!reserved(first) || !reserved(second) || !reserved(third) || !reserved(untouched))
         return false;
+    auto rejected = second;
+    SIZE_T size = 0x10000;
+    if (allocate(GetCurrentProcess(), &rejected, &size, MEM_RESERVE | MEM_COMMIT, 0, nullptr, 0) !=
+            static_cast<NTSTATUS>(0xc0000045) || !reserved(second))
+        return false;
+
     const auto regular = VirtualAlloc(first, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
     if (regular != first)
         return false;
     *static_cast<volatile BYTE *>(regular) = 0x4e;
 
+    const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_OPERATION,
+                                     FALSE, GetCurrentProcessId());
+    if (!process)
+        return false;
     auto fixed = second;
-    SIZE_T size = 0x10000;
-    const auto status = allocate(GetCurrentProcess(), &fixed, &size, MEM_RESERVE | MEM_COMMIT,
+    size = 0x10000;
+    const auto status = allocate(process, &fixed, &size, MEM_RESERVE | MEM_COMMIT,
                                  PAGE_READWRITE, nullptr, 0);
     if (status < 0 || fixed != second)
         return false;
@@ -141,15 +151,36 @@ static bool check_loader_heap() {
         return false;
     auto mapped = third;
     size = 0;
-    const auto mapped_status = map(section, GetCurrentProcess(), &mapped, nullptr, &size,
+    const auto mapped_status = map(section, process, &mapped, nullptr, &size,
                                    0, PAGE_READONLY, nullptr, 0);
+    CloseHandle(process);
     CloseHandle(section);
     if (mapped_status >= 0)
         UnmapViewOfFile(mapped);
     VirtualFree(regular, 0, MEM_RELEASE);
     VirtualFree(fixed, 0, MEM_RELEASE);
+    auto foreign = first;
+    size = 0x10000;
+    if (allocate(GetCurrentProcess(), &foreign, &size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                 PAGE_NOACCESS, nullptr, 0) < 0 ||
+        VirtualAlloc(first, 0x10000, MEM_RESERVE, PAGE_NOACCESS))
+        return false;
+    if (allocate(GetCurrentProcess(), &foreign, &size, MEM_RESERVE | MEM_REPLACE_PLACEHOLDER,
+                 PAGE_READWRITE, nullptr, 0) < 0)
+        return false;
+    VirtualFree(foreign, 0, MEM_RELEASE);
+
+    constexpr uintptr_t many_slices = 0x2c0000000ULL;
+    for (unsigned index = 0; index < 160; ++index) {
+        auto address = reinterpret_cast<void *>(many_slices + index * 0x20000);
+        auto neighbor = reinterpret_cast<void *>(many_slices + index * 0x20000 + 0x10000);
+        if (VirtualAlloc(address, 0x10000, MEM_RESERVE, PAGE_NOACCESS) != address ||
+            !VirtualFree(address, 0, MEM_RELEASE) || !reserved(neighbor))
+            return false;
+    }
+
     const bool intact = reserved(untouched);
-    printf("LOADER-HEAP regular=1 ex=1 image=%d untouched=%d\n",
+    printf("LOADER-HEAP regular=1 ex=1 image=%d untouched=%d rejected=1 foreign=1 slices=160\n",
            mapped_status >= 0 && mapped == third, intact);
     return mapped_status >= 0 && mapped == third && intact;
 }

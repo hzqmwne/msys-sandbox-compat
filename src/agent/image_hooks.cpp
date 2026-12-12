@@ -77,8 +77,7 @@ void release_view(AgentState &state, HANDLE section, HANDLE process, uintptr_t a
         return;
     const auto &api = state.api;
     SIZE_T extent = 0;
-    if (api.read(current_process(), size, &extent, sizeof(extent), nullptr) < 0 ||
-        !loader_heap_self(api, process))
+    if (api.read(current_process(), size, &extent, sizeof(extent), nullptr) < 0)
         return;
     if (!extent) {
         SectionBasic info{};
@@ -91,7 +90,7 @@ void release_view(AgentState &state, HANDLE section, HANDLE process, uintptr_t a
             return;
         extent = static_cast<SIZE_T>(total - (start.QuadPart & ~0xffffLL));
     }
-    handoff_loader_view(state, address, extent);
+    handoff_loader_view(state, process, address, extent);
 }
 
 template <typename Map>

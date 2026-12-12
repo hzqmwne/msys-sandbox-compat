@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 18;
+constexpr uint32_t agent_abi = 19;
 
 enum class Module : uint32_t {
     heap_window = 1u << 1,
@@ -119,17 +119,14 @@ struct ParentStartData {
     wchar_t image_path[image_path_chars];
 };
 
-struct LoaderHeapRange {
-    uintptr_t begin;
-    uintptr_t end;
-};
-
+struct LoaderHeapNode;
 struct LoaderHeap {
-    static constexpr size_t capacity = 128;
+    LoaderHeapNode *root;
+    LoaderHeapNode *free_nodes;
+    size_t available;
+    ULONG_PTR pid;
     volatile LONG lock;
     bool active;
-    size_t count;
-    LoaderHeapRange ranges[capacity];
 };
 
 struct ProcessState {
