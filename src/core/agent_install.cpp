@@ -40,28 +40,14 @@ uintptr_t allocate_agent_near(const NativeApi &api, HANDLE process, ImageAbi abi
 }
 
 static NTSTATUS copy_agent_payloads(const NativeApi &api, HANDLE process, const AgentPayloads &source,
-                              AgentPayloads &remote, uintptr_t ntdll) {
-    SIZE_T total = 0;
-    for (const auto &image : source) {
-        if (image.size > max_agent_image_size || (image.size && !image.bytes))
-            return status_invalid_image;
-        total += image.size;
-    }
-    for (auto &image : remote)
-        image = {};
-    if (!total)
-        return status_success;
-
-    auto allocation = reinterpret_cast<void *>(
-        allocate_agent_near(api, process, ImageAbi::x64, ntdll, total));
-    if (!allocation)
-        return status_conflicting_addresses;
-    SIZE_T region_size = total;
+                                    AgentPayloads &remote, void *allocation, SIZE_T region_size) {
     auto at = static_cast<BYTE *>(allocation);
     for (size_t i = 0; i < agent_payload_count; ++i) {
         const auto &image = source[i];
-        if (!image.size)
+        if (!image.size) {
+            remote[i] = {};
             continue;
+        }
         SIZE_T transferred = 0;
         const auto status = api.write(process, at, image.bytes, image.size, &transferred);
         if (status < 0 || transferred != image.size)
@@ -144,12 +130,24 @@ NTSTATUS install_process_agent(HANDLE process, const AgentState &source, const A
     if (map_agent_image(payload.bytes, payload.size, bytes, size, hooks, abi, layout,
                         verify_contract))
         return status_invalid_image;
-    staged.self_base = allocate_agent_near(api, process, abi, target.base(), size);
+    constexpr SIZE_T page_mask = 0xfff;
+    const SIZE_T payload_offset = (size + page_mask) & ~page_mask;
+    SIZE_T payload_size = 0;
+    if (source.propagate) {
+        for (const auto &image : payloads) {
+            if (image.size > max_agent_image_size || (image.size && !image.bytes))
+                return status_invalid_image;
+            payload_size += image.size;
+        }
+    }
+    staged.self_base = allocate_agent_near(api, process, abi, target.base(),
+                                           payload_offset + payload_size);
     if (!staged.self_base)
         return status_conflicting_addresses;
     staged.self_size = static_cast<uint32_t>(size);
-    if (source.propagate) {
-        status = copy_agent_payloads(api, process, payloads, staged.payloads, target.base());
+    if (payload_size) {
+        auto data = reinterpret_cast<void *>(staged.self_base + payload_offset);
+        status = copy_agent_payloads(api, process, payloads, staged.payloads, data, payload_size);
         if (status < 0)
             return status;
     }

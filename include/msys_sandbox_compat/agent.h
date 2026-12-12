@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 16;
+constexpr uint32_t agent_abi = 18;
 
 enum class Module : uint32_t {
     heap_window = 1u << 1,
@@ -18,27 +18,26 @@ enum class Module : uint32_t {
     named_objects = 1u << 4,
     process_dacl = 1u << 5,
     token_dacl = 1u << 6,
-    serial_loader = 1u << 7
+    serial_loader = 1u << 7,
+    loader_heap = 1u << 8
 };
 
 constexpr uint32_t bit(Module module) { return static_cast<uint32_t>(module); }
 constexpr uint32_t runtime_modules = bit(Module::heap_window) |
                                      bit(Module::exe_placement) | bit(Module::dll_placement) |
                                      bit(Module::named_objects) | bit(Module::process_dacl) |
-                                     bit(Module::token_dacl) | bit(Module::serial_loader);
+                                     bit(Module::token_dacl);
 constexpr uint32_t acl_modules = bit(Module::named_objects) | bit(Module::process_dacl) | bit(Module::token_dacl);
 
-constexpr uint32_t creation_modules = bit(Module::heap_window) | bit(Module::process_dacl)
-#if defined(_M_ARM64EC)
-    | bit(Module::serial_loader)
-#endif
-    ;
+constexpr uint32_t creation_modules = bit(Module::heap_window) | bit(Module::process_dacl);
+constexpr uint32_t arm_host_modules = bit(Module::serial_loader) | bit(Module::loader_heap);
 
 struct ModulePolicy {
     uint32_t on{};
     uint32_t off{};
+    uint32_t automatic = runtime_modules;
 
-    uint32_t enabled() const { return (runtime_modules | on) & ~off; }
+    uint32_t enabled() const { return (automatic | on) & ~off; }
 };
 
 // Both AMD64 runtimes place stacks, cygheap and userheap below mmap.
@@ -67,6 +66,8 @@ enum class HookId : size_t {
     event,
     pipe_open,
     pipe_connect,
+    allocate,
+    allocate_ex,
     startup,
     count
 };
@@ -87,6 +88,8 @@ template <typename Visit> void visit_hooks(NativeApi &api, Visit visit) {
     visit(HookId::event, "hook_event", api.create_event);
     visit(HookId::pipe_open, "hook_open_pipe", api.open_file);
     visit(HookId::pipe_connect, "hook_connect_pipe", api.create_file);
+    visit(HookId::allocate, "hook_allocate", api.allocate);
+    visit(HookId::allocate_ex, "hook_allocate_ex", api.allocate_ex);
 }
 
 struct HookSlot {
@@ -116,12 +119,26 @@ struct ParentStartData {
     wchar_t image_path[image_path_chars];
 };
 
+struct LoaderHeapRange {
+    uintptr_t begin;
+    uintptr_t end;
+};
+
+struct LoaderHeap {
+    static constexpr size_t capacity = 128;
+    volatile LONG lock;
+    bool active;
+    size_t count;
+    LoaderHeapRange ranges[capacity];
+};
+
 struct ProcessState {
     volatile LONG unwind_state;
     RuntimeKind runtime;
     BYTE loader_entry[hook_patch_bytes];
     PVOID volatile object_security;
     ParentStartData image;
+    LoaderHeap loader_heap;
 };
 
 struct AgentPayload {
@@ -151,9 +168,17 @@ struct AgentState {
 
     uint32_t modules() const { return module_policy.enabled(); }
     bool enabled(Module module) const { return (modules() & bit(module)) != 0; }
+    uint32_t creation_policy() const {
+#if defined(_M_ARM64EC)
+        constexpr auto serial = bit(Module::serial_loader);
+#else
+        const auto serial = module_policy.on & bit(Module::serial_loader);
+#endif
+        return modules() & (creation_modules | serial);
+    }
     bool prepares_process() const {
         return propagate || (modules() & (acl_modules | bit(Module::exe_placement) |
-                                          bit(Module::dll_placement)));
+                                          bit(Module::dll_placement) | bit(Module::loader_heap)));
     }
 };
 

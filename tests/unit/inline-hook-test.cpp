@@ -128,6 +128,18 @@ void agent_window() {
     check(above == end && attempted_base == end, "agent-image-upper-window-boundary");
 }
 
+AllocateMemory original_allocate;
+HANDLE observed_process;
+unsigned target_reservations;
+
+NTSTATUS NTAPI count_target_reservations(HANDLE process, PVOID *base, ULONG_PTR zero, PSIZE_T size,
+                                         ULONG type, ULONG protection) {
+    const auto status = original_allocate(process, base, zero, size, type, protection);
+    if (status >= 0 && process == observed_process && (type & MEM_RESERVE))
+        ++target_reservations;
+    return status;
+}
+
 void install_at_a_different_address(const wchar_t *program, const wchar_t *agent) {
     std::ifstream dll(std::filesystem::path(agent), std::ios::binary | std::ios::ate);
     const auto size = static_cast<std::streamoff>(dll.tellg());
@@ -156,6 +168,11 @@ void install_at_a_different_address(const wchar_t *program, const wchar_t *agent
     source->ntdll_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"ntdll.dll"));
     source->self_base = allocate_agent_near(source->api, child.hProcess, ImageAbi::x64,
                                             source->ntdll_base, raw.size());
+    source->propagate = 1;
+    original_allocate = source->api.allocate;
+    observed_process = child.hProcess;
+    target_reservations = 0;
+    source->api.allocate = count_target_reservations;
     AgentPayloads payloads{};
     payloads[payload_index(ImageAbi::x64)] = {raw.data(), raw.size()};
     DWORD exit_code = 1;
@@ -169,6 +186,28 @@ void install_at_a_different_address(const wchar_t *program, const wchar_t *agent
     CloseHandle(child.hThread);
     CloseHandle(child.hProcess);
     check(pass, "install-when-parent-agent-address-is-occupied-in-child");
+    check(pass && target_reservations == 1, "installed-code-and-payload-share-one-reservation");
+}
+
+void module_defaults() {
+    auto state = std::make_unique<AgentState>();
+    const auto serial = bit(Module::serial_loader);
+    const auto heap = bit(Module::loader_heap);
+    check(!(state->modules() & (serial | heap)), "module-defaults-x64-host");
+    state->module_policy.automatic |= arm_host_modules;
+#if defined(_M_ARM64EC)
+    constexpr bool serial_auto = true;
+#else
+    constexpr bool serial_auto = false;
+#endif
+    check(state->enabled(Module::loader_heap) &&
+              ((state->creation_policy() & serial) != 0) == serial_auto,
+          "module-defaults-arm-host");
+    state->module_policy.off = serial | heap;
+    check(!(state->modules() & (serial | heap)), "module-explicit-off-on-arm-host");
+    state->module_policy = {serial | heap};
+    check(state->enabled(Module::loader_heap) && (state->creation_policy() & serial),
+          "module-explicit-on-on-x64-host");
 }
 
 void serial_parameters() {
@@ -598,7 +637,7 @@ void installer(bool relay) {
     DWORD previous = 0;
     VirtualProtect(pages, 4096, PAGE_EXECUTE_READ, &previous);
     auto status = install_hooks(api, current_process(), *state, installed);
-    bool pass = status >= 0 && installed == (relay ? bit(HookId::create_process) : (bit(HookId::startup) - 1));
+    bool pass = status >= 0 && installed == (relay ? bit(HookId::create_process) : (bit(HookId::allocate) - 1));
     VirtualProtect(pages + 4096, 4096, PAGE_EXECUTE_READ, &previous);
     FlushInstructionCache(GetCurrentProcess(), pages, 8192);
     for (size_t i = 0; i < hook_count; ++i) {
@@ -628,6 +667,7 @@ int wmain(int argc, wchar_t **argv) {
     creation_attributes();
     agent_window();
     install_at_a_different_address(argv[1], argv[2]);
+    module_defaults();
     serial_parameters();
     preferred_exe_conflict();
     planner_cases();

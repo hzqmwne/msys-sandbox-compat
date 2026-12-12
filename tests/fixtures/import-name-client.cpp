@@ -46,22 +46,26 @@ static bool check_pty_event_dacl() {
     return matched && unrelated;
 }
 
-static bool check_map_ex() {
-    constexpr uintptr_t preferred_base = 0x170000000;
-    auto preferred = reinterpret_cast<void *>(preferred_base);
+static HANDLE open_fixed_image_section() {
     wchar_t path[MAX_PATH]{};
     if (!GetModuleFileNameW(nullptr, path, _countof(path)))
-        return false;
+        return nullptr;
     auto filename = wcsrchr(path, L'\\');
     if (!filename || wcscpy_s(filename + 1, _countof(path) - (filename + 1 - path),
                                L"import-name-fixed.exe"))
-        return false;
+        return nullptr;
     const auto file = CreateFileW(path, GENERIC_READ | GENERIC_EXECUTE, FILE_SHARE_READ,
                                   nullptr, OPEN_EXISTING, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE)
-        return false;
+        return nullptr;
     const auto section = CreateFileMappingW(file, nullptr, PAGE_READONLY | SEC_IMAGE, 0, 0, nullptr);
     CloseHandle(file);
+    return section;
+}
+
+static bool check_map_ex() {
+    auto preferred = reinterpret_cast<void *>(0x170000000ULL);
+    const auto section = open_fixed_image_section();
     if (!section)
         return false;
 
@@ -99,7 +103,60 @@ static bool check_map_ex() {
            fallback && fallback != preferred && fixed_status >= 0 && fixed == preferred;
 }
 
+static bool check_loader_heap() {
+    const auto ntdll = GetModuleHandleW(L"ntdll.dll");
+    using AllocateEx = NTSTATUS(NTAPI *)(HANDLE, void **, PSIZE_T, ULONG, ULONG,
+                                         PMEM_EXTENDED_PARAMETER, ULONG);
+    using MapEx = NTSTATUS(NTAPI *)(HANDLE, HANDLE, void **, PLARGE_INTEGER, PSIZE_T, ULONG,
+                                    ULONG, PMEM_EXTENDED_PARAMETER, ULONG);
+    const auto allocate = reinterpret_cast<AllocateEx>(GetProcAddress(ntdll, "NtAllocateVirtualMemoryEx"));
+    const auto map = reinterpret_cast<MapEx>(GetProcAddress(ntdll, "NtMapViewOfSectionEx"));
+    if (!allocate || !map)
+        return false;
+
+    const auto first = reinterpret_cast<void *>(0x280000000ULL);
+    const auto second = reinterpret_cast<void *>(0x290000000ULL);
+    const auto third = reinterpret_cast<void *>(0x2a0000000ULL);
+    const auto untouched = reinterpret_cast<void *>(0x2b0000000ULL);
+    auto reserved = [](const void *address) {
+        MEMORY_BASIC_INFORMATION info{};
+        return VirtualQuery(address, &info, sizeof(info)) && info.State == MEM_RESERVE;
+    };
+    if (!reserved(first) || !reserved(second) || !reserved(third) || !reserved(untouched))
+        return false;
+    const auto regular = VirtualAlloc(first, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+    if (regular != first)
+        return false;
+    *static_cast<volatile BYTE *>(regular) = 0x4e;
+
+    auto fixed = second;
+    SIZE_T size = 0x10000;
+    const auto status = allocate(GetCurrentProcess(), &fixed, &size, MEM_RESERVE | MEM_COMMIT,
+                                 PAGE_READWRITE, nullptr, 0);
+    if (status < 0 || fixed != second)
+        return false;
+    *static_cast<volatile BYTE *>(fixed) = 0x4f;
+    const auto section = open_fixed_image_section();
+    if (!section)
+        return false;
+    auto mapped = third;
+    size = 0;
+    const auto mapped_status = map(section, GetCurrentProcess(), &mapped, nullptr, &size,
+                                   0, PAGE_READONLY, nullptr, 0);
+    CloseHandle(section);
+    if (mapped_status >= 0)
+        UnmapViewOfFile(mapped);
+    VirtualFree(regular, 0, MEM_RELEASE);
+    VirtualFree(fixed, 0, MEM_RELEASE);
+    const bool intact = reserved(untouched);
+    printf("LOADER-HEAP regular=1 ex=1 image=%d untouched=%d\n",
+           mapped_status >= 0 && mapped == third, intact);
+    return mapped_status >= 0 && mapped == third && intact;
+}
+
 int main(int argc, char **argv) {
+    if (argc == 2 && !std::strcmp(argv[1], "--loader-heap"))
+        return check_loader_heap() ? 0 : 1;
     if (argc == 2 && !std::strcmp(argv[1], "--map-ex"))
         return check_map_ex() ? 0 : 1;
     if (argc == 3 && !std::strcmp(argv[1], "--loader-threads")) {
