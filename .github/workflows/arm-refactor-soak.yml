@@ -7,6 +7,9 @@ on:
 permissions:
   contents: read
 
+env:
+  ARM_MAIN_COMMIT: '4762f5566afb3267980c01e91062ae5144e69d4d'
+
 jobs:
   build:
     name: Build the refactored ARM64 shim
@@ -16,6 +19,12 @@ jobs:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
+      - name: Checkout the exact published main product tree
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.ARM_MAIN_COMMIT }}
+          path: main-product
+          persist-credentials: false
       - name: Build three agents and the ARM64 test package
         shell: pwsh
         run: |
@@ -24,6 +33,9 @@ jobs:
               & cmake @args
               if ($LASTEXITCODE) { throw "CMake failed with exit code $LASTEXITCODE" }
           }
+          $source = Join-Path $env:GITHUB_WORKSPACE 'main-product'
+          $sourceCommit = (git -C $source rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -or $sourceCommit -cne $env:ARM_MAIN_COMMIT) { throw 'Unexpected main checkout' }
           $root = Join-Path $env:GITHUB_WORKSPACE 'build/arm-refactor'
           $agents = Join-Path $root 'agents'
           $package = Join-Path $root 'package'
@@ -31,15 +43,15 @@ jobs:
           $platforms = [ordered]@{x64='x64'; arm64='ARM64'; arm64ec='ARM64EC'}
           foreach ($abi in $platforms.Keys) {
               $dir = Join-Path $root $abi
-              Invoke-CMake -S . -B $dir -G 'Visual Studio 18 2026' -A $platforms[$abi] -T host=ARM64
+              Invoke-CMake -S $source -B $dir -G 'Visual Studio 18 2026' -A $platforms[$abi] -T host=ARM64
               Invoke-CMake --build $dir --config Release --parallel --target msys-sandbox-compat-agent
               Copy-Item -LiteralPath "$dir/bin/msys-sandbox-compat-agent.dll" -Destination "$agents/agent-$abi.dll"
           }
           $arm = Join-Path $root 'arm64'
-          Invoke-CMake -S . -B $arm "-DMSYS_SANDBOX_COMPAT_AGENT_SET=$agents" -DBUILD_TESTING=ON
+          Invoke-CMake -S $source -B $arm "-DMSYS_SANDBOX_COMPAT_AGENT_SET=$agents" -DBUILD_TESTING=ON
           Invoke-CMake --build $arm --config Release --parallel --target msys-sandbox-compat-shim psec-run native-bridge
           Copy-Item -LiteralPath "$arm/bin/msys-sandbox-compat-shim.exe","$arm/tools/psec-run.exe","$arm/tests/bin/native-bridge.exe" -Destination "$package/bin"
-          $env:GITHUB_SHA | Set-Content -LiteralPath "$package/source.txt" -Encoding ascii
+          $sourceCommit | Set-Content -LiteralPath "$package/source.txt" -Encoding ascii
           Get-ChildItem -File "$package/bin" | Get-FileHash | Export-Csv -LiteralPath "$package/binaries.csv" -NoTypeInformation
           Get-ChildItem -File $agents | Get-FileHash | Export-Csv -LiteralPath "$package/agents.csv" -NoTypeInformation
       - uses: actions/upload-artifact@v7
@@ -49,10 +61,14 @@ jobs:
           if-no-files-found: error
 
   soak:
-    name: Native PSEC / legacy Git
+    name: Native PSEC / legacy Git / shard ${{ matrix.shard }}
     runs-on: windows-11-arm
     needs: build
     timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -67,10 +83,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $work = Join-Path "$env:SystemDrive/" "arm-refactor-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           New-Item -ItemType Directory -Path $work | Out-Null
-          ./tests/ci/run-arm-refactor-soak.ps1 -PackageDirectory 'build/arm-refactor-package' -WorkDirectory $work -EvidenceDirectory 'build/arm-refactor-evidence' -Lanes 2 -Rounds 8
+          ./tests/ci/run-arm-refactor-soak.ps1 -PackageDirectory 'build/arm-refactor-package' -WorkDirectory $work -EvidenceDirectory 'build/arm-refactor-evidence' -ExpectedSource $env:ARM_MAIN_COMMIT
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: arm-refactor-soak
+          name: arm-refactor-soak-${{ matrix.shard }}
           path: build/arm-refactor-evidence
           if-no-files-found: warn

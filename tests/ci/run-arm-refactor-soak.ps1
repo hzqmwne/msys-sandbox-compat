@@ -4,7 +4,8 @@ param(
     [Parameter(Mandatory)][string]$WorkDirectory,
     [Parameter(Mandatory)][string]$EvidenceDirectory,
     [ValidateRange(1,8)][int]$Lanes = 4,
-    [ValidateRange(1,150)][int]$Rounds = 48
+    [ValidateRange(1,150)][int]$Rounds = 48,
+    [ValidatePattern('^[0-9a-f]{40}$')][string]$ExpectedSource = $env:GITHUB_SHA
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
@@ -20,7 +21,7 @@ $evidence = (Resolve-Path -LiteralPath $EvidenceDirectory).Path
 $fixture = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../fixtures/fork.pl')).Path
 $common = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '../common.ps1')).Path
 $source = (Get-Content -LiteralPath "$package/source.txt" -Raw).Trim()
-if ($source -cne $env:GITHUB_SHA) { throw "Unexpected candidate source $source" }
+if ($source -cne $ExpectedSource) { throw "Unexpected candidate source $source" }
 Copy-Item -LiteralPath "$package/source.txt","$package/binaries.csv","$package/agents.csv" -Destination $evidence
 
 $archive = Join-Path $work $archiveName
@@ -46,7 +47,7 @@ Write-TestJson (Join-Path $evidence 'runtime.json') @{
     Commit=$source; Host=[Environment]::OSVersion.Version.ToString()
     Architecture=$env:PROCESSOR_ARCHITECTURE; RunnerArchitecture=$env:RUNNER_ARCH
     GitTag=$tag; NativePsec='1.0'; Lanes=$Lanes; RoundsPerLane=$Rounds; ThreadForks=$threadForks
-    CreationReservation='[8,64) GiB'; LoaderPlaceholders=$false; NativeRelay=$true
+    CreationReservation='[8,64) GiB'; LoaderHeap='auto'; SerialLoader='auto'; NativeRelay=$true
     Files=@(Get-FileHash -LiteralPath $archive,$runtime.Dll,$runtime.Bash,$perl,$perlDll,$shim,$launcher,$bridge,$fixture |
         Select-Object -Property Path,Hash)
 }
