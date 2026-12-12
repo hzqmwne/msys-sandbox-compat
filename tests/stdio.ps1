@@ -82,7 +82,7 @@ try {
     Stop-TestProcess $process
     $process.Dispose()
 }
-Write-Output 'STDIO-PIPE-CLOSE-PASS: producer saw ERROR_BROKEN_PIPE and returned exit=37'
+Write-Output 'STDIO-PIPE-CLOSE-PASS: producer detected the closed pipe and returned exit=37'
 
 $info = New-TestProcessInfo $launcher @("--policy=$policy", '--', $compat, '--conpty', $probe, '--conpty-burst') $state
 $info.RedirectStandardInput = $true

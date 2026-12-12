@@ -30,13 +30,13 @@ if (Test-Path -LiteralPath $wow64) {
         ('"{0}" --relay --suspended 0 "{1}" /d /c {2}' -f $bridge,$wow64,$inner),
         'exit /b %errorlevel%') |
         Set-Content -LiteralPath (Join-Path $state $outer) -Encoding oem
-    @('@echo off', 'echo RELAY-%PROCESSOR_ARCHITECTURE%', ('"{0}" 060' -f $client),
+    @('@echo off', 'echo RELAY-%PROCESSOR_ARCHITECTURE%', ('"{0}" 1060' -f $client),
         'exit /b %errorlevel%') |
         Set-Content -LiteralPath (Join-Path $state $inner) -Encoding oem
     $result = Invoke-TestProcess (New-TestProcessInfo $compat @('--no-conpty',$wow64,'/d','/c',$outer) $state)
     Save-TestOutput $result $evidence 'wow64-relay'
     if ($result.ExitCode -ne 0 -or [regex]::Matches($result.Output, 'RELAY-x86').Count -ne 2 -or
-        !$result.Output.Contains('hooks=060') -or !$result.Error.Contains('suspended-preserved=1')) {
+        !$result.Output.Contains('hooks=1060') -or !$result.Error.Contains('suspended-preserved=1')) {
         throw "Mixed architecture startup exit=$($result.ExitCode)"
     }
 }
@@ -50,6 +50,6 @@ $arguments = @('--no-conpty','--trace',$runner,'full',$transition,$target,'probe
 $result = Invoke-TestProcess (New-TestProcessInfo $compat $arguments $state)
 Save-TestOutput $result $evidence 'restricted-child-relay'
 if ($result.ExitCode -ne 0 -or !$result.Output.Contains('RESTRICTED-TOKEN-AND-ACL-PASS') -or
-    !$result.Error.Contains('injected native relay')) {
+    !$result.Error.Contains('prepared child agent')) {
     throw "Restricted child relay exit=$($result.ExitCode): $($result.Error)"
 }

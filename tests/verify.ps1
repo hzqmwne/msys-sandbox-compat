@@ -28,11 +28,13 @@ function Invoke-Case([string]$Name,[string]$Program,[string[]]$Arguments,[int]$E
     $diagnosticFailure=$err -match '\[exception\]|fatal error|fork: retry|child_copy:|Resource temporarily unavailable|\[image-error\]|\[fatal\]'
     $pass=($result.ExitCode -eq $Expected -and !$diagnosticFailure -and (!$Match -or $out -match $Match))
     if($CheckHeapHandoff){
-        $launcherLine=$err.IndexOf('[launcher]')
-        $release='(?m)^\[agent\] released MSYS heap window 0000000200000000\r?$'
-        $pass=$pass -and $launcherLine -ge 0 -and
-            $err.Substring(0,$launcherLine) -match $release -and
-            $err.Substring($launcherLine) -match $release
+        $firstChild = $err.IndexOf('[agent] prepared child agent', [StringComparison]::Ordinal)
+        $release = '(?m)^\[agent\] released MSYS heap window 0000000200000000\r?$'
+        # The launcher releases the root reservation before resuming it. A
+        # descendant's reservation is released after the child agent is prepared.
+        $pass = $pass -and $firstChild -ge 0 -and
+            $err.Substring(0, $firstChild) -match $release -and
+            $err.Substring($firstChild) -match $release
     }
     $results.Add([pscustomobject]@{Name=$Name;Passed=$pass;ExitCode=$result.ExitCode;Expected=$Expected;DiagnosticFailure=$diagnosticFailure})
     Write-Output "$Name pass=$pass exit=$($result.ExitCode)"

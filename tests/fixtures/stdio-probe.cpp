@@ -58,8 +58,11 @@ static int write_until_pipe_closes() {
     char buffer[8192]{};
     for (int i = 0; i < 1024; ++i) {
         if (!WriteFile(output, buffer, sizeof(buffer), &written, nullptr)) {
-            if (GetLastError() != ERROR_BROKEN_PIPE)
+            const DWORD error = GetLastError();
+            if (error != ERROR_BROKEN_PIPE && error != ERROR_NO_DATA) {
+                fprintf(stderr, "PIPE-WRITE-ERROR=%lu\n", error);
                 return 10;
+            }
             fputs("PIPE-CLOSED\n", stderr);
             return 37;
         }
