@@ -9,7 +9,8 @@ param(
     [ValidateRange(1,100)][int]$ThreadForks = 20,
     [ValidateSet('alloc','split','three','placeholder','plain','raw')][string[]]$Variants = @('split','three','placeholder'),
     [string]$NativeBridge,
-    [switch]$TraceSample
+    [switch]$TraceSample,
+    [switch]$TraceEveryRound
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
@@ -72,7 +73,7 @@ try {
         $raw += $program
         $worker = {
             param($CommonScript,$Launcher,$Psec,$Prefix,$Target,$Raw,$State,$Logs,$RuntimeBin,$Rounds,$Lane,
-                  $ThreadForks,$Variants,$TraceSample)
+                  $ThreadForks,$Variants,$TraceSample,$TraceEveryRound)
             $ErrorActionPreference = 'Stop'
             . $CommonScript
             $testCount = 14 + $ThreadForks
@@ -88,7 +89,10 @@ try {
                 $arguments = $Psec + $Raw
                 if ($Variant -ne 'raw') {
                     $settings = @()
-                    if ($Log) { $settings += @('--log-level=trace',"--log-file=$Log") }
+                    if ($Log -or $TraceEveryRound) {
+                        $settings += '--log-level=trace'
+                        if ($Log) { $settings += "--log-file=$Log" }
+                    }
                     $arguments = $Psec + $Prefix + $options[$Variant] + $settings + $Target
                 }
                 $info = New-TestProcessInfo $Launcher $arguments $State
@@ -103,7 +107,10 @@ try {
             $results = foreach ($round in 1..$Rounds) {
                 $variant = $Variants[($Lane + $round) % $Variants.Count]
                 $timer = [Diagnostics.Stopwatch]::StartNew()
-                $result = Invoke-SoakRound $variant
+                $roundTrace = if ($TraceEveryRound -and $variant -ne 'raw') {
+                    Join-Path $Logs ('{0}-{1:D4}.shim.txt' -f $variant,$round)
+                } else { $null }
+                $result = Invoke-SoakRound $variant $roundTrace
                 Save-TestOutput $result $Logs ('{0}-{1:D4}' -f $variant,$round)
                 $numbers = ([regex]::Matches($result.Output, '(?m)^ok (\d+)\b') |
                     ForEach-Object { $_.Groups[1].Value }) -join ','
@@ -136,6 +143,7 @@ try {
         $null = $engine.AddArgument($psec).AddArgument($prefix).AddArgument($target).AddArgument($raw)
         $null = $engine.AddArgument($state).AddArgument($logs).AddArgument($runtime.Bin).AddArgument($Rounds)
         $null = $engine.AddArgument($lane).AddArgument($ThreadForks).AddArgument($Variants).AddArgument([bool]$TraceSample)
+        $null = $engine.AddArgument([bool]$TraceEveryRound)
         $lanesRunning += [pscustomobject]@{Name=$name; Engine=$engine; Pending=$engine.BeginInvoke()}
     }
     $failed = foreach ($lane in $lanesRunning) {
