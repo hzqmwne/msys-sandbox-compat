@@ -65,11 +65,13 @@ uint32_t selected_hooks(uint32_t modules, bool propagate, bool map_ex) {
         selected |= bit(HookId::directory) | bit(HookId::section) | bit(HookId::mutant) |
                     bit(HookId::symbolic_link) | bit(HookId::named_pipe) | bit(HookId::event) |
                     bit(HookId::pipe_open) | bit(HookId::pipe_connect);
-    if (modules & bit(Module::dll_placement)) {
+    if (modules & (bit(Module::dll_placement) | bit(Module::loader_heap))) {
         selected |= bit(HookId::map_view);
         if (map_ex)
             selected |= bit(HookId::map_view_ex);
     }
+    if (modules & bit(Module::loader_heap))
+        selected |= bit(HookId::allocate) | bit(HookId::allocate_ex);
     if (modules & bit(Module::process_dacl))
         selected |= bit(HookId::set_security);
     if (modules & bit(Module::token_dacl))

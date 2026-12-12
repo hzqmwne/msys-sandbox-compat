@@ -71,12 +71,13 @@ constexpr struct {
     const char *description;
 } module_options[] = {
     {L"heap-window", Module::heap_window, "Reserve the MSYS address window during creation."},
+    {L"loader-heap", Module::loader_heap, "Hold the address window during loading (auto: MSYS/Cygwin on Arm hosts)."},
     {L"exe-placement", Module::exe_placement, "Keep MSYS executable mappings compatible with fork."},
     {L"dll-placement", Module::dll_placement, "Prefer compatible MSYS DLL image addresses."},
     {L"named-objects", Module::named_objects, "Adapt the MSYS named-object namespace and access."},
     {L"process-dacl", Module::process_dacl, "Adapt process and thread object access."},
     {L"token-dacl", Module::token_dacl, "Adapt the default object DACL."},
-    {L"serial-loader", Module::serial_loader, "Request serial loading from ARM64EC (auto: on for ARM64EC)."},
+    {L"serial-loader", Module::serial_loader, "Request serial loading (auto: ARM64EC creation paths on Arm hosts)."},
 };
 
 uint32_t module_option(std::wstring_view name) {
@@ -291,8 +292,13 @@ int wmain(int argc, wchar_t **argv) try {
     state->propagate = propagate;
     state->native_relay = native_relay;
     state->module_policy = module_policy;
+    USHORT process_machine = IMAGE_FILE_MACHINE_UNKNOWN;
+    USHORT native_machine = IMAGE_FILE_MACHINE_UNKNOWN;
+    if (IsWow64Process2(GetCurrentProcess(), &process_machine, &native_machine) &&
+        native_machine == IMAGE_FILE_MACHINE_ARM64)
+        state->module_policy.automatic |= arm_host_modules;
     state->ntdll_base = reinterpret_cast<uintptr_t>(GetModuleHandleW(L"ntdll.dll"));
-    if (!conpty && (state->prepares_process() || (state->modules() & creation_modules))) {
+    if (!conpty && (state->prepares_process() || state->creation_policy())) {
         state->api = resolve_api(*state);
         configure_agent_log(*state, trace);
     }

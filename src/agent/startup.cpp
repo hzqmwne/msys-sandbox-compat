@@ -28,7 +28,8 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
     memcpy(&base, peb + 0x10, sizeof(base));
     ImageRecord image{};
     const auto requested = state.modules() &
-        (acl_modules | bit(Module::exe_placement) | bit(Module::dll_placement));
+        (acl_modules | bit(Module::exe_placement) | bit(Module::dll_placement) |
+         bit(Module::loader_heap));
     auto status = identify_executable(api, process, reinterpret_cast<void *>(base), image,
                                       requested != 0, state.propagate != 0);
     if (status < 0) {
@@ -50,9 +51,11 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
         if (!security->compat_sid_bytes)
             modules &= ~acl_modules;
     }
-    agent_log(state, "child modules", modules);
     if (modules & bit(Module::exe_placement))
         prepare_exe_layout(state, peb, saved_entry, base, image);
+    if ((modules & bit(Module::loader_heap)) && !reserve_loader_heap(state))
+        modules &= ~bit(Module::loader_heap);
+    agent_log(state, "child modules", modules);
     return install_runtime_hooks(state, selected_hooks(modules, state.propagate != 0,
                                                        api.map_section_ex != nullptr));
 }

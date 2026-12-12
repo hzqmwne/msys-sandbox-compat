@@ -57,17 +57,18 @@ shim 可用普通令牌或在既有受限上下文中调用。`--` 后的原生�
 
 ### 兼容模块对照
 
-使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。默认 `auto` 在适用时启用各模块。`--modules=dll-placement:off,exe-placement:off` 关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。准备后的后代沿用各自启动器的策略。
+使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。默认 `auto` 按模块的适用条件决定是否启用。在 x64 主机上，`loader-heap` 和 `serial-loader` 默认关闭。`--modules=dll-placement:off,exe-placement:off` 关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。准备后的后代沿用各自启动器的策略。
 
 | 模块名 | 行为 |
 | --- | --- |
 | `heap-window` | 创建期临时预留运行时地址窗口，启动前释放 |
+| `loader-heap` | MSYS 和 Cygwin 子进程在加载期间占位，按固定地址请求局部交还。Arm 主机上的 `auto` 启用此模块 |
 | `exe-placement` | 同路径 EXE 可借用父进程基址提示，固定映像也可尝试自身首选基址 |
 | `dll-placement` | 在两个 section 映射入口为符合条件的映像尝试首选基址 |
 | `named-objects` | 适配运行时所用的命名对象路径和 ACL |
 | `process-dacl` | 适配进程、线程的显式 ACL 和当前进程的 ACL 设置 |
 | `token-dacl` | 适配主 token 默认 ACL 的设置 |
-| `serial-loader` | ARM64EC 创建路径在调用者保留零值时请求单线程初始加载 |
+| `serial-loader` | 调用者保留零值时请求单线程初始加载。Arm 主机上的 `auto` 适用于 ARM64EC 创建路径 |
 
 `--propagation=off` 只准备显式指定的目标。`--native-relay=off` 保留 MSYS 和 Cygwin 内的传播，原生中转进程交由 Windows 处理。显式嵌套的 shim 使用自己的设置准备目标。
 

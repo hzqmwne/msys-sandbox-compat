@@ -72,7 +72,7 @@ BOOL create_root(PCWSTR executable, PWSTR command, STARTUPINFOEXW &startup, bool
                               CREATE_SUSPENDED | (conpty ? EXTENDED_STARTUPINFO_PRESENT : 0),
                               nullptr, nullptr, &startup.StartupInfo, &child);
     };
-    if (!state || conpty || !(state->modules() & creation_modules))
+    if (!state || conpty || !state->creation_policy())
         return create();
     auto slot = root_create_slot();
     DWORD protection = 0;

@@ -24,6 +24,7 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     RESOLVE(close, "NtClose");
     const auto modules = state.modules();
     const auto file_images = bit(Module::exe_placement);
+    const auto map_hooks = bit(Module::dll_placement) | bit(Module::loader_heap);
     if (modules & (file_images | bit(Module::named_objects))) {
         RESOLVE(open_file, "NtOpenFile");
         RESOLVE(create_section, "NtCreateSection");
@@ -31,10 +32,10 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     if (modules & file_images) {
         RESOLVE(unmap_section, "NtUnmapViewOfSection");
     }
-    if (modules & (file_images | bit(Module::dll_placement))) {
+    if (modules & (file_images | map_hooks)) {
         RESOLVE(map_section, "NtMapViewOfSection");
     }
-    if (state.enabled(Module::dll_placement)) {
+    if (modules & map_hooks) {
         RESOLVE(query_section, "NtQuerySection");
         api.map_section_ex = reinterpret_cast<MapSectionEx>(entry("NtMapViewOfSectionEx"));
     }
@@ -63,9 +64,9 @@ const char *bind_agent_api(const AgentState &state, ImageAbi abi, bool trace, En
     if (state.propagate) {
         RESOLVE(resume, "NtResumeThread");
         RESOLVE(create_process, "NtCreateUserProcess");
-        if (abi != ImageAbi::x64) {
-            RESOLVE(allocate_ex, "NtAllocateVirtualMemoryEx");
-        }
+    }
+    if (state.enabled(Module::loader_heap) || (state.propagate && abi != ImageAbi::x64)) {
+        RESOLVE(allocate_ex, "NtAllocateVirtualMemoryEx");
     }
     const auto hooks = selected_hooks(modules, state.propagate != 0);
     RESOLVE(terminate, "NtTerminateProcess");

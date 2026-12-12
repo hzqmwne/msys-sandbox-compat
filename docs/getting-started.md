@@ -59,17 +59,18 @@ Launcher diagnostics default to `off` for both executables. Set `--log-level=err
 
 ### Compatibility modules
 
-Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. The default is `auto`, which enables each module where applicable. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Prepared descendants use their launcher's policy.
+Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. The `auto` mode follows the applicability of each module. On x64 hosts, `loader-heap` and `serial-loader` default to off. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Prepared descendants use their launcher's policy.
 
 | Module | Behavior |
 | --- | --- |
 | `heap-window` | Reserves the runtime address window during process creation and releases it before startup |
+| `loader-heap` | Holds the same range during loading in MSYS and Cygwin child processes and hands off individual ranges for fixed requests. `auto` enables it on Arm hosts |
 | `exe-placement` | Uses the parent's base as a hint for the same EXE path, or tries the preferred base for a fixed image |
 | `dll-placement` | Tries the preferred address of eligible mappings at both section map entry points |
 | `named-objects` | Adapts the named-object paths and ACLs used by the runtime |
 | `process-dacl` | Adapts explicit process and thread ACLs and changes to the current process ACL |
 | `token-dacl` | Adapts changes to the primary token's default ACL |
-| `serial-loader` | Requests one initial loader thread from ARM64EC creation paths when the caller leaves the count at zero |
+| `serial-loader` | Requests one initial loader thread when the caller leaves the count at zero. On Arm hosts, `auto` applies it to ARM64EC creation paths |
 
 Use `--propagation=off` to limit preparation to the explicit target. Use `--native-relay=off` to keep propagation among MSYS and Cygwin processes while leaving native intermediaries to Windows. An explicit nested shim applies its own settings to its target.
 

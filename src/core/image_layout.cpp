@@ -73,11 +73,9 @@ NTSTATUS create_with_policy(
         if (status < 0)
             return status;
     }
-#if defined(_M_ARM64EC)
     NativeBuffer serial(api);
-    if (state.enabled(Module::serial_loader))
+    if (state.creation_policy() & bit(Module::serial_loader))
         parameters = serial_loader_parameters(state, serial, parameters);
-#endif
     const auto call = [&](void *list) {
         return create(process, thread, process_access, thread_access, process_attributes,
                       thread_attributes, process_flags, thread_flags, parameters, create_info, list);

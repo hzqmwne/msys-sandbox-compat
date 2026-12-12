@@ -96,17 +96,25 @@ if(MSYS_SANDBOX_COMPAT_POWERSHELL)
     endforeach()
   endforeach()
 endif()
-set(serial_only "heap-window:off,exe-placement:off,dll-placement:off,named-objects:off,process-dacl:off,token-dacl:off")
+set(serial_only "loader-heap:off,heap-window:off,exe-placement:off,dll-placement:off,named-objects:off,process-dacl:off,token-dacl:off")
 foreach(mode on off auto)
+  set(threads 0)
+  if(mode STREQUAL "on" OR (mode STREQUAL "auto" AND agent_resource_id EQUAL 103))
+    set(threads 1)
+  endif()
   add_test(NAME serial-loader.root.${mode} COMMAND msys-sandbox-compat-shim --terminal=inherit
     --propagation=off "--modules=${serial_only},serial-loader:${mode}" --
-    "$<TARGET_FILE:import-name-client>" --loader-threads 0)
+    "$<TARGET_FILE:import-name-client>" --loader-threads ${threads})
 endforeach()
 add_test(NAME serial-loader.relay COMMAND msys-sandbox-compat-shim --terminal=inherit
   "--modules=${serial_only},serial-loader:on" -- "$<TARGET_FILE:native-bridge>" --relay --suspended 0
-  "$<TARGET_FILE:import-name-client>" --loader-threads 0)
+  "$<TARGET_FILE:import-name-client>" --loader-threads 1)
 add_test(NAME serial-loader.with-heap COMMAND msys-sandbox-compat-shim --terminal=inherit
-  --modules=serial-loader:on -- "$<TARGET_FILE:import-name-client>" --loader-threads 0)
+  --modules=serial-loader:on -- "$<TARGET_FILE:import-name-client>" --loader-threads 1)
+
+add_test(NAME loader-heap.handoff COMMAND msys-sandbox-compat-shim --terminal=inherit
+  --propagation=off --modules=loader-heap:on,dll-placement:off --
+  "$<TARGET_FILE:import-name-client>" --loader-heap)
 
 add_executable(identify-test unit/identify-test.cpp ../src/core/identify.cpp)
 target_include_directories(identify-test PRIVATE ../include)

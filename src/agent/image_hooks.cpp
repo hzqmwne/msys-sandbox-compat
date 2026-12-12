@@ -41,20 +41,19 @@ bool within_zero_bits(ULONG_PTR base, SIZE_T size, ULONG_PTR zero) {
     return size && base <= limit && size - 1 <= limit - base;
 }
 
-PVOID preferred_view_base(const NativeApi &api, HANDLE section, PVOID *base, ULONG_PTR zero) {
-    PVOID requested = nullptr;
-    SIZE_T received = 0;
-    if (api.read(current_process(), base, &requested, sizeof(requested), &received) < 0 ||
-        received != sizeof(requested) || requested)
-        return nullptr;
+struct SectionBasic {
+    PVOID base;
+    ULONG attributes;
+    LARGE_INTEGER size;
+};
 
-    struct SectionBasic {
-        PVOID base;
-        ULONG attributes;
-        LARGE_INTEGER size;
-    } basic{};
-    if (api.query_section(section, 0, &basic, sizeof(basic), nullptr) < 0 ||
-        !(basic.attributes & SEC_IMAGE))
+bool section_basic(const NativeApi &api, HANDLE section, SectionBasic &info) {
+    return api.query_section(section, 0, &info, sizeof(info), nullptr) >= 0;
+}
+
+PVOID preferred_view_base(const NativeApi &api, HANDLE section, const SectionBasic &basic,
+                           ULONG_PTR zero) {
+    if (!(basic.attributes & SEC_IMAGE))
         return nullptr;
 
     SectionImageInformation flags{};
@@ -71,17 +70,58 @@ PVOID preferred_view_base(const NativeApi &api, HANDLE section, PVOID *base, ULO
         return nullptr;
     return original;
 }
-template <typename Map>
-NTSTATUS map_preferred_view(AgentState &state, HANDLE section, PVOID *base, ULONG_PTR zero,
-                            PLARGE_INTEGER offset, PSIZE_T size, Map map) {
+void release_view(AgentState &state, HANDLE section, HANDLE process, uintptr_t address,
+                  PLARGE_INTEGER offset, PSIZE_T size, const SectionBasic *known = nullptr) {
+    if (!state.local.loader_heap.active || address >= msys_heap_base + msys_heap_extent ||
+        (address & 0xffff) || !size)
+        return;
     const auto &api = state.api;
-    // Leave aliased in/out arguments to the original call.
-    if (!base || (reinterpret_cast<uintptr_t>(base) % alignof(PVOID)) ||
-        base == reinterpret_cast<PVOID *>(offset) || base == reinterpret_cast<PVOID *>(size))
+    SIZE_T extent = 0;
+    if (api.read(current_process(), size, &extent, sizeof(extent), nullptr) < 0 ||
+        !loader_heap_self(api, process))
+        return;
+    if (!extent) {
+        SectionBasic info{};
+        LARGE_INTEGER start{};
+        if ((!known && !section_basic(api, section, info)) ||
+            (offset && api.read(current_process(), offset, &start, sizeof(start), nullptr) < 0))
+            return;
+        const auto total = known ? known->size.QuadPart : info.size.QuadPart;
+        if (start.QuadPart < 0 || start.QuadPart >= total)
+            return;
+        extent = static_cast<SIZE_T>(total - (start.QuadPart & ~0xffffLL));
+    }
+    handoff_loader_view(state, address, extent);
+}
+
+template <typename Map>
+NTSTATUS map_view(AgentState &state, HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero,
+                  PLARGE_INTEGER offset, PSIZE_T size, ULONG allocation, bool allow_preferred, Map map) {
+    const auto &api = state.api;
+    const bool prefer = allow_preferred && state.enabled(Module::dll_placement);
+    if ((!prefer && !state.local.loader_heap.active) || !base ||
+        (allocation & MEM_REPLACE_PLACEHOLDER) ||
+        (reinterpret_cast<uintptr_t>(base) % alignof(PVOID)) ||
+        base == reinterpret_cast<PVOID *>(offset) || base == reinterpret_cast<PVOID *>(size) ||
+        (offset && reinterpret_cast<void *>(offset) == size))
         return map();
 
-    const auto preferred = preferred_view_base(api, section, base, zero);
+    uintptr_t requested = 0;
+    if (api.read(current_process(), base, &requested, sizeof(requested), nullptr) < 0)
+        return map();
+    if (requested) {
+        release_view(state, section, process, requested, offset, size);
+        return map();
+    }
+    if (!prefer)
+        return map();
+
+    SectionBasic info{};
+    if (!section_basic(api, section, info))
+        return map();
+    const auto preferred = preferred_view_base(api, section, info, zero);
     if (preferred && api.write(current_process(), base, &preferred, sizeof(preferred), nullptr) >= 0) {
+        release_view(state, section, process, reinterpret_cast<uintptr_t>(preferred), offset, size, &info);
         const auto status = map();
         agent_log(state, "image mapping requested base", reinterpret_cast<ULONG_PTR>(preferred));
         agent_log(state, "image mapping status", static_cast<ULONG>(status));
@@ -111,7 +151,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map(
     PLARGE_INTEGER offset, PSIZE_T size, ULONG inherit, ULONG allocation, ULONG protection) {
     auto &state = g_agent_state;
     register_unwind();
-    return map_preferred_view(state, section, base, zero, offset, size, [&] {
+    return map_view(state, section, process, base, zero, offset, size, allocation, true, [&] {
         return state.api.map_section(section, process, base, zero, commit, offset, size, inherit,
                                      allocation, protection);
     });
@@ -126,6 +166,6 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_map_ex(
         return state.api.map_section_ex(section, process, base, offset, size, allocation,
                                         protection, parameters, count);
     };
-    // Extended parameters can specify address requirements for the view.
-    return count ? map() : map_preferred_view(state, section, base, 0, offset, size, map);
+    // Preserve extended address requirements on requests left to Windows.
+    return map_view(state, section, process, base, 0, offset, size, allocation, count == 0, map);
 }
