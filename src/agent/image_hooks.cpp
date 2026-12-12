@@ -96,7 +96,7 @@ PVOID preferred_view_base(const NativeApi &api, HANDLE section, PVOID *base, ULO
 }
 } // namespace
 
-bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
+bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free, const char *free_phase) {
     constexpr uintptr_t begin = 0x800000000ULL;
     constexpr uintptr_t end = 0xa00000000ULL;
     auto &observed = state.local.diagnostic_observed;
@@ -186,7 +186,7 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free) {
         address = next;
     }
     if (log_free)
-        agent_log(state, "cygheap free before original loader pid", pid());
+        agent_log(state, free_phase ? free_phase : "cygheap free before original loader pid", pid());
     return false;
 }
 
@@ -1178,7 +1178,8 @@ void trace_conflict_file(AgentState &state, uintptr_t address, ULONG_PTR pid) {
 }
 
 void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVOID *base,
-                                  const SIZE_T *size, ULONG type, NTSTATUS status) {
+                                  const SIZE_T *size, ULONG type, NTSTATUS status, const void *caller,
+                                  const char *api_name) {
     constexpr NTSTATUS conflicting_addresses = static_cast<NTSTATUS>(0xc0000018);
     constexpr uintptr_t low = 0x200000000ULL, high = 0x800000000ULL;
     const auto handoff = state.diagnostic_heap_handoff;
@@ -1187,8 +1188,14 @@ void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVO
     const bool trace_dll = handoff == DiagnosticHeapHandoff::fixed_alloc ||
                            handoff == DiagnosticHeapHandoff::dll_entry ||
                            handoff == DiagnosticHeapHandoff::placeholder || diagnostic_split_windows(handoff);
+#ifdef MSYS_SANDBOX_COMPAT_CREATE_LOADER
+    constexpr bool trace_cygheap = true;
+#else
+    constexpr bool trace_cygheap = false;
+#endif
     auto &observed = state.local.diagnostic_observed;
-    if (!trace_dll && (_InterlockedCompareExchange(&observed, 0, 0) & userheap_conflict_observed))
+    if (!trace_dll && !trace_cygheap &&
+        (_InterlockedCompareExchange(&observed, 0, 0) & userheap_conflict_observed))
         return;
 
     const auto &api = state.api;
@@ -1197,7 +1204,8 @@ void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVO
     SIZE_T extent = 0;
     constexpr auto userheap_start = diagnostic_address_ranges[2].begin;
     if (api.read(self, base, &address, sizeof(address), nullptr) < 0 ||
-        (address != userheap_start && !(trace_dll && address >= low && address < high)) ||
+        (address != userheap_start && !(trace_dll && address >= low && address < high) &&
+         !(trace_cygheap && address >= 0x800000000ULL && address < 0xa00000000ULL)) ||
         api.read(self, size, &extent, sizeof(extent), nullptr) < 0 || !extent || extent > UINTPTR_MAX - address ||
         !is_self_process(api, process))
         return;
@@ -1206,7 +1214,10 @@ void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVO
         return;
 
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
+    agent_log(state, api_name, pid, true);
     agent_log(state, "fixed allocation conflict pid", pid, true);
+    agent_log(state, "fixed allocation conflict status", static_cast<ULONG>(status), true);
+    agent_log(state, "fixed allocation conflict caller", reinterpret_cast<ULONG_PTR>(caller), true);
     agent_log(state, "fixed allocation conflict requested base", address, true);
     agent_log(state, "fixed allocation conflict requested bytes", extent, true);
     const auto end = address + extent;
@@ -1257,6 +1268,73 @@ void trace_call_result(AgentState &state, const void *caller, NTSTATUS status, c
         state.api.read(current_process(), output, &value, sizeof(value), nullptr) >= 0)
         agent_log(state, "cygheap snapshot syscall output", value);
 }
+
+void trace_thread_image(AgentState &state, uintptr_t address, bool caller) {
+    MEMORY_BASIC_INFORMATION region{};
+    if (state.api.query_memory(current_process(), reinterpret_cast<void *>(address), 0,
+                               &region, sizeof(region), nullptr) < 0 ||
+        region.Type != MEM_IMAGE || !region.AllocationBase)
+        return;
+    const auto base = reinterpret_cast<uintptr_t>(region.AllocationBase);
+    agent_log(state, caller ? "cygheap NtCreateThreadEx caller image base" :
+                             "cygheap new thread entry image base", base);
+    agent_log(state, caller ? "cygheap NtCreateThreadEx caller image RVA" :
+                             "cygheap new thread entry image RVA", address - base);
+
+    struct MappedName {
+        UNICODE_STRING name;
+        wchar_t storage[320];
+    } mapped{};
+    if (state.api.query_memory(current_process(), reinterpret_cast<void *>(address), 2,
+                               &mapped, sizeof(mapped), nullptr) < 0)
+        return;
+    const auto first = reinterpret_cast<uintptr_t>(mapped.storage);
+    const auto name = reinterpret_cast<uintptr_t>(mapped.name.Buffer);
+    if (name < first || name - first > sizeof(mapped.storage) || name % alignof(wchar_t) ||
+        mapped.name.Length % sizeof(wchar_t) ||
+        mapped.name.Length > sizeof(mapped.storage) - (name - first))
+        return;
+    size_t last = mapped.name.Length / sizeof(wchar_t);
+    while (last && mapped.name.Buffer[last - 1] != L'\\' && mapped.name.Buffer[last - 1] != L'/')
+        --last;
+    char event[112] = {};
+    const char *prefix = caller ? "cygheap NtCreateThreadEx caller image " :
+                                  "cygheap new thread entry image ";
+    size_t used = 0;
+    while (prefix[used] && used + 1 < sizeof(event)) { event[used] = prefix[used]; ++used; }
+    const auto chars = mapped.name.Length / sizeof(wchar_t);
+    for (size_t i = last; i < chars && used + 1 < sizeof(event); ++i) {
+        const auto c = mapped.name.Buffer[i];
+        event[used++] = c >= 0x20 && c <= 0x7e ? static_cast<char>(c) : '?';
+    }
+    event[used] = 0;
+    agent_log(state, event);
+}
+
+void trace_created_thread_stack(AgentState &state, HANDLE thread) {
+    if (!thread || !state.api.query_thread)
+        return;
+    struct ThreadBasicInformation {
+        NTSTATUS exit_status;
+        PVOID teb;
+        HANDLE process;
+        HANDLE thread;
+        ULONG_PTR affinity;
+        LONG priority;
+        LONG base_priority;
+    } info{};
+    const auto status = state.api.query_thread(thread, 0, &info, sizeof(info), nullptr);
+    agent_log(state, "cygheap new thread basic query status", static_cast<ULONG>(status));
+    if (status < 0)
+        return;
+    agent_log(state, "cygheap new thread tid", reinterpret_cast<ULONG_PTR>(info.thread));
+    agent_log(state, "cygheap new thread teb", reinterpret_cast<uintptr_t>(info.teb));
+    NT_TIB tib{};
+    if (state.api.read(current_process(), info.teb, &tib, sizeof(tib), nullptr) < 0)
+        return;
+    agent_log(state, "cygheap new thread stack base", reinterpret_cast<uintptr_t>(tib.StackBase));
+    agent_log(state, "cygheap new thread stack limit", reinterpret_cast<uintptr_t>(tib.StackLimit));
+}
 } // namespace
 
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
@@ -1280,7 +1358,8 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate(
         state.api.allocate(process, base, zero, size, type, protection);
     lock.release();
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemory pid");
-    trace_failed_fixed_reservation(state, process, base, size, type, status);
+    trace_failed_fixed_reservation(state, process, base, size, type, status, caller,
+                                   "NtAllocateVirtualMemory fixed reservation conflict pid");
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemory pid")) {
         trace_call_result(state, caller, status, base);
         agent_log(state, "cygheap snapshot allocation type", type);
@@ -1310,7 +1389,8 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_allocate_ex(
         state.api.allocate_ex(process, base, size, type, protection, parameters, count);
     lock.release();
     report_window_handoff(state, request, status, "alloc matched NtAllocateVirtualMemoryEx pid");
-    trace_failed_fixed_reservation(state, process, base, size, type, status);
+    trace_failed_fixed_reservation(state, process, base, size, type, status, caller,
+                                   "NtAllocateVirtualMemoryEx fixed reservation conflict pid");
     if (self && trace_cygheap_window(state, "cygheap occupied after NtAllocateVirtualMemoryEx pid")) {
         trace_call_result(state, caller, status, base);
         agent_log(state, "cygheap snapshot allocation type", type);
@@ -1325,8 +1405,9 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
     auto &state = g_agent_state;
     const auto caller = _ReturnAddress();
     const bool self = trace_self(state, process);
-    if (self && trace_cygheap_window(state, "cygheap occupied before NtCreateThreadEx pid"))
-        agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
+    if (self)
+        trace_cygheap_window(state, "cygheap occupied before NtCreateThreadEx pid", true,
+                             "cygheap free before NtCreateThreadEx pid");
     PlaceholderAddressLock lock(state, "create_thread", caller);
     lock.acquire_shared(process);
     const auto status = state.api.create_thread_ex(thread, access, attributes, process, start,
@@ -1336,6 +1417,12 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
         trace_call_result(state, caller, status, thread);
         agent_log(state, "cygheap snapshot new thread entry", reinterpret_cast<ULONG_PTR>(start));
         agent_log(state, "cygheap snapshot new thread requested stack reserve", max_stack);
+        trace_thread_image(state, reinterpret_cast<uintptr_t>(caller), true);
+        trace_thread_image(state, reinterpret_cast<uintptr_t>(start), false);
+        HANDLE created = nullptr;
+        if (status >= 0 && thread &&
+            state.api.read(current_process(), thread, &created, sizeof(created), nullptr) >= 0)
+            trace_created_thread_stack(state, created);
     }
     return status;
 }

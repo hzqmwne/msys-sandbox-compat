@@ -12,7 +12,8 @@ NTSTATUS install_runtime_hooks(msys_sandbox_compat::AgentState &state, uint32_t 
 bool release_diagnostic_reservation(msys_sandbox_compat::AgentState &state, PVOID volatile &reservation,
                                     volatile LONG &releasing, const char *match_event = nullptr);
 bool release_diagnostic_heap(msys_sandbox_compat::AgentState &state, const char *match_event);
-bool trace_cygheap_window(msys_sandbox_compat::AgentState &state, const char *phase, bool log_free = false);
+bool trace_cygheap_window(msys_sandbox_compat::AgentState &state, const char *phase,
+                          bool log_free = false, const char *free_phase = nullptr);
 
 struct LegacyPerlMapTrace;
 void reserve_diagnostic_placeholders(msys_sandbox_compat::AgentState &state);

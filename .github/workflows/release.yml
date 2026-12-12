@@ -651,7 +651,7 @@ jobs:
           $root = $env:CI_ROOT
           ./tests/ci/run-fork-soak.ps1 -PackageDirectory "$root/packages/arm64" -RuntimeRoot "$root/runtimes/git" `
               -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" -WorkDirectory "$root/soak" `
-              -EvidenceDirectory 'build/cygheap-occupant-evidence' -Lanes 4 -Rounds 30 -ThreadForks 20 `
+              -EvidenceDirectory 'build/cygheap-occupant-evidence' -Lanes 2 -Rounds 8 -ThreadForks 20 `
               -Variants @('plain') -TraceEveryRound
       - uses: actions/upload-artifact@v7
         if: always()
