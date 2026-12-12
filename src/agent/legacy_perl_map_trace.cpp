@@ -549,9 +549,9 @@ void report_legacy_perl_map(const AgentState &state, const LegacyPerlMapTrace &t
     line.write(state);
 }
 
-#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
 namespace {
 
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
 void begin_worker_record(TraceLine &line, const char *operation, HANDLE factory, const void *caller) {
     line.text("[legacy-perl-worker] ");
     line.text(operation);
@@ -560,6 +560,7 @@ void begin_worker_record(TraceLine &line, const char *operation, HANDLE factory,
     line.pointer("factory", factory);
     line.pointer("caller", caller);
 }
+#endif
 
 struct WorkerCaller {
     PVOID frames[14];
@@ -599,8 +600,103 @@ struct WorkerCaller {
     }
 };
 
+void report_codeview(const NativeApi &api, TraceLine &line, uintptr_t image) {
+    if (!image)
+        return;
+    auto read = [&](ULONG rva, auto &value) {
+        SIZE_T received = 0;
+        return api.read(current_process(), reinterpret_cast<void *>(image + rva), &value,
+                        sizeof(value), &received) >= 0 && received == sizeof(value);
+    };
+    IMAGE_DOS_HEADER dos{};
+    IMAGE_NT_HEADERS64 pe{};
+    if (!read(0, dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || dos.e_lfanew < 0 ||
+        !read(static_cast<ULONG>(dos.e_lfanew), pe) || pe.Signature != IMAGE_NT_SIGNATURE ||
+        pe.OptionalHeader.NumberOfRvaAndSizes <= IMAGE_DIRECTORY_ENTRY_DEBUG)
+        return;
+    line.number("stamp", pe.FileHeader.TimeDateStamp);
+    line.number("image_size", pe.OptionalHeader.SizeOfImage);
+    const auto &directory = pe.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_DEBUG];
+    for (ULONG i = 0; i < directory.Size / sizeof(IMAGE_DEBUG_DIRECTORY) && i < 32; ++i) {
+        IMAGE_DEBUG_DIRECTORY entry{};
+        ULONG cv[6]{};
+        if (!read(directory.VirtualAddress + i * static_cast<ULONG>(sizeof(entry)), entry) ||
+            entry.Type != IMAGE_DEBUG_TYPE_CODEVIEW || entry.SizeOfData < sizeof(cv) ||
+            !read(entry.AddressOfRawData, cv) || cv[0] != 0x53445352)
+            continue;
+        line.number("cv_guid_word1", cv[1]);
+        line.number("cv_guid_word2", cv[2]);
+        line.number("cv_guid_word3", cv[3]);
+        line.number("cv_guid_word4", cv[4]);
+        line.number("cv_age", cv[5]);
+        return;
+    }
+}
 } // namespace
 
+__declspec(noinline) void report_xtajit_create(AgentState &state, const void *caller, const void *entry) {
+    const auto &api = state.api;
+    MEMORY_BASIC_INFORMATION image{};
+    if (api.query_memory(current_process(), caller, 0, &image, sizeof(image), nullptr) < 0 ||
+        image.Type != MEM_IMAGE)
+        return;
+    const auto image_base = reinterpret_cast<uintptr_t>(image.AllocationBase);
+    if (reinterpret_cast<uintptr_t>(caller) != image_base + 0x115074 ||
+        reinterpret_cast<uintptr_t>(entry) != image_base + 0x33790)
+        return;
+
+    WorkerCaller stack{};
+    stack.capture(state);
+    TraceLine line;
+    line.text("[jit-create]");
+    line.pointer("pid", NtReadCurrentTebPVOID(0x40));
+    line.pointer("tid", NtReadCurrentTebPVOID(0x48));
+    line.number("qpc", legacy_map_time(api).QuadPart);
+    line.pointer("caller", caller);
+    line.pointer("entry", entry);
+    line.number("ntdll_base", state.ntdll_base);
+    line.number("xta_base", image_base);
+    mapped_name(api, line, "caller_image", reinterpret_cast<uintptr_t>(caller));
+    line.text(" ntdll");
+    report_codeview(api, line, state.ntdll_base);
+    line.text(" xtajit64se");
+    report_codeview(api, line, image_base);
+    for (const auto frame : stack.frames) {
+        if (!frame)
+            break;
+        line.text(" [");
+        line.pointer("pc", frame);
+        MEMORY_BASIC_INFORMATION region{};
+        if (api.query_memory(current_process(), frame, 0, &region, sizeof(region), nullptr) >= 0 &&
+            region.Type == MEM_IMAGE) {
+            const auto pc = reinterpret_cast<uintptr_t>(frame);
+            line.number("rva", pc - reinterpret_cast<uintptr_t>(region.AllocationBase));
+            mapped_name(api, line, "image", pc);
+        }
+        line.text(" ]");
+    }
+    line.write(state);
+}
+
+__declspec(noinline) void report_low_fixed_map(const AgentState &state, uintptr_t requested,
+                                              const PVOID *result, NTSTATUS status) {
+    const auto &api = state.api;
+    TraceLine line;
+    line.text("[jit-fixed-map]");
+    line.pointer("pid", NtReadCurrentTebPVOID(0x40));
+    line.pointer("tid", NtReadCurrentTebPVOID(0x48));
+    line.number("qpc", legacy_map_time(api).QuadPart);
+    line.number("requested", requested);
+    line.status("status", status);
+    uintptr_t mapped = 0;
+    if (status >= 0 && api.read(current_process(), result, &mapped, sizeof(mapped), nullptr) >= 0) {
+        line.number("mapped", mapped);
+        mapped_name(api, line, "image", mapped);
+    }
+    line.write(state);
+}
+
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_WORKERS
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_legacy_create_factory(
     PHANDLE factory, ACCESS_MASK access, POBJECT_ATTRIBUTES attributes, HANDLE completion,
     HANDLE process, PVOID start, PVOID parameter, ULONG max_threads, SIZE_T stack_reserve,

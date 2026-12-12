@@ -1437,6 +1437,10 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
     const auto status = state.api.create_thread_ex(thread, access, attributes, process, start,
                                                    argument, flags, zero, stack, max_stack, parameters);
     lock.release();
+#ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+    if (record_start && mode == DiagnosticHeapHandoff::three_windows && status >= 0)
+        report_xtajit_create(state, caller, start);
+#endif
     const bool occupied = self && trace_cygheap_window(state, "cygheap occupied after NtCreateThreadEx pid");
     if (occupied || record_start) {
         const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
@@ -1553,6 +1557,13 @@ NTSTATUS map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, S
         if (self && trace_cygheap_window(state, "cygheap occupied before NtMapViewOfSection pid"))
             agent_log(state, "cygheap snapshot next syscall caller", reinterpret_cast<ULONG_PTR>(caller));
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        uintptr_t low_fixed_base = 0;
+        if (self && base && state.diagnostic_heap_handoff == DiagnosticHeapHandoff::three_windows) {
+            uintptr_t requested = 0;
+            if (api.read(current_process(), base, &requested, sizeof(requested), nullptr) >= 0 &&
+                requested >= msys_heap_base && requested < 0x800000000ULL)
+                low_fixed_base = requested;
+        }
         if (trace && !trace->retried) {
             legacy_map_args(api, trace->input, base, size, offset);
             legacy_map_vad(api, trace->before);
@@ -1582,6 +1593,8 @@ NTSTATUS map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero, S
         const auto status = invoke(api);
         lock.release();
 #ifdef MSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP
+        if (low_fixed_base)
+            report_low_fixed_map(state, low_fixed_base, base, status);
         if (trace) {
             const auto returned = legacy_map_time(api);
             if (trace->retried) {

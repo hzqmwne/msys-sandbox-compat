@@ -65,6 +65,9 @@ void legacy_map_vad(const msys_sandbox_compat::NativeApi &api, LegacyPerlMapTrac
 void legacy_map_args(const msys_sandbox_compat::NativeApi &api, LegacyPerlMapTrace::Attempt &args,
                      PVOID *base, PSIZE_T size, PLARGE_INTEGER offset);
 void report_legacy_perl_map(const msys_sandbox_compat::AgentState &state, const LegacyPerlMapTrace &trace);
+void report_xtajit_create(msys_sandbox_compat::AgentState &state, const void *caller, const void *entry);
+void report_low_fixed_map(const msys_sandbox_compat::AgentState &state, uintptr_t requested,
+                          const PVOID *result, NTSTATUS status);
 #ifdef MSYS_SANDBOX_COMPAT_GUARD_PLACEHOLDER_HANDOFF
 void report_handoff_wait(const msys_sandbox_compat::AgentState &state, const char *site,
                          const void *caller, bool writer,
