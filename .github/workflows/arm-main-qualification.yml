@@ -1,0 +1,159 @@
+name: Arm main qualification
+
+on:
+  push:
+    branches: [codex/qualify-main-fe5a41e]
+
+permissions:
+  contents: read
+
+env:
+  PRODUCT_SHA: 'fe5a41e2b2fa2208f6bf99bce9ea707fa1960e7c'
+
+jobs:
+  build:
+    name: Build AMD64 and ARM64 packages with three agents
+    runs-on: windows-11-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ env.PRODUCT_SHA }}
+          persist-credentials: false
+      - name: Build and inventory the exact product checkout
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          function Invoke-CMake {
+              & cmake @args
+              if ($LASTEXITCODE) { throw "CMake failed with exit code $LASTEXITCODE" }
+          }
+
+          $source = (git rev-parse HEAD).Trim()
+          if ($LASTEXITCODE -or $source -cne $env:PRODUCT_SHA) { throw 'Unexpected product checkout' }
+          $root = Join-Path $env:GITHUB_WORKSPACE 'build/arm-qualification'
+          $agents = Join-Path $root 'agents'
+          $artifact = Join-Path $root 'candidate'
+          $generator = 'Visual Studio 18 2026'
+          New-Item -ItemType Directory -Path $agents,$artifact -Force | Out-Null
+          $platforms = [ordered]@{x64='x64'; arm64='ARM64'; arm64ec='ARM64EC'}
+          foreach ($abi in $platforms.Keys) {
+              $dir = Join-Path $root $abi
+              Invoke-CMake -S . -B $dir -G $generator -A $platforms[$abi] -T host=ARM64
+              Invoke-CMake --build $dir --config Release --parallel --target msys-sandbox-compat-agent
+              Copy-Item -LiteralPath "$dir/bin/msys-sandbox-compat-agent.dll" -Destination "$agents/agent-$abi.dll"
+          }
+          foreach ($abi in 'arm64','x64') {
+              $dir = Join-Path $root $abi
+              $package = Join-Path $artifact "packages/$abi"
+              Invoke-CMake -S . -B $dir "-DMSYS_SANDBOX_COMPAT_AGENT_SET=$agents" -DBUILD_TESTING=ON -DMSYS_SANDBOX_COMPAT_BUILD_TOOLS=ON
+              Invoke-CMake --build $dir --config Release --parallel --target msys-sandbox-compat-shim psec-run native-bridge
+              Invoke-CMake --install $dir --config Release --prefix $package --component Runtime
+          }
+          $source | Set-Content -LiteralPath "$artifact/source.txt" -Encoding ascii
+          $arm = Join-Path $root 'arm64'
+          $bridge = Join-Path $artifact 'fixtures/arm64/tests/bin'
+          New-Item -ItemType Directory -Path $bridge -Force | Out-Null
+          Copy-Item -LiteralPath "$arm/tests/bin/native-bridge.exe" -Destination $bridge
+
+          $soak = Join-Path $artifact 'soak'
+          New-Item -ItemType Directory -Path "$soak/bin" -Force | Out-Null
+          Copy-Item -LiteralPath "$arm/bin/msys-sandbox-compat-shim.exe","$arm/tools/psec-run.exe","$arm/tests/bin/native-bridge.exe" -Destination "$soak/bin"
+          $source | Set-Content -LiteralPath "$soak/source.txt" -Encoding ascii
+          Get-ChildItem -File "$soak/bin" | Get-FileHash | Export-Csv -LiteralPath "$soak/binaries.csv" -NoTypeInformation
+          Get-ChildItem -File $agents | Get-FileHash | Export-Csv -LiteralPath "$soak/agents.csv" -NoTypeInformation
+      - uses: actions/upload-artifact@v7
+        with:
+          name: arm-qualification-candidate
+          path: build/arm-qualification/candidate
+          if-no-files-found: error
+
+  regression:
+    name: Arm regression / ${{ matrix.case }}
+    runs-on: windows-11-arm
+    needs: build
+    timeout-minutes: 18
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [native-arm64, emulated-x64-mixed]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: arm-qualification-candidate
+          path: build/arm-qualification-candidate
+      - name: Prepare official x64 MSYS2
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MSYS
+          location: C:/arm-qualification-msys
+          platform-check-severity: warn
+          update: true
+          install: perl
+      - name: Check installed packages and relay through AMD64 MSYS2
+        shell: pwsh
+        env:
+          CASE: ${{ matrix.case }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Resolve-Path 'build/arm-qualification-candidate').Path
+          $arm = Join-Path $root 'packages/arm64'
+          $abi = if ($env:CASE -eq 'native-arm64') { 'arm64' } else { 'x64' }
+          $package = Join-Path $root "packages/$abi"
+          $source = (Get-Content -LiteralPath "$root/source.txt" -Raw).Trim()
+          if ($source -cne $env:PRODUCT_SHA) { throw 'Unexpected candidate source' }
+          Write-Host "Product $source / $env:CASE / Windows $([Environment]::OSVersion.Version)"
+          & "$env:MSYS_ROOT/usr/bin/pacman.exe" -Q msys2-runtime bash perl
+          if ($LASTEXITCODE) { throw 'Cannot identify MSYS2 packages' }
+          $version = '0.2.0'
+          ./tests/release.ps1 -PackageDirectory $package -Version $version -RuntimeOnly -RuntimeRoot $env:MSYS_ROOT
+          if ($abi -eq 'arm64') {
+              ./tests/release.ps1 -PackageDirectory $package -Version $version -RuntimeOnly -RuntimeRoot $env:MSYS_ROOT -Psec
+          } else {
+              $work = New-Item -ItemType Directory -Path "C:/arm-mixed-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+              $mixed = @{BuildRoot=$root; GitRoot=$env:MSYS_ROOT; WorkDirectory=$work.FullName}
+              ./tests/ci/run-mixed-arm.ps1 @mixed -EvidenceDirectory 'build/arm-regression/ordinary'
+              ./tests/ci/run-mixed-arm.ps1 @mixed -EvidenceDirectory 'build/arm-regression/psec' -PsecLauncher "$arm/bin/psec-run.exe"
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm-regression-${{ matrix.case }}
+          path: build/arm-regression
+          if-no-files-found: ignore
+
+  soak:
+    name: Native PSEC / legacy Git / shard ${{ matrix.shard }}
+    runs-on: windows-11-arm
+    needs: build
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: arm-qualification-candidate
+          path: build/arm-qualification-candidate
+      - name: Run the pinned legacy Git fork workload
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $work = Join-Path "$env:SystemDrive/" "arm-qualification-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          New-Item -ItemType Directory -Path $work | Out-Null
+          ./tests/ci/run-arm-refactor-soak.ps1 -PackageDirectory 'build/arm-qualification-candidate/soak' -WorkDirectory $work -EvidenceDirectory 'build/arm-qualification-evidence' -ExpectedSource $env:PRODUCT_SHA
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: arm-qualification-soak-${{ matrix.shard }}
+          path: build/arm-qualification-evidence
+          if-no-files-found: warn
