@@ -1,0 +1,55 @@
+name: Official Git for Windows release workload
+
+on:
+  workflow_call:
+    inputs:
+      full:
+        type: boolean
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  workload:
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 12
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: windows-2025
+            abi: x64
+          - runner: windows-11-arm
+            abi: arm64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: build/git-release/candidate
+      - name: Check the stock Git release with the installed shim
+        shell: pwsh
+        env:
+          ABI: ${{ matrix.abi }}
+          REPETITIONS: ${{ inputs.full && 5 || 2 }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Resolve-Path 'build/git-release').Path
+          ./tests/ci/unpack-windows-packages.ps1 -CandidateDirectory "$root/candidate" -PackageRoot "$root/packages" -Architecture $env:ABI
+          $runtime = ./tests/ci/install-git-for-windows.ps1 -Root "$env:RUNNER_TEMP/git-release"
+          $work = "C:/shim-git-release-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $options = @{
+              PackageDirectory="$root/packages/$env:ABI"; RuntimeRoot=$runtime
+              WorkDirectory=$work; EvidenceDirectory="$root/evidence"
+              Repetitions=[int]$env:REPETITIONS; Psec=($env:ABI -eq 'arm64')
+          }
+          ./tests/ci/run-git-release.ps1 @options
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: git-release-workload-${{ matrix.abi }}
+          path: build/git-release/evidence
+          if-no-files-found: warn

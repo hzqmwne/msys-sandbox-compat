@@ -1,0 +1,135 @@
+name: Official MSYS2 workloads
+
+on:
+  workflow_call:
+    inputs:
+      suite:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+env:
+  UPSTREAM_REF: 226d005ca5821c577e4a9c1c4dd167a69a1e6cb4
+
+jobs:
+  metadata:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      packages: ${{ steps.msys.outputs.packages }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          repository: msys2/msys2-tests
+          ref: ${{ env.UPSTREAM_REF }}
+          persist-credentials: false
+      - id: matrix
+        uses: ./gha-matrix-gen
+      - id: msys
+        shell: python
+        env:
+          MATRIX: ${{ steps.matrix.outputs.matrix }}
+        run: |
+          import json
+          import os
+
+          entry, = [item for item in json.loads(os.environ["MATRIX"]) if item["name"] == "MSYS-gcc"]
+          with open(os.environ["GITHUB_OUTPUT"], "a", encoding="utf-8") as output:
+              print(f"packages={entry['packages']}", file=output)
+
+  workloads:
+    name: MSYS2 / ${{ matrix.task }} / ${{ matrix.runner }}
+    needs: metadata
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 70
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(inputs.suite == 'upstream-msys2' && '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"}]' || inputs.suite == 'msys2-build' && '[{"task":"build","runner":"windows-11-arm","abi":"arm64"}]' || '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"},{"task":"build","runner":"windows-11-arm","abi":"arm64"}]') }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: matrix.task == 'upstream'
+        with:
+          repository: msys2/msys2-tests
+          ref: ${{ env.UPSTREAM_REF }}
+          path: build/msys2-tests
+          persist-credentials: false
+      - uses: actions/checkout@v7
+        if: matrix.task == 'build'
+        with:
+          repository: msys2/MSYS2-packages
+          ref: 21bfc351a0c20d4f7dd2c564456d99ed69395a18
+          path: build/msys2-packages
+          sparse-checkout: m4
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: build/msys2-workloads/candidate
+      - uses: actions/download-artifact@v8
+        if: matrix.abi == 'x64'
+        with:
+          name: compatibility-fixtures
+          path: build/msys2-workloads/fixtures
+      - name: Prepare x64 MSYS2 and compilers
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MSYS
+          location: C:/shim-workload-msys2
+          platform-check-severity: warn
+          update: true
+          install: ${{ matrix.task == 'upstream' && needs.metadata.outputs.packages || 'perl base-devel autotools gcc libiconv-devel' }}
+      - name: Verify candidate package and prepare work directories
+        shell: pwsh
+        env:
+          ABI: ${{ matrix.abi }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Resolve-Path 'build/msys2-workloads').Path
+          ./tests/ci/unpack-windows-packages.ps1 -CandidateDirectory "$root/candidate" -PackageRoot "$root/packages" -Architecture $env:ABI
+          New-Item -ItemType Directory -Path "$root/fixtures/$env:ABI/bin" -Force | Out-Null
+          $work = (New-Item -ItemType Directory -Path "C:/shim-workloads-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT").FullName
+          "CI_ROOT=$root" >> $env:GITHUB_ENV
+          "CI_WORK=$work" >> $env:GITHUB_ENV
+      - name: Run official MSYS-gcc integration tests
+        if: matrix.task == 'upstream'
+        shell: pwsh
+        env:
+          ABI: ${{ matrix.abi }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+          CC: gcc
+          CXX: g++
+          FC: gfortran
+        run: |
+          $mode = if ($env:ABI -eq 'arm64') { 'Psec' } else { 'Token' }
+          $options = @{
+              PackageDirectory="$env:CI_ROOT/packages/$env:ABI"; BinaryDirectory="$env:CI_ROOT/fixtures/$env:ABI/bin"
+              RuntimeRoot=$env:MSYS_ROOT; WorkDirectory=$env:CI_WORK; Mode=$mode
+              SuiteDirectory='build/msys2-tests'; EvidenceDirectory='build/msys2-workloads/evidence/upstream'
+          }
+          ./tests/ci/run-msys2-tests.ps1 @options
+      - name: Build and execute the official MSYS2 m4 package
+        if: matrix.task == 'build'
+        shell: pwsh
+        env:
+          ABI: ${{ matrix.abi }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $options = @{
+              PackageDirectory="$env:CI_ROOT/packages/arm64"; RuntimeRoot=$env:MSYS_ROOT
+              WorkDirectory=$env:CI_WORK; RecipeDirectory='build/msys2-packages/m4'
+              EvidenceDirectory='build/msys2-workloads/evidence/build'
+          }
+          ./tests/ci/run-msys2-package.ps1 @options
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: msys2-workloads-${{ matrix.task }}-${{ matrix.abi }}
+          path: build/msys2-workloads/evidence
+          if-no-files-found: warn

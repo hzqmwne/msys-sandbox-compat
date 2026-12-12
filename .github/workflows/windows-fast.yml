@@ -1,0 +1,109 @@
+name: Windows fast checks
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  x64-core:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Build and run core x64 checks
+        shell: pwsh
+        run: |
+          ./build.ps1 -Configuration Release -Tests -Tools
+          . ./tools/msvc-env.ps1
+          & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build --output-on-failure --no-tests=error -R '^(ordinary\.startup|token\.(WriteRestricted|FullRestricted)|serial-loader\..*|loader-heap\.handoff|identify|object-security|inline-hook|stream-write|conpty-input)$'
+          exit $LASTEXITCODE
+
+  package-smoke:
+    name: Package smoke / ${{ matrix.case }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - case: x64-native
+            runner: windows-2025
+            abi: x64
+          - case: arm64-native
+            runner: windows-11-arm
+            abi: arm64
+          - case: x64-on-arm
+            runner: windows-11-arm
+            abi: x64
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: build/fast/candidate
+      - uses: actions/download-artifact@v8
+        if: matrix.case == 'x64-on-arm'
+        with:
+          name: compatibility-fixtures
+          path: build/fast/fixtures
+      - name: Prepare official x64 MSYS2
+        if: matrix.runner == 'windows-11-arm'
+        id: msys2
+        uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
+        with:
+          msystem: MSYS
+          location: C:/shim-smoke-msys2
+          platform-check-severity: warn
+          update: true
+          install: perl
+      - name: Exercise the installed package
+        shell: pwsh
+        env:
+          CI_CASE: ${{ matrix.case }}
+          CI_ABI: ${{ matrix.abi }}
+          MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Resolve-Path 'build/fast').Path
+          $candidate = Join-Path $root 'candidate'
+          $packages = Join-Path $root 'packages'
+          ./tests/ci/unpack-windows-packages.ps1 -CandidateDirectory $candidate -PackageRoot $packages
+          $version = (Get-Content -LiteralPath "$candidate/version.txt" -Raw).Trim()
+          $runtime = if ($env:CI_CASE -eq 'x64-native') { 'C:/Program Files/Git' } else { $env:MSYS_ROOT }
+          $package = Join-Path $packages $env:CI_ABI
+          ./tests/release.ps1 -PackageDirectory $package -Version $version -RuntimeOnly -RuntimeRoot $runtime
+          if ($env:CI_CASE -eq 'arm64-native') {
+              ./tests/release.ps1 -PackageDirectory $package -Version $version -RuntimeOnly -RuntimeRoot $runtime -Psec
+          }
+          if ($env:CI_CASE -eq 'x64-on-arm') {
+              $work = (New-Item -ItemType Directory -Path "C:/shim-mixed-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT").FullName
+              $mixed = @{ BuildRoot=$root; GitRoot=$runtime; WorkDirectory=$work }
+              ./tests/ci/run-mixed-arm.ps1 @mixed -EvidenceDirectory 'build/fast/evidence/ordinary'
+              ./tests/ci/run-mixed-arm.ps1 @mixed -EvidenceDirectory 'build/fast/evidence/psec' -PsecLauncher "$packages/arm64/bin/psec-run.exe"
+          }
+      - uses: actions/upload-artifact@v7
+        if: always() && matrix.case == 'x64-on-arm'
+        with:
+          name: windows-mixed-relay
+          path: build/fast/evidence
+          if-no-files-found: warn
+
+  git-coexistence:
+    uses: ./.github/workflows/git-for-windows-smoke.yml
+    with:
+      candidate-artifact: runtime-candidates
+
+  arm-fork:
+    uses: ./.github/workflows/windows-arm-fork.yml
+    with:
+      shards: 1
+      lanes: 2
+      rounds: 12
+      thread-forks: 20
+      evidence-prefix: arm-fork-smoke

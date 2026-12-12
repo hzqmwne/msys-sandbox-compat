@@ -1,0 +1,78 @@
+name: Windows qualification
+
+on:
+  workflow_dispatch:
+    inputs:
+      suite:
+        type: choice
+        options: [release-preflight, all, upstream-msys2, git-release, msys2-build, fork-soak]
+        default: release-preflight
+      shards:
+        type: number
+        default: 8
+      lanes:
+        type: number
+        default: 4
+      rounds:
+        type: number
+        default: 96
+      thread_forks:
+        type: number
+        default: 20
+
+permissions:
+  contents: read
+
+jobs:
+  candidates:
+    uses: ./.github/workflows/windows-candidates.yml
+
+  fast:
+    if: inputs.suite == 'release-preflight' || inputs.suite == 'all'
+    needs: candidates
+    uses: ./.github/workflows/windows-fast.yml
+
+  msys2:
+    if: inputs.suite == 'release-preflight' || inputs.suite == 'all' || inputs.suite == 'upstream-msys2' || inputs.suite == 'msys2-build'
+    needs: candidates
+    uses: ./.github/workflows/windows-msys2-workloads.yml
+    with:
+      suite: ${{ inputs.suite }}
+
+  git:
+    if: inputs.suite == 'release-preflight' || inputs.suite == 'all' || inputs.suite == 'git-release'
+    needs: candidates
+    uses: ./.github/workflows/windows-git-release.yml
+    with:
+      full: ${{ inputs.suite != 'release-preflight' }}
+
+  fork:
+    if: inputs.suite == 'release-preflight' || inputs.suite == 'all' || inputs.suite == 'fork-soak'
+    needs: candidates
+    uses: ./.github/workflows/windows-arm-fork.yml
+    with:
+      shards: ${{ inputs.suite == 'release-preflight' && 8 || inputs.shards }}
+      lanes: ${{ inputs.suite == 'release-preflight' && 4 || inputs.lanes }}
+      rounds: ${{ inputs.suite == 'release-preflight' && 96 || inputs.rounds }}
+      thread-forks: ${{ inputs.suite == 'release-preflight' && 20 || inputs.thread_forks }}
+      evidence-prefix: arm-fork-qualification
+
+  release-assets:
+    if: inputs.suite == 'release-preflight'
+    needs: [fast, msys2, git, fork]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: candidates
+      - run: bash tests/ci/prepare-release-assets.sh candidates release
+      - uses: actions/upload-artifact@v7
+        with:
+          name: release-preflight
+          path: release
+          if-no-files-found: error

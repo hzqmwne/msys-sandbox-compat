@@ -1,7 +1,8 @@
 #requires -Version 5.1
 param(
     [string]$RuntimeRoot = 'C:\Program Files\Git',
-    [string]$BinaryDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'build\bin')
+    [string]$BinaryDirectory = (Join-Path (Split-Path $PSScriptRoot -Parent) 'build\bin'),
+    [switch]$RequireCoexistence
 )
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'common.ps1')
@@ -22,6 +23,9 @@ Copy-Item -LiteralPath (Join-Path $binaries $shim),(Join-Path $fixtures 'native-
 $sourceBin = Split-Path $runtime.Bash -Parent
 foreach ($file in 'bash.exe','cat.exe','msys-2.0.dll','msys-intl-8.dll','msys-iconv-2.dll') {
     Copy-Item -LiteralPath (Join-Path $sourceBin $file) -Destination $usrBin
+}
+if ($RequireCoexistence) {
+    Copy-Item -LiteralPath (Join-Path $sourceBin 'sleep.exe') -Destination $usrBin
 }
 $denied = Join-Path $work 'denied.txt'
 [IO.File]::WriteAllText($denied, 'fixture canary')
@@ -67,13 +71,62 @@ try {
     Set-FixtureAcl $denied @('/inheritance:r')
 
     $bash = @((Join-Path $usrBin 'bash.exe'),'--noprofile','--norc','./smoke.sh')
-    $raw = Invoke-AppContainerCase 'raw' $bash
     $compat = @((Join-Path $stage $shim),'--log-level=trace','--terminal=inherit','--')
-    $result = Invoke-AppContainerCase 'shim' ($compat + $bash)
+    if ($RequireCoexistence) {
+        $hold = @'
+set -eu
+echo RAW-BASH-READY
+for ((attempt=0; attempt<200; attempt++)); do
+    if test -f ./raw-continue; then . ./smoke.sh; fi
+    /usr/bin/sleep 0.1
+done
+exit 90
+'@
+        $rawArgs = @('run', $profile, $bash[0], '--noprofile', '--norc', '-c', $hold)
+        $info = New-TestProcessInfo $runner $rawArgs $work
+        $info.RedirectStandardInput = $true
+        $process = [Diagnostics.Process]::Start($info)
+        try {
+            $stderr = $process.StandardError.ReadToEndAsync()
+            $ready = $process.StandardOutput.ReadLineAsync()
+            if (!$ready.Wait(10000) -or $ready.GetAwaiter().GetResult() -cne 'RAW-BASH-READY') {
+                if (!$process.WaitForExit(1000)) { throw "Raw Bash did not reach the barrier. Evidence: $stage" }
+                [IO.File]::WriteAllText((Join-Path $stage 'raw.stderr.txt'), $stderr.GetAwaiter().GetResult())
+                throw "Raw Bash stopped before the barrier (exit=$($process.ExitCode)). Evidence: $stage"
+            }
+            # Keep the unmodified runtime active in the same profile while the shim starts.
+            $result = Invoke-AppContainerCase 'shim' ($compat + $bash)
+            $stdout = $process.StandardOutput.ReadToEndAsync()
+            if ($process.HasExited) { throw "Raw Bash exited while the shim was active. Evidence: $stage" }
+            [IO.File]::WriteAllText((Join-Path $work 'raw-continue'), '')
+            if (!$process.WaitForExit(30000)) { throw "Raw Bash did not finish. Evidence: $stage" }
+            $raw = [pscustomobject]@{
+                ExitCode = $process.ExitCode
+                Output = $stdout.GetAwaiter().GetResult()
+                Error = $stderr.GetAwaiter().GetResult()
+            }
+            Save-TestOutput $raw $stage 'raw'
+            Write-TestJson (Join-Path $stage 'raw.json') @{ExitCode=$raw.ExitCode}
+        } finally {
+            Stop-TestProcess $process
+            $process.Dispose()
+        }
+        if ($raw.ExitCode -ne 37 -or $raw.Output -cne $result.Output -or
+            $raw.Error -notmatch '(?m)^cat: denied\.txt: Permission denied\r?$' -or
+            $result.Error -notmatch '(?m)^cat: denied\.txt: Permission denied\r?$') {
+            throw "Raw and shimmed AppContainer workloads diverged (raw=$($raw.ExitCode), shim=$($result.ExitCode)). Evidence: $stage"
+        }
+    } else {
+        $raw = Invoke-AppContainerCase 'raw' $bash
+        $result = Invoke-AppContainerCase 'shim' ($compat + $bash)
+    }
     if ($result.ExitCode -ne 37 -or $result.Output -notmatch '(?m)^APPCONTAINER-SMOKE-PASS\r?$' -or
         $result.Output -notmatch '(?m)^appcontainer=1\r?$' -or
         $result.Output -notmatch 'allowed-read-error=0 denied-read-error=5') {
         throw "AppContainer smoke exit=$($result.ExitCode), raw=$($raw.ExitCode). Evidence: $stage`n$($result.Output)$($result.Error)"
+    }
+    if ($RequireCoexistence) {
+        Write-Output 'APPCONTAINER-COEXISTENCE-PASS: raw Bash remained active while the shim ran in the same profile'
     }
     Write-Output "APPCONTAINER-SMOKE-PASS runtime=$($runtime.Root) raw=$($raw.ExitCode) shim=37 evidence=$stage"
 } finally {

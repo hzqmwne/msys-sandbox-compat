@@ -1,0 +1,64 @@
+name: Git for Windows coexistence
+
+on:
+  workflow_call:
+    inputs:
+      candidate-artifact:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  coexistence:
+    name: Git for Windows 2.98 / ${{ matrix.runner }}
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 10
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [windows-2025, windows-11-arm]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: ${{ inputs.candidate-artifact }}
+          path: build/git-coexistence-candidate
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-fixtures
+          path: build/git-coexistence-candidate/fixtures
+      - name: Verify and unpack the upstream PortableGit release
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $git = ./tests/ci/install-git-for-windows.ps1 -Root "$env:RUNNER_TEMP/git-for-windows-coexistence"
+          & "$git/cmd/git.exe" --version
+          if ($LASTEXITCODE) { throw 'PortableGit command launcher failed' }
+          "GIT_COEXISTENCE_ROOT=$git" >> $env:GITHUB_ENV
+      - name: Verify ordinary startup and AppContainer coexistence
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $candidate = (Resolve-Path 'build/git-coexistence-candidate').Path
+          $packages = Join-Path $candidate 'packages'
+          ./tests/ci/unpack-windows-packages.ps1 -CandidateDirectory $candidate -PackageRoot $packages -Architecture x64
+          $package = Join-Path $packages 'x64'
+          $version = (Get-Content -LiteralPath "$candidate/version.txt" -Raw).Trim()
+          ./tests/release.ps1 -PackageDirectory $package -Version $version -RuntimeOnly -RuntimeRoot $env:GIT_COEXISTENCE_ROOT
+          Copy-Item -LiteralPath "$candidate/fixtures/x64/tests" -Destination "$package/tests" -Recurse
+          foreach ($engine in 'powershell.exe','pwsh.exe') {
+              & $engine -NoProfile -ExecutionPolicy Bypass -File ./tests/appcontainer.ps1 -RuntimeRoot $env:GIT_COEXISTENCE_ROOT -BinaryDirectory "$package/bin" -RequireCoexistence
+              if ($LASTEXITCODE) { throw "Coexistence check failed in $engine" }
+          }
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: git-coexistence-${{ matrix.runner }}
+          path: |
+            build/git-coexistence-candidate/packages/x64/msys-compat-ci.*/raw.*
+            build/git-coexistence-candidate/packages/x64/msys-compat-ci.*/shim.*
+          if-no-files-found: warn

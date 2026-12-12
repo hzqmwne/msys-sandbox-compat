@@ -26,7 +26,14 @@ function Get-TestRuntime([string]$Root) {
     if (!(Test-Path -LiteralPath $dll -PathType Leaf) -or !(Test-Path -LiteralPath $bash -PathType Leaf)) {
         throw "No supported runtime and Bash under $Root"
     }
-    return [pscustomobject]@{Root=$Root; Dll=$dll; Bash=$bash; Kind=$kind}
+    return [pscustomobject]@{Root=$Root; Bin=$bin; Dll=$dll; Bash=$bash; Kind=$kind}
+}
+
+function New-TestWorkDirectory([string]$Name, [string]$Parent) {
+    $base = (New-Item -ItemType Directory -Force -Path $Parent).FullName
+    $state = Join-Path $base ($Name + '-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $state,"$state/tmp","$state/home" | Out-Null
+    return $state
 }
 
 # Shared process setup for the isolation integration suites.
@@ -82,12 +89,16 @@ function Save-TestOutput($Result, [string]$Directory, [string]$Name) {
 
 # This stages only test files; the test runner establishes their initial ACLs.
 # Production launchers never use this fixture setup.
-function Initialize-RestrictedTestFiles([string]$BinaryDirectory, [string]$WorkingDirectory) {
+function Initialize-RestrictedTestFiles([string]$BinaryDirectory, [string]$WorkingDirectory, [string]$PackagedShim) {
     $readonly = Join-Path $WorkingDirectory 'readonly'
     New-Item -ItemType Directory -Force $readonly | Out-Null
     [IO.File]::WriteAllText((Join-Path $WorkingDirectory '.restricted-fixture'),'test-only')
-    foreach ($name in @('msys-sandbox-compat.exe','msys-sandbox-compat-agent.dll')) {
-        Copy-Item -LiteralPath (Join-Path $BinaryDirectory $name) -Destination $readonly
+    if ($PackagedShim) {
+        Copy-Item -LiteralPath $PackagedShim -Destination (Join-Path $readonly 'msys-sandbox-compat.exe')
+    } else {
+        foreach ($name in 'msys-sandbox-compat.exe','msys-sandbox-compat-agent.dll') {
+            Copy-Item -LiteralPath (Join-Path $BinaryDirectory $name) -Destination $readonly
+        }
     }
     $fixtures = Get-TestFixtureDirectory $BinaryDirectory
     foreach ($name in @('native-bridge.exe','restricted-run.exe')) {

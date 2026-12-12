@@ -1,0 +1,22 @@
+name: Windows CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  candidates:
+    uses: ./.github/workflows/windows-candidates.yml
+  fast:
+    needs: candidates
+    uses: ./.github/workflows/windows-fast.yml

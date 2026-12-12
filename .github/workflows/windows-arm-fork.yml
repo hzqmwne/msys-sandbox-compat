@@ -1,0 +1,88 @@
+name: Windows Arm PSEC fork
+
+on:
+  workflow_call:
+    inputs:
+      shards:
+        type: number
+        required: true
+      lanes:
+        type: number
+        required: true
+      rounds:
+        type: number
+        required: true
+      thread-forks:
+        type: number
+        required: true
+      evidence-prefix:
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 2
+    outputs:
+      shards: ${{ steps.plan.outputs.shards }}
+    steps:
+      - id: plan
+        shell: bash
+        env:
+          SHARDS: ${{ inputs.shards }}
+        run: |
+          set -euo pipefail
+          [[ "$SHARDS" =~ ^([1-9]|1[0-6])$ ]]
+          printf 'shards=[%s]\n' "$(seq -s, 1 "$SHARDS")" >> "$GITHUB_OUTPUT"
+
+  soak:
+    needs: plan
+    name: Native PSEC / legacy Git / shard ${{ matrix.shard }}
+    runs-on: windows-11-arm
+    timeout-minutes: ${{ inputs.rounds <= 12 && inputs.thread-forks <= 20 && 12 || 65 }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.plan.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: build/arm-soak/candidate
+      - uses: actions/download-artifact@v8
+        with:
+          name: compatibility-fixtures
+          path: build/arm-soak/fixtures
+      - name: Run the pinned legacy Git fork workload
+        shell: pwsh
+        env:
+          SHARD: ${{ matrix.shard }}
+          LANES: ${{ inputs.lanes }}
+          ROUNDS: ${{ inputs.rounds }}
+          THREAD_FORKS: ${{ inputs.thread-forks }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Resolve-Path 'build/arm-soak').Path
+          $candidate = Join-Path $root 'candidate'
+          ./tests/ci/unpack-windows-packages.ps1 -CandidateDirectory $candidate -PackageRoot "$root/packages" -Architecture arm64
+          $work = (New-Item -ItemType Directory -Path "C:/shim-soak-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT").FullName
+          $arguments = @{
+              CandidateDirectory=$candidate; PackageDirectory="$root/packages/arm64"
+              NativeBridge="$root/fixtures/arm64/tests/bin/native-bridge.exe"
+              WorkDirectory=$work; EvidenceDirectory="$root/evidence"
+              CompareRaw=($env:SHARD -eq '1')
+              Lanes=[int]$env:LANES; Rounds=[int]$env:ROUNDS; ThreadForks=[int]$env:THREAD_FORKS
+          }
+          ./tests/ci/run-arm-fork-soak.ps1 @arguments
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: ${{ inputs.evidence-prefix }}-${{ matrix.shard }}
+          path: build/arm-soak/evidence
+          if-no-files-found: warn

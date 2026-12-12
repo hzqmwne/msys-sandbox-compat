@@ -1,0 +1,31 @@
+name: Windows candidates
+
+on:
+  workflow_call:
+
+permissions:
+  contents: read
+
+jobs:
+  build-packages:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - name: Cross-build and package x64 and ARM64
+        shell: pwsh
+        run: ./tests/ci/build-windows-packages.ps1
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime-candidates
+          path: |
+            build/ci/candidate/*.zip
+            build/ci/candidate/*.txt
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v7
+        with:
+          name: compatibility-fixtures
+          path: build/ci/candidate/fixtures
+          if-no-files-found: error

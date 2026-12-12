@@ -10,56 +10,71 @@ permissions:
 
 concurrency:
   group: release-${{ github.ref }}
+  cancel-in-progress: false
 
 jobs:
-  build:
-    runs-on: windows-2025
-    timeout-minutes: 15
+  rehearsal-candidates:
+    if: github.event_name == 'workflow_dispatch'
+    uses: ./.github/workflows/windows-candidates.yml
+
+  rehearsal:
+    if: github.event_name == 'workflow_dispatch'
+    needs: rehearsal-candidates
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v7
         with:
           persist-credentials: false
-      - name: Build Release
-        run: .\build.ps1 -Configuration Release -Tests -Tools
-      - name: Run unit and Windows integration tests
-        run: |
-          . .\tools\msvc-env.ps1
-          & (Join-Path (Split-Path $cmake) 'ctest.exe') --test-dir build --output-on-failure --no-tests=error -R '^(identify|object-security|inline-hook|stream-write|conpty-input|ordinary\.startup|token\.FullRestricted)$'
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-      - name: Package and smoke-test the release
-        run: |
-          . .\tools\msvc-env.ps1
-          $package = 'build/release-package'
-          & $cmake --install build --prefix $package --component Runtime
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
-          $version = (& (Join-Path $package 'bin/msys-sandbox-compat-shim.exe') --version).Trim()
-          if ($LASTEXITCODE -or $version -notmatch '^\d+\.\d+\.\d+$') { throw 'Invalid shim version' }
-          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_NAME -cne "v$version") {
-            throw "Tag $env:GITHUB_REF_NAME does not match shim version $version"
-          }
-
-          $output = New-Item -ItemType Directory -Force build/release
-          $zip = Join-Path $output.FullName "msys-sandbox-compat-v$version-windows-x64.zip"
-          Compress-Archive -Path (Join-Path $package '*') -DestinationPath $zip
-          Expand-Archive -LiteralPath $zip -DestinationPath build/release-smoke
-          .\tests\release.ps1 -PackageDirectory build/release-smoke -Version $version -RuntimeOnly
-          Copy-Item -Path build/release-smoke/bin/*.exe -Destination $output.FullName
-          Get-ChildItem -LiteralPath $output.FullName -File | Sort-Object Name | ForEach-Object {
-            '{0}  {1}' -f (Get-FileHash -LiteralPath $_.FullName -Algorithm SHA256).Hash.ToLowerInvariant(), $_.Name
-          } | Set-Content -LiteralPath (Join-Path $output.FullName 'SHA256SUMS.txt') -Encoding ascii
-          'The hosted checks cover the packaged Windows x64 binaries. Native PSEC regression and stress results are recorded separately in the testing notes.' >> $env:GITHUB_STEP_SUMMARY
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: candidates
+      - run: bash tests/ci/prepare-release-assets.sh candidates release
       - uses: actions/upload-artifact@v7
         with:
-          name: windows-x64-release
-          path: build/release/
+          name: release-rehearsal
+          path: release
           if-no-files-found: error
 
-  release:
+  select-preflight:
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: build
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
+      actions: read
+    outputs:
+      run-id: ${{ steps.select.outputs.run-id }}
+    steps:
+      - id: select
+        name: Select completed release preflight for the tagged commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAGGED_COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/windows-qualification.yml/runs"
+          runs=$(gh api "$workflow?event=workflow_dispatch&status=success&head_sha=$TAGGED_COMMIT&per_page=100" \
+            --jq '.workflow_runs[].id')
+          for run in $runs; do
+            artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=release-preflight" \
+              --jq '.artifacts[] | select(.expired == false) | .id')
+            if [[ -n "$artifact" ]]; then
+              echo "run-id=$run" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+          done
+          echo "No successful release preflight for $TAGGED_COMMIT" >&2
+          exit 1
+
+  publish:
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    needs: select-preflight
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      actions: read
       contents: write
     steps:
       - uses: actions/checkout@v7
@@ -67,13 +82,24 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v8
         with:
-          name: windows-x64-release
+          github-token: ${{ github.token }}
+          run-id: ${{ needs.select-preflight.outputs.run-id }}
+          name: release-preflight
           path: release
-      - name: Publish GitHub Release
+      - name: Verify the release layout and publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          (cd release && sha256sum --check SHA256SUMS.txt)
+          set -euo pipefail
+          (
+            cd release
+            sha256sum --strict --check SHA256SUMS.txt
+            names=(SHA256SUMS.txt)
+            for abi in x64 arm64; do
+              names+=("msys-sandbox-compat-$GITHUB_REF_NAME-$abi.zip" "msys-sandbox-compat-shim-$abi.exe" "psec-run-$abi.exe")
+            done
+            diff -u <(printf '%s\n' "${names[@]}" | sort) <(find . -maxdepth 1 -type f -printf '%f\n' | sort)
+          )
           gh release create "$GITHUB_REF_NAME" release/* --verify-tag \
             --title "$GITHUB_REF_NAME" --notes-file ".github/release-notes/$GITHUB_REF_NAME.md"
