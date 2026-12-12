@@ -231,7 +231,7 @@ void release_owned(AgentState &state, HANDLE process, Range request, LoaderHeapN
     }
 }
 
-enum class Replacement { not_attempted, succeeded, rejected, original_called };
+enum class Replacement { not_attempted, succeeded, rejected };
 struct AllocationHandoff {
     Replacement result;
     NTSTATUS status;
@@ -262,13 +262,10 @@ AllocationHandoff handoff_allocation(AgentState &state, HANDLE process, PVOID *b
     if (!owner || owner->begin >= range.end)
         return original;
 
-    if (zero) {
-        // A fixed base has no ZeroBits address constraint, but only the legacy
-        // entry point can validate ZeroBits before we replace the placeholder.
-        const auto status = api.allocate(process, base, zero, size, type, protection);
-        if (status != status_conflicting_addresses)
-            return {Replacement::original_called, status};
-    }
+    // Fixed allocations accept counts through 21 or masks with at most
+    // 51 leading zero bits. The value does not constrain the fixed base.
+    if (zero > 21 && zero < 0x1000)
+        return original;
     if (owner->begin <= range.begin && range.end <= owner->end && range.end - range.begin == extent) {
         owner = isolate(state, process, owner, range);
         if (!owner)
