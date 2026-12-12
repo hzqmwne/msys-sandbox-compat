@@ -24,8 +24,6 @@ struct SectionImageInformation {
 };
 static_assert(sizeof(SectionImageInformation) == 64);
 
-} // namespace
-
 bool within_zero_bits(ULONG_PTR base, SIZE_T size, ULONG_PTR zero) {
     if (!zero)
         return true;
@@ -42,6 +40,7 @@ bool within_zero_bits(ULONG_PTR base, SIZE_T size, ULONG_PTR zero) {
     }
     return size && base <= limit && size - 1 <= limit - base;
 }
+} // namespace
 
 bool compatible_address_parameters(const NativeApi &api, PMEM_EXTENDED_PARAMETER parameters,
                                    ULONG count) {
@@ -162,13 +161,22 @@ NTSTATUS map_view(AgentState &state, HANDLE section, HANDLE process, PVOID *base
     if (!section_basic(api, section, info))
         return map();
     const auto preferred = preferred_view_base(api, section, info);
+    if (!preferred)
+        return map();
     const auto address = reinterpret_cast<uintptr_t>(preferred);
-    const auto extent = preferred ? view_extent(api, section, offset, size, &info) : 0;
-    if (!extent || !within_zero_bits(address, extent, zero) ||
-        api.write(current_process(), base, &preferred, sizeof(preferred), nullptr) < 0)
+    const bool handoff = hold && address < msys_heap_base + msys_heap_extent &&
+                         (address >= msys_heap_base ||
+                          info.size.QuadPart > static_cast<LONGLONG>(msys_heap_base - address));
+    SIZE_T extent = 0;
+    if (handoff || zero) {
+        extent = view_extent(api, section, offset, size, &info);
+        if (!extent || !within_zero_bits(address, extent, zero))
+            return map();
+    }
+    if (api.write(current_process(), base, &preferred, sizeof(preferred), nullptr) < 0)
         return map();
 
-    if (hold)
+    if (handoff)
         handoff_loader_view(state, process, address, extent);
     const auto status = map();
     agent_log(state, "image mapping requested base", address);

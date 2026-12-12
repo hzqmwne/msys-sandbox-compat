@@ -164,9 +164,15 @@ static bool check_loader_heap() {
     const auto legacy_allocate = reinterpret_cast<Allocate>(GetProcAddress(ntdll, "NtAllocateVirtualMemory"));
     auto regular = first;
     size = 0x10000;
-    if (!legacy_allocate || legacy_allocate(GetCurrentProcess(), &regular, 0x1fffffffffULL, &size,
-                                            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0 ||
-        regular != first)
+    if (!legacy_allocate || legacy_allocate(GetCurrentProcess(), &regular, 22, &size,
+                                            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) !=
+            static_cast<NTSTATUS>(0xc000000d) ||
+        !reserved(first))
+        return false;
+    regular = first;
+    size = 0x10000;
+    if (legacy_allocate(GetCurrentProcess(), &regular, 1, &size, MEM_RESERVE | MEM_COMMIT,
+                        PAGE_READWRITE) < 0 || regular != first)
         return false;
     *static_cast<volatile BYTE *>(regular) = 0x4e;
 

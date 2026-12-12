@@ -19,8 +19,6 @@ constexpr uintptr_t window_end = msys_heap_base + msys_heap_extent;
 constexpr uintptr_t allocation_mask = 0xffff;
 constexpr uintptr_t page_bytes = 0x1000;
 constexpr size_t teb_process_id = 0x40;
-constexpr ULONG memory_region_information_ex = 7;
-constexpr ULONG placeholder_reservation = 0x100;
 
 struct Range {
     uintptr_t begin;
@@ -144,21 +142,6 @@ LoaderHeapNode *first_owned(LoaderHeapNode *root, uintptr_t address) {
     return found;
 }
 
-bool is_placeholder(const AgentState &state, Range range) {
-    struct RegionInformation {
-        uintptr_t base;
-        ULONG protection;
-        ULONG type;
-        SIZE_T size;
-        SIZE_T commit;
-        ULONG_PTR extended[2];
-    } info{};
-    return state.api.query_memory(current_process(), reinterpret_cast<void *>(range.begin),
-                                  memory_region_information_ex, &info, sizeof(info), nullptr) >= 0 &&
-           (info.type & placeholder_reservation) && info.base == range.begin &&
-           info.size == range.end - range.begin;
-}
-
 bool split(AgentState &state, HANDLE process, LoaderHeapNode *owner, Range cut) {
     auto &heap = state.local.loader_heap;
     if (owner->begin == cut.begin && owner->end == cut.end)
@@ -222,25 +205,16 @@ NTSTATUS reserve_owned(AgentState &state, Range range) {
     const auto status = reserve_placeholder(state, current_process(), range);
     if (status >= 0) {
         auto &heap = state.local.loader_heap;
-        if (!heap.root && !is_placeholder(state, range)) {
-            PVOID base = reinterpret_cast<void *>(range.begin);
-            SIZE_T size = 0;
-            state.api.free(current_process(), &base, &size, MEM_RELEASE);
-            return status_not_supported;
-        }
         heap.root = insert(heap.root, make_node(heap, range));
     }
     return status;
 }
 
-void release_owned(AgentState &state, HANDLE process, Range request,
-                   LoaderHeapNode *owner, bool checked = false) {
+// The tree tracks placeholders created and managed by this module.
+void release_owned(AgentState &state, HANDLE process, Range request, LoaderHeapNode *owner) {
     auto &heap = state.local.loader_heap;
     auto cursor = request.begin;
     while (owner && owner->begin < request.end) {
-        if (!checked && !is_placeholder(state, {owner->begin, owner->end}))
-            return;
-        checked = false;
         const Range cut{owner->begin > cursor ? owner->begin : cursor,
                         request.end < owner->end ? request.end : owner->end};
         owner = isolate(state, process, owner, cut);
@@ -257,7 +231,7 @@ void release_owned(AgentState &state, HANDLE process, Range request,
     }
 }
 
-enum class Replacement { not_attempted, succeeded, rejected };
+enum class Replacement { not_attempted, succeeded, rejected, original_called };
 struct AllocationHandoff {
     Replacement result;
     NTSTATUS status;
@@ -279,14 +253,22 @@ AllocationHandoff handoff_allocation(AgentState &state, HANDLE process, PVOID *b
         api.read(current_process(), size, &extent, sizeof(extent), nullptr) < 0)
         return original;
     const auto range = request_range(address, extent);
-    if (!range.begin || !within_zero_bits(address, range.end - address, zero) ||
-        !loader_heap_self(state, process) || !compatible_address_parameters(api, parameters, count))
+    if (!range.begin || !loader_heap_self(state, process) ||
+        !compatible_address_parameters(api, parameters, count))
         return original;
 
     OwnershipLock lock(heap);
     auto owner = first_owned(heap.root, range.begin);
-    if (!owner || owner->begin >= range.end || !is_placeholder(state, {owner->begin, owner->end}))
+    if (!owner || owner->begin >= range.end)
         return original;
+
+    if (zero) {
+        // A fixed base has no ZeroBits address constraint, but only the legacy
+        // entry point can validate ZeroBits before we replace the placeholder.
+        const auto status = api.allocate(process, base, zero, size, type, protection);
+        if (status != status_conflicting_addresses)
+            return {Replacement::original_called, status};
+    }
     if (owner->begin <= range.begin && range.end <= owner->end && range.end - range.begin == extent) {
         owner = isolate(state, process, owner, range);
         if (!owner)
@@ -299,7 +281,7 @@ AllocationHandoff handoff_allocation(AgentState &state, HANDLE process, PVOID *b
         recycle_node(heap, owner);
         return {Replacement::succeeded, status};
     }
-    release_owned(state, process, range, owner, true);
+    release_owned(state, process, range, owner);
     return original;
 }
 } // namespace
