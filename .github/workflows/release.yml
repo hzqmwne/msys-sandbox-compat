@@ -643,7 +643,7 @@ jobs:
           $root = $env:CI_ROOT
           ./tests/ci/build-candidates.ps1 -BuildDirectory "$root/observer-build" -LoaderProbe create
           Copy-Item -LiteralPath "$root/observer-build/arm64-install/bin/msys-sandbox-compat-shim.exe" -Destination "$root/packages/arm64/bin/msys-sandbox-compat-shim.exe" -Force
-      - name: Trace plain legacy Git fork rounds
+      - name: Compare whole and three-window release with a serial loader
         shell: pwsh
         env:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
@@ -652,7 +652,7 @@ jobs:
           ./tests/ci/run-fork-soak.ps1 -PackageDirectory "$root/packages/arm64" -RuntimeRoot "$root/runtimes/git" `
               -NativeBridge "$root/fixtures/arm64/tests/bin/native-bridge.exe" -WorkDirectory "$root/soak" `
               -EvidenceDirectory 'build/cygheap-occupant-evidence' -Lanes 2 -Rounds 8 -ThreadForks 20 `
-              -Variants @('plain') -TraceEveryRound
+              -Variants @('whole','three') -TraceEveryRound
       - uses: actions/upload-artifact@v7
         if: always()
         with:

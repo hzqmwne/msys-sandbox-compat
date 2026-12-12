@@ -7,7 +7,7 @@ param(
     [ValidateRange(1,8)][int]$Lanes = 4,
     [ValidateRange(1,150)][int]$Rounds = 150,
     [ValidateRange(1,100)][int]$ThreadForks = 20,
-    [ValidateSet('alloc','split','three','placeholder','plain','raw')][string[]]$Variants = @('split','three','placeholder'),
+    [ValidateSet('alloc','split','three','whole','placeholder','plain','raw')][string[]]$Variants = @('split','three','placeholder'),
     [string]$NativeBridge,
     [switch]$TraceSample,
     [switch]$TraceEveryRound
@@ -82,6 +82,7 @@ try {
                 alloc='--diagnostic-fixed-alloc-handoff'
                 split='--diagnostic-split-heap-handoff'
                 three='--diagnostic-three-window-handoff'
+                whole='--diagnostic-whole-window-handoff'
                 placeholder='--diagnostic-placeholder-handoff'
                 plain=@()
             }

@@ -17,7 +17,7 @@ constexpr uint32_t agent_abi = 24;
 #endif
 
 enum class DiagnosticHeapHandoff : uint32_t {
-    early, open_file, map_view, dll_entry, fixed_alloc, split_heap, three_windows, placeholder
+    early, open_file, map_view, dll_entry, fixed_alloc, split_heap, three_windows, placeholder, whole_window
 };
 constexpr uintptr_t diagnostic_heap_base = 0x800000000ULL;
 constexpr SIZE_T diagnostic_heap_extent = 0x800000000ULL;

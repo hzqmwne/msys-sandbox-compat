@@ -112,6 +112,7 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free, c
             return ULONG_PTR{0};
         return static_cast<ULONG_PTR>(basic.UniqueProcessId);
     };
+    bool reserved_by_shim = false;
     for (auto address = begin; address < end;) {
         MEMORY_BASIC_INFORMATION info{};
         const auto status = state.api.query_memory(self, reinterpret_cast<void *>(address), 0,
@@ -124,6 +125,7 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free, c
         auto &reservation = diagnostic_split_windows(state.diagnostic_heap_handoff)
                                 ? state.local.diagnostic_windows[1].base : state.local.diagnostic_heap.base;
         const auto held = _InterlockedCompareExchangePointer(&reservation, nullptr, nullptr);
+        reserved_by_shim |= held && info.AllocationBase == held;
         if (info.State != MEM_FREE && (!held || info.AllocationBase != held)) {
             if (!mark_observed(observed, cygheap_observed))
                 return false;
@@ -186,7 +188,8 @@ bool trace_cygheap_window(AgentState &state, const char *phase, bool log_free, c
         address = next;
     }
     if (log_free)
-        agent_log(state, free_phase ? free_phase : "cygheap free before original loader pid", pid());
+        agent_log(state, reserved_by_shim && free_phase ? "cygheap held by shim before NtCreateThreadEx pid" :
+                         free_phase ? free_phase : "cygheap free before original loader pid", pid());
     return false;
 }
 
@@ -987,8 +990,9 @@ FixedAllocation handoff_for_fixed_allocation(AgentState &state, HANDLE process, 
                                              const SIZE_T *size, ULONG type) {
     const auto mode = state.diagnostic_heap_handoff;
     const bool split = diagnostic_split_windows(mode);
+    const bool whole = mode == DiagnosticHeapHandoff::whole_window;
     auto &heap = state.local.diagnostic_heap;
-    if ((mode != DiagnosticHeapHandoff::fixed_alloc && !split) ||
+    if ((mode != DiagnosticHeapHandoff::fixed_alloc && !whole && !split) ||
         !(type & (MEM_RESERVE | MEM_COMMIT)) || (type & (MEM_RESET | MEM_RESET_UNDO)) ||
         !base || !size || base == reinterpret_cast<const PVOID *>(size) ||
         !(split ? owns_split_window(state)
@@ -1008,7 +1012,8 @@ FixedAllocation handoff_for_fixed_allocation(AgentState &state, HANDLE process, 
 
     if (split)
         return {address, extent, handoff_overlapping_windows(state, address, extent)};
-    if (address + extent > diagnostic_heap_base && handoff_window(state, heap.base, heap.releasing))
+    const auto low = whole ? msys_heap_base : diagnostic_heap_base;
+    if (address + extent > low && handoff_window(state, heap.base, heap.releasing))
         return {address, extent, 1u << diagnostic_address_range_count};
     return {};
 }
@@ -1018,10 +1023,13 @@ FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE
                                        const SIZE_T *size, PlaceholderAddressLock &lock,
                                        LegacyPerlMapTrace *trace) {
     const bool placeholder = placeholder_active(state);
+    const auto mode = state.diagnostic_heap_handoff;
+    const bool whole = mode == DiagnosticHeapHandoff::whole_window;
+    auto &heap = state.local.diagnostic_heap;
+    const bool holds_window = whole ? _InterlockedCompareExchangePointer(&heap.base, nullptr, nullptr) != nullptr
+                                   : mode == DiagnosticHeapHandoff::three_windows && owns_split_window(state);
     // A nested request cannot upgrade an outer reader or open a second hole.
-    if ((placeholder && lock.nested()) ||
-        (!placeholder && (state.diagnostic_heap_handoff != DiagnosticHeapHandoff::three_windows ||
-                          !owns_split_window(state))) ||
+    if ((placeholder && lock.nested()) || (!placeholder && !holds_window) ||
         !base || !size || reinterpret_cast<const void *>(base) == offset ||
         reinterpret_cast<const void *>(base) == size || reinterpret_cast<const void *>(size) == offset)
         return {};
@@ -1062,6 +1070,11 @@ FixedAllocation handoff_for_fixed_view(AgentState &state, HANDLE section, HANDLE
             return {address, extent, placeholder_released};
         return {};
     }
+    if (whole) {
+        if (address + extent > msys_heap_base && handoff_window(state, heap.base, heap.releasing))
+            return {address, extent, 1u << diagnostic_address_range_count};
+        return {};
+    }
     return {address, extent, handoff_overlapping_windows(state, address, extent)};
 }
 
@@ -1072,6 +1085,7 @@ void report_window_handoff(AgentState &state, const FixedAllocation &request,
     const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
     agent_log(state, event, pid);
     agent_log(state, "heap-handoff reservation released pid", pid);
+    agent_log(state, "address handoff caller tid", reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x48)));
     agent_log(state, "address handoff released windows", request.released);
     agent_log(state, "address handoff requested base", request.base);
     agent_log(state, "address handoff requested bytes", request.size);
@@ -1186,6 +1200,7 @@ void trace_failed_fixed_reservation(AgentState &state, HANDLE process, const PVO
     if (status != conflicting_addresses || !(type & MEM_RESERVE) || !base || !size)
         return;
     const bool trace_dll = handoff == DiagnosticHeapHandoff::fixed_alloc ||
+                           handoff == DiagnosticHeapHandoff::whole_window ||
                            handoff == DiagnosticHeapHandoff::dll_entry ||
                            handoff == DiagnosticHeapHandoff::placeholder || diagnostic_split_windows(handoff);
 #ifdef MSYS_SANDBOX_COMPAT_CREATE_LOADER
@@ -1334,6 +1349,11 @@ void trace_created_thread_stack(AgentState &state, HANDLE thread) {
         return;
     agent_log(state, "cygheap new thread stack base", reinterpret_cast<uintptr_t>(tib.StackBase));
     agent_log(state, "cygheap new thread stack limit", reinterpret_cast<uintptr_t>(tib.StackLimit));
+    const auto top = reinterpret_cast<uintptr_t>(tib.StackBase);
+    MEMORY_BASIC_INFORMATION stack{};
+    if (top && state.api.query_memory(current_process(), reinterpret_cast<const void *>(top - 1), 0,
+                                     &stack, sizeof(stack), nullptr) >= 0)
+        agent_log(state, "cygheap new thread stack allocation base", reinterpret_cast<uintptr_t>(stack.AllocationBase));
 }
 } // namespace
 
@@ -1405,6 +1425,10 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
     auto &state = g_agent_state;
     const auto caller = _ReturnAddress();
     const bool self = trace_self(state, process);
+    const auto mode = state.diagnostic_heap_handoff;
+    const bool record_start = self && state.trace && state.local.runtime != RuntimeKind::native &&
+        (mode == DiagnosticHeapHandoff::whole_window || mode == DiagnosticHeapHandoff::three_windows) &&
+        !(ReadAcquire(&state.local.diagnostic_observed) & cygheap_observed);
     if (self)
         trace_cygheap_window(state, "cygheap occupied before NtCreateThreadEx pid", true,
                              "cygheap free before NtCreateThreadEx pid");
@@ -1413,7 +1437,11 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_trace_create_thread(
     const auto status = state.api.create_thread_ex(thread, access, attributes, process, start,
                                                    argument, flags, zero, stack, max_stack, parameters);
     lock.release();
-    if (self && trace_cygheap_window(state, "cygheap occupied after NtCreateThreadEx pid")) {
+    const bool occupied = self && trace_cygheap_window(state, "cygheap occupied after NtCreateThreadEx pid");
+    if (occupied || record_start) {
+        const auto pid = reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x40));
+        agent_log(state, "cygheap NtCreateThreadEx returned pid", pid);
+        agent_log(state, "cygheap NtCreateThreadEx caller tid", reinterpret_cast<ULONG_PTR>(NtReadCurrentTebPVOID(0x48)));
         trace_call_result(state, caller, status, thread);
         agent_log(state, "cygheap snapshot new thread entry", reinterpret_cast<ULONG_PTR>(start));
         agent_log(state, "cygheap snapshot new thread requested stack reserve", max_stack);

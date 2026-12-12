@@ -192,7 +192,8 @@ void reserve_diagnostic_heap(AgentState &state) {
     const bool split = diagnostic_split_windows(mode);
     if (mode == DiagnosticHeapHandoff::early || state.local.runtime == RuntimeKind::native ||
         (mode == DiagnosticHeapHandoff::open_file && !state.enabled(Module::ipc)) ||
-        ((mode == DiagnosticHeapHandoff::fixed_alloc || split) && !state.enabled(Module::dll_placement)))
+        ((mode == DiagnosticHeapHandoff::fixed_alloc || mode == DiagnosticHeapHandoff::whole_window || split) &&
+         !state.enabled(Module::dll_placement)))
         return;
 
     if (mode == DiagnosticHeapHandoff::placeholder) {
@@ -208,6 +209,8 @@ void reserve_diagnostic_heap(AgentState &state) {
             reserve_diagnostic_window(state, state.local.diagnostic_windows[index].base,
                                        range.begin, range.end - range.begin);
         }
+    } else if (mode == DiagnosticHeapHandoff::whole_window) {
+        reserve_diagnostic_window(state, state.local.diagnostic_heap.base, msys_heap_base, msys_heap_extent);
     } else {
         reserve_diagnostic_window(state, state.local.diagnostic_heap.base,
                                    diagnostic_heap_base, diagnostic_heap_extent);
