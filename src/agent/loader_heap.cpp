@@ -5,6 +5,8 @@ using namespace msys_sandbox_compat;
 
 namespace msys_sandbox_compat {
 struct LoaderHeapNode {
+    uintptr_t begin;
+    uintptr_t end;
     LoaderHeapNode *left;
     LoaderHeapNode *right;
 };
@@ -16,22 +18,16 @@ constexpr uintptr_t window_begin = msys_heap_base;
 constexpr uintptr_t window_end = msys_heap_base + msys_heap_extent;
 constexpr uintptr_t allocation_mask = 0xffff;
 constexpr uintptr_t page_bytes = 0x1000;
-constexpr uintptr_t page_mask = page_bytes - 1;
-constexpr unsigned tree_depth = 24;
-constexpr unsigned boundary_nodes = 2 * tree_depth;
+constexpr size_t teb_process_id = 0x40;
 constexpr ULONG memory_region_information_ex = 7;
 constexpr ULONG placeholder_reservation = 0x100;
-constexpr size_t teb_process_id = 0x40;
-static_assert(window_end == (page_bytes << tree_depth));
 
 struct Range {
     uintptr_t begin;
     uintptr_t end;
 };
 
-LoaderHeapNode *owned() { return reinterpret_cast<LoaderHeapNode *>(1); }
-bool mixed(const LoaderHeapNode *node) { return node && node != owned(); }
-
+// Only callers changing the owned placeholder tree take this lock.
 class OwnershipLock {
   public:
     explicit OwnershipLock(LoaderHeap &heap) : heap_(heap) {
@@ -44,12 +40,11 @@ class OwnershipLock {
     LoaderHeap &heap_;
 };
 
-bool prepare_nodes(AgentState &state) {
+bool prepare_nodes(AgentState &state, size_t needed) {
     auto &heap = state.local.loader_heap;
-    if (heap.available >= boundary_nodes)
+    if (heap.available >= needed)
         return true;
 
-    // A contiguous update needs new nodes only along its two boundaries.
     MEM_ADDRESS_REQUIREMENTS bounds{};
     bounds.LowestStartingAddress = reinterpret_cast<PVOID>(window_end);
     MEM_EXTENDED_PARAMETER parameter{};
@@ -70,66 +65,86 @@ bool prepare_nodes(AgentState &state) {
     return true;
 }
 
+LoaderHeapNode *make_node(LoaderHeap &heap, Range range) {
+    auto node = heap.free_nodes;
+    heap.free_nodes = node->left;
+    --heap.available;
+    *node = {range.begin, range.end, nullptr, nullptr};
+    return node;
+}
+
 void recycle_node(LoaderHeap &heap, LoaderHeapNode *node) {
     node->left = heap.free_nodes;
     heap.free_nodes = node;
     ++heap.available;
 }
 
-void recycle_tree(LoaderHeap &heap, LoaderHeapNode *node) {
-    if (!mixed(node))
-        return;
-    recycle_tree(heap, node->left);
-    recycle_tree(heap, node->right);
-    recycle_node(heap, node);
+// Mix the page number so sequential and regularly spaced cuts balance alike.
+uint32_t priority(const LoaderHeapNode *node) {
+    auto value = static_cast<uint32_t>(node->begin / page_bytes);
+    value = (value ^ (value >> 16)) * 0x7feb352du;
+    value = (value ^ (value >> 15)) * 0x846ca68bu;
+    return value ^ (value >> 16);
 }
 
-LoaderHeapNode *set_ownership(LoaderHeap &heap, LoaderHeapNode *node, Range region,
-                              Range change, LoaderHeapNode *value) {
-    if (node == value || change.begin >= region.end || change.end <= region.begin)
+LoaderHeapNode *insert(LoaderHeapNode *root, LoaderHeapNode *node) {
+    if (!root)
         return node;
-    if (change.begin <= region.begin && change.end >= region.end) {
-        recycle_tree(heap, node);
-        return value;
+    if (node->begin < root->begin) {
+        root->left = insert(root->left, node);
+        auto child = root->left;
+        if (priority(child) > priority(root)) {
+            root->left = child->right;
+            child->right = root;
+            return child;
+        }
+    } else {
+        root->right = insert(root->right, node);
+        auto child = root->right;
+        if (priority(child) > priority(root)) {
+            root->right = child->left;
+            child->left = root;
+            return child;
+        }
     }
-    if (!mixed(node)) {
-        auto children = heap.free_nodes;
-        heap.free_nodes = children->left;
-        --heap.available;
-        *children = {node, node};
-        node = children;
+    return root;
+}
+
+LoaderHeapNode *join(LoaderHeapNode *left, LoaderHeapNode *right) {
+    if (!left || !right)
+        return left ? left : right;
+    if (priority(left) > priority(right)) {
+        left->right = join(left->right, right);
+        return left;
     }
-    const auto middle = (region.begin + region.end) / 2;
-    node->left = set_ownership(heap, node->left, {region.begin, middle}, change, value);
-    node->right = set_ownership(heap, node->right, {middle, region.end}, change, value);
-    if (node->left != node->right)
-        return node;
-    const auto uniform = node->left;
-    recycle_node(heap, node);
-    return uniform;
+    right->left = join(left, right->left);
+    return right;
 }
 
-bool owns_range(LoaderHeapNode *node, Range region, Range request) {
-    if (request.begin >= region.end || request.end <= region.begin || node == owned())
-        return true;
-    if (!node || (request.begin <= region.begin && request.end >= region.end))
-        return false;
-    const auto middle = (region.begin + region.end) / 2;
-    return owns_range(node->left, {region.begin, middle}, request) &&
-           owns_range(node->right, {middle, region.end}, request);
+LoaderHeapNode *remove(LoaderHeapNode *root, uintptr_t begin) {
+    if (begin == root->begin)
+        return join(root->left, root->right);
+    if (begin < root->begin)
+        root->left = remove(root->left, begin);
+    else
+        root->right = remove(root->right, begin);
+    return root;
 }
 
-uintptr_t next_owned(LoaderHeapNode *node, Range region, uintptr_t address) {
-    if (!node || address >= region.end)
-        return window_end;
-    if (node == owned())
-        return address > region.begin ? address : region.begin;
-    const auto middle = (region.begin + region.end) / 2;
-    const auto left = next_owned(node->left, {region.begin, middle}, address);
-    return left != window_end ? left : next_owned(node->right, {middle, region.end}, address);
+LoaderHeapNode *first_owned(LoaderHeapNode *root, uintptr_t address) {
+    LoaderHeapNode *found = nullptr;
+    while (root) {
+        if (root->end <= address) {
+            root = root->right;
+        } else {
+            found = root;
+            root = root->left;
+        }
+    }
+    return found;
 }
 
-Range query_placeholder(const AgentState &state, uintptr_t address) {
+bool is_placeholder(const AgentState &state, Range range) {
     struct RegionInformation {
         uintptr_t base;
         ULONG protection;
@@ -138,34 +153,51 @@ Range query_placeholder(const AgentState &state, uintptr_t address) {
         SIZE_T commit;
         ULONG_PTR extended[2];
     } info{};
-    if (state.api.query_memory(current_process(), reinterpret_cast<void *>(address),
-                               memory_region_information_ex, &info, sizeof(info), nullptr) < 0 ||
-        !(info.type & placeholder_reservation) || info.base < window_begin || info.base > address ||
-        info.size > window_end - info.base || info.size <= address - info.base)
-        return {};
-    return {info.base, info.base + info.size};
+    return state.api.query_memory(current_process(), reinterpret_cast<void *>(range.begin),
+                                  memory_region_information_ex, &info, sizeof(info), nullptr) >= 0 &&
+           (info.type & placeholder_reservation) && info.base == range.begin &&
+           info.size == range.end - range.begin;
 }
 
-bool split_at(AgentState &state, HANDLE process, Range range) {
-    PVOID base = reinterpret_cast<void *>(range.begin);
-    SIZE_T size = range.end - range.begin;
-    return state.api.free(process, &base, &size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) >= 0;
-}
-
-bool isolate_placeholder(AgentState &state, HANDLE process, Range owner, Range cut) {
-    if ((owner.begin == cut.begin && owner.end == cut.end) || split_at(state, process, cut))
+bool split(AgentState &state, HANDLE process, LoaderHeapNode *owner, Range cut) {
+    auto &heap = state.local.loader_heap;
+    if (owner->begin == cut.begin && owner->end == cut.end)
         return true;
-    // If an interior split is unavailable, cut at the two boundaries.
-    return cut.begin != owner.begin && cut.end != owner.end &&
-           split_at(state, process, {owner.begin, cut.begin}) &&
-           split_at(state, process, cut);
+    if (!prepare_nodes(state, 2))
+        return false;
+
+    PVOID base = reinterpret_cast<void *>(cut.begin);
+    SIZE_T size = cut.end - cut.begin;
+    if (state.api.free(process, &base, &size, MEM_RELEASE | MEM_PRESERVE_PLACEHOLDER) < 0)
+        return false;
+
+    const Range before{owner->begin, owner->end};
+    heap.root = remove(heap.root, before.begin);
+    *owner = {cut.begin, cut.end, nullptr, nullptr};
+    heap.root = insert(heap.root, owner);
+    if (before.begin < cut.begin)
+        heap.root = insert(heap.root, make_node(heap, {before.begin, cut.begin}));
+    if (cut.end < before.end)
+        heap.root = insert(heap.root, make_node(heap, {cut.end, before.end}));
+    return true;
+}
+
+LoaderHeapNode *isolate(AgentState &state, HANDLE process, LoaderHeapNode *owner, Range cut) {
+    if (split(state, process, owner, cut))
+        return owner;
+    if (cut.begin == owner->begin || cut.end == owner->end ||
+        !split(state, process, owner, {owner->begin, cut.begin}))
+        return nullptr;
+    // The first split is already reflected in the tree even if the second fails.
+    owner = first_owned(state.local.loader_heap.root, cut.begin);
+    return split(state, process, owner, cut) ? owner : nullptr;
 }
 
 Range request_range(uintptr_t base, SIZE_T size) {
     if (!base || (base & allocation_mask) || !size || base >= window_end ||
-        size > UINTPTR_MAX - base - page_mask)
+        size > UINTPTR_MAX - base - (page_bytes - 1))
         return {};
-    const auto end = (base + size + page_mask) & ~page_mask;
+    const auto end = (base + size + page_bytes - 1) & ~(page_bytes - 1);
     return end > window_begin ? Range{base, end} : Range{};
 }
 
@@ -177,46 +209,51 @@ bool loader_heap_self(const AgentState &state, HANDLE process) {
            target.UniqueProcessId == state.local.loader_heap.pid;
 }
 
-NTSTATUS reserve_placeholder(AgentState &state, Range range) {
-    auto &heap = state.local.loader_heap;
-    if (!prepare_nodes(state))
-        return status_unsuccessful;
+NTSTATUS reserve_placeholder(AgentState &state, HANDLE process, Range range) {
     PVOID base = reinterpret_cast<void *>(range.begin);
     SIZE_T size = range.end - range.begin;
-    const auto status = state.api.allocate_ex(current_process(), &base, &size,
-                                               MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
-                                               PAGE_NOACCESS, nullptr, 0);
-    if (status < 0)
-        return status;
+    return state.api.allocate_ex(process, &base, &size, MEM_RESERVE | MEM_RESERVE_PLACEHOLDER,
+                                 PAGE_NOACCESS, nullptr, 0);
+}
 
-    // Verify region query support once, on the first reservation we created.
-    const auto region = heap.root ? range : query_placeholder(state, range.begin);
-    if (reinterpret_cast<uintptr_t>(base) != range.begin || size != range.end - range.begin ||
-        region.begin != range.begin || region.end != range.end) {
-        size = 0;
-        state.api.free(current_process(), &base, &size, MEM_RELEASE);
-        return status_not_supported;
+NTSTATUS reserve_owned(AgentState &state, Range range) {
+    if (!prepare_nodes(state, 1))
+        return status_unsuccessful;
+    const auto status = reserve_placeholder(state, current_process(), range);
+    if (status >= 0) {
+        auto &heap = state.local.loader_heap;
+        if (!heap.root && !is_placeholder(state, range)) {
+            PVOID base = reinterpret_cast<void *>(range.begin);
+            SIZE_T size = 0;
+            state.api.free(current_process(), &base, &size, MEM_RELEASE);
+            return status_not_supported;
+        }
+        heap.root = insert(heap.root, make_node(heap, range));
     }
-    heap.root = set_ownership(heap, heap.root, {0, window_end}, range, owned());
     return status;
 }
 
-void release_owned(AgentState &state, HANDLE process, Range request) {
+void release_owned(AgentState &state, HANDLE process, Range request,
+                   LoaderHeapNode *owner, bool checked = false) {
     auto &heap = state.local.loader_heap;
     auto cursor = request.begin;
-    while ((cursor = next_owned(heap.root, {0, window_end}, cursor)) < request.end) {
-        const auto owner = query_placeholder(state, cursor);
-        if (!owner.begin || !owns_range(heap.root, {0, window_end}, owner) || !prepare_nodes(state))
+    while (owner && owner->begin < request.end) {
+        if (!checked && !is_placeholder(state, {owner->begin, owner->end}))
             return;
-        const Range cut{cursor, request.end < owner.end ? request.end : owner.end};
-        cursor = cut.end;
-        if (!isolate_placeholder(state, process, owner, cut))
+        checked = false;
+        const Range cut{owner->begin > cursor ? owner->begin : cursor,
+                        request.end < owner->end ? request.end : owner->end};
+        owner = isolate(state, process, owner, cut);
+        if (!owner)
             return;
         PVOID base = reinterpret_cast<void *>(cut.begin);
         SIZE_T size = 0;
         if (state.api.free(process, &base, &size, MEM_RELEASE) < 0)
             return;
-        heap.root = set_ownership(heap, heap.root, {0, window_end}, cut, nullptr);
+        heap.root = remove(heap.root, cut.begin);
+        recycle_node(heap, owner);
+        cursor = cut.end;
+        owner = first_owned(heap.root, cursor);
     }
 }
 
@@ -227,7 +264,8 @@ struct AllocationHandoff {
 };
 
 AllocationHandoff handoff_allocation(AgentState &state, HANDLE process, PVOID *base, PSIZE_T size,
-                                     ULONG type, ULONG protection, bool can_replace) {
+                                     ULONG type, ULONG protection, ULONG_PTR zero,
+                                     PMEM_EXTENDED_PARAMETER parameters, ULONG count) {
     constexpr AllocationHandoff original{Replacement::not_attempted, status_success};
     auto &heap = state.local.loader_heap;
     if (!heap.active || !(type & MEM_RESERVE) || (type & ~(MEM_RESERVE | MEM_COMMIT)) ||
@@ -241,38 +279,34 @@ AllocationHandoff handoff_allocation(AgentState &state, HANDLE process, PVOID *b
         api.read(current_process(), size, &extent, sizeof(extent), nullptr) < 0)
         return original;
     const auto range = request_range(address, extent);
-    if (!range.begin || !loader_heap_self(state, process))
+    if (!range.begin || !within_zero_bits(address, range.end - address, zero) ||
+        !loader_heap_self(state, process) || !compatible_address_parameters(api, parameters, count))
         return original;
 
     OwnershipLock lock(heap);
-    const auto at = next_owned(heap.root, {0, window_end}, range.begin);
-    if (at >= range.end)
+    auto owner = first_owned(heap.root, range.begin);
+    if (!owner || owner->begin >= range.end || !is_placeholder(state, {owner->begin, owner->end}))
         return original;
-    if (can_replace && at == range.begin && range.end - range.begin == extent) {
-        const auto owner = query_placeholder(state, at);
-        if (!owner.begin || !owns_range(heap.root, {0, window_end}, owner))
+    if (owner->begin <= range.begin && range.end <= owner->end && range.end - range.begin == extent) {
+        owner = isolate(state, process, owner, range);
+        if (!owner)
             return original;
-        if (range.end <= owner.end) {
-            if (!prepare_nodes(state) || !isolate_placeholder(state, process, owner, range))
-                return original;
-            const auto status = api.allocate_ex(process, base, size, type | MEM_REPLACE_PLACEHOLDER,
-                                                protection, nullptr, 0);
-            if (status < 0)
-                return {Replacement::rejected, status};
-            heap.root = set_ownership(heap, heap.root, {0, window_end}, range, nullptr);
-            return {Replacement::succeeded, status};
-        }
+        const auto status = api.allocate_ex(process, base, size, type | MEM_REPLACE_PLACEHOLDER,
+                                            protection, parameters, count);
+        if (status < 0)
+            return {Replacement::rejected, status};
+        heap.root = remove(heap.root, owner->begin);
+        recycle_node(heap, owner);
+        return {Replacement::succeeded, status};
     }
-    // A replacement must match one placeholder exactly. Requests that cannot
-    // use that API keep the original arguments and use the fixed-address handoff.
-    release_owned(state, process, range);
+    release_owned(state, process, range, owner, true);
     return original;
 }
 } // namespace
 
 bool reserve_loader_heap(AgentState &state) {
     auto &heap = state.local.loader_heap;
-    auto status = reserve_placeholder(state, {window_begin, window_end});
+    auto status = reserve_owned(state, {window_begin, window_end});
     if (status == status_conflicting_addresses) {
         for (auto cursor = window_begin; cursor < window_end;) {
             MEMORY_BASIC_INFORMATION info{};
@@ -285,7 +319,7 @@ bool reserve_loader_heap(AgentState &state) {
             const auto end = base + info.RegionSize < window_end ? base + info.RegionSize : window_end;
             const auto start = (cursor + allocation_mask) & ~allocation_mask;
             if (info.State == MEM_FREE && start < end) {
-                status = reserve_placeholder(state, {start, end});
+                status = reserve_owned(state, {start, end});
                 if (status == status_not_supported || status == status_unsuccessful)
                     break;
             }
@@ -304,15 +338,16 @@ void handoff_loader_view(AgentState &state, HANDLE process, uintptr_t address, S
     const auto range = request_range(address, extent);
     if (!range.begin || !loader_heap_self(state, process))
         return;
-    OwnershipLock lock(state.local.loader_heap);
-    release_owned(state, process, range);
+    auto &heap = state.local.loader_heap;
+    OwnershipLock lock(heap);
+    release_owned(state, process, range, first_owned(heap.root, range.begin));
 }
 
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_allocate(
     HANDLE process, PVOID *base, ULONG_PTR zero, PSIZE_T size, ULONG type, ULONG protection) {
     auto &state = g_agent_state;
     register_unwind();
-    const auto handoff = handoff_allocation(state, process, base, size, type, protection, zero == 0);
+    const auto handoff = handoff_allocation(state, process, base, size, type, protection, zero, nullptr, 0);
     if (handoff.result != Replacement::not_attempted)
         return handoff.status;
     return state.api.allocate(process, base, zero, size, type, protection);
@@ -323,7 +358,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_allocate_ex(
     PMEM_EXTENDED_PARAMETER parameters, ULONG count) {
     auto &state = g_agent_state;
     register_unwind();
-    const auto handoff = handoff_allocation(state, process, base, size, type, protection, count == 0);
+    const auto handoff = handoff_allocation(state, process, base, size, type, protection, 0, parameters, count);
     if (handoff.result != Replacement::not_attempted)
         return handoff.status;
     return state.api.allocate_ex(process, base, size, type, protection, parameters, count);

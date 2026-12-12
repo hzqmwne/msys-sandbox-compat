@@ -78,9 +78,15 @@ static bool check_map_ex() {
         CloseHandle(section);
         return false;
     }
+    MEM_ADDRESS_REQUIREMENTS bounds{};
+    MEM_EXTENDED_PARAMETER parameters[2]{};
+    parameters[0].Type = MemExtendedParameterAddressRequirements;
+    parameters[0].Pointer = &bounds;
+    parameters[1].Type = MemExtendedParameterAttributeFlags;
     const auto attempt = [&](void **base) {
         SIZE_T size = 0;
-        return map(section, GetCurrentProcess(), base, nullptr, &size, 0, PAGE_READONLY, nullptr, 0);
+        return map(section, GetCurrentProcess(), base, nullptr, &size, 0, PAGE_READONLY,
+                   parameters, _countof(parameters));
     };
     auto explicit_base = preferred;
     const auto explicit_status = attempt(&explicit_base);
@@ -95,12 +101,28 @@ static bool check_map_ex() {
     const auto fixed_status = attempt(&fixed);
     if (fixed_status >= 0)
         UnmapViewOfFile(fixed);
+    using Map = NTSTATUS(NTAPI *)(HANDLE, HANDLE, void **, ULONG_PTR, SIZE_T, PLARGE_INTEGER,
+                                  PSIZE_T, ULONG, ULONG, ULONG);
+    const auto legacy = reinterpret_cast<Map>(
+        GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtMapViewOfSection"));
+    const auto zero_attempt = [&](ULONG_PTR zero, void **base) {
+        SIZE_T size = 0;
+        const auto status = legacy(section, GetCurrentProcess(), base, zero, 0, nullptr, &size,
+                                   1, 0, PAGE_READONLY);
+        if (status >= 0)
+            UnmapViewOfFile(*base);
+        return status >= 0;
+    };
+    void *fits = nullptr, *outside = nullptr;
+    const bool zero_bits = legacy && zero_attempt(0x1ffffffffULL, &fits) && fits == preferred &&
+                          zero_attempt(0xffffffffULL, &outside) &&
+                          reinterpret_cast<uintptr_t>(outside) < 0x100000000ULL;
     CloseHandle(section);
-    printf("MAP-EX explicit=%08lx fallback=%08lx fallback-base=%p fixed=%08lx fixed-base=%p\n",
+    printf("MAP-EX explicit=%08lx fallback=%08lx fallback-base=%p fixed=%08lx fixed-base=%p zero-bits=%d\n",
            static_cast<ULONG>(explicit_status), static_cast<ULONG>(fallback_status), fallback,
-           static_cast<ULONG>(fixed_status), fixed);
+           static_cast<ULONG>(fixed_status), fixed, zero_bits);
     return explicit_status == static_cast<NTSTATUS>(0xc0000018) && fallback_status >= 0 &&
-           fallback && fallback != preferred && fixed_status >= 0 && fixed == preferred;
+           fallback && fallback != preferred && fixed_status >= 0 && fixed == preferred && zero_bits;
 }
 
 static bool check_loader_heap() {
@@ -124,14 +146,27 @@ static bool check_loader_heap() {
     };
     if (!reserved(first) || !reserved(second) || !reserved(third) || !reserved(untouched))
         return false;
-    auto rejected = second;
+    constexpr uintptr_t rejected_address = 0x298000000ULL;
+    auto rejected = reinterpret_cast<void *>(rejected_address);
     SIZE_T size = 0x10000;
+    MEMORY_BASIC_INFORMATION slice{};
     if (allocate(GetCurrentProcess(), &rejected, &size, MEM_RESERVE | MEM_COMMIT, 0, nullptr, 0) !=
-            static_cast<NTSTATUS>(0xc0000045) || !reserved(second))
+            static_cast<NTSTATUS>(0xc0000045) ||
+        !VirtualQuery(rejected, &slice, sizeof(slice)) || slice.State != MEM_RESERVE ||
+        slice.AllocationBase != rejected || slice.RegionSize != 0x10000)
+        return false;
+    const auto crossing = reinterpret_cast<void *>(rejected_address - 0x10000);
+    if (VirtualAlloc(crossing, 0x20000, MEM_RESERVE, PAGE_NOACCESS) != crossing ||
+        !VirtualFree(crossing, 0, MEM_RELEASE))
         return false;
 
-    const auto regular = VirtualAlloc(first, 0x10000, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
-    if (regular != first)
+    using Allocate = NTSTATUS(NTAPI *)(HANDLE, void **, ULONG_PTR, PSIZE_T, ULONG, ULONG);
+    const auto legacy_allocate = reinterpret_cast<Allocate>(GetProcAddress(ntdll, "NtAllocateVirtualMemory"));
+    auto regular = first;
+    size = 0x10000;
+    if (!legacy_allocate || legacy_allocate(GetCurrentProcess(), &regular, 0x1fffffffffULL, &size,
+                                            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) < 0 ||
+        regular != first)
         return false;
     *static_cast<volatile BYTE *>(regular) = 0x4e;
 
@@ -141,8 +176,10 @@ static bool check_loader_heap() {
         return false;
     auto fixed = second;
     size = 0x10000;
+    MEM_EXTENDED_PARAMETER attributes{};
+    attributes.Type = MemExtendedParameterAttributeFlags;
     const auto status = allocate(process, &fixed, &size, MEM_RESERVE | MEM_COMMIT,
-                                 PAGE_READWRITE, nullptr, 0);
+                                 PAGE_READWRITE, &attributes, 1);
     if (status < 0 || fixed != second)
         return false;
     *static_cast<volatile BYTE *>(fixed) = 0x4f;
