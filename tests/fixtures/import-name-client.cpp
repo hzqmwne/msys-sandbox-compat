@@ -140,20 +140,21 @@ static bool check_loader_heap() {
     const auto second = reinterpret_cast<void *>(0x290000000ULL);
     const auto third = reinterpret_cast<void *>(0x2a0000000ULL);
     const auto untouched = reinterpret_cast<void *>(0x2b0000000ULL);
-    auto reserved = [](const void *address) {
+    auto has_state = [](const void *address, DWORD state) {
         MEMORY_BASIC_INFORMATION info{};
-        return VirtualQuery(address, &info, sizeof(info)) && info.State == MEM_RESERVE;
+        return VirtualQuery(address, &info, sizeof(info)) && info.State == state;
     };
+    auto reserved = [&](const void *address) { return has_state(address, MEM_RESERVE); };
     if (!reserved(first) || !reserved(second) || !reserved(third) || !reserved(untouched))
         return false;
     constexpr uintptr_t rejected_address = 0x298000000ULL;
-    auto rejected = reinterpret_cast<void *>(rejected_address);
+    const auto rejected_base = reinterpret_cast<void *>(rejected_address);
+    auto rejected = rejected_base;
     SIZE_T size = 0x10000;
-    MEMORY_BASIC_INFORMATION slice{};
     if (allocate(GetCurrentProcess(), &rejected, &size, MEM_RESERVE | MEM_COMMIT, 0, nullptr, 0) !=
             static_cast<NTSTATUS>(0xc0000045) ||
-        !VirtualQuery(rejected, &slice, sizeof(slice)) || slice.State != MEM_RESERVE ||
-        slice.AllocationBase != rejected || slice.RegionSize != 0x10000)
+        !has_state(rejected_base, MEM_FREE) ||
+        !reserved(reinterpret_cast<void *>(rejected_address + 0x10000)))
         return false;
     const auto crossing = reinterpret_cast<void *>(rejected_address - 0x10000);
     if (VirtualAlloc(crossing, 0x20000, MEM_RESERVE, PAGE_NOACCESS) != crossing ||
@@ -162,19 +163,31 @@ static bool check_loader_heap() {
 
     using Allocate = NTSTATUS(NTAPI *)(HANDLE, void **, ULONG_PTR, PSIZE_T, ULONG, ULONG);
     const auto legacy_allocate = reinterpret_cast<Allocate>(GetProcAddress(ntdll, "NtAllocateVirtualMemory"));
-    auto regular = first;
+    constexpr uintptr_t invalid_zero_address = 0x280020000ULL;
+    const auto invalid_zero_base = reinterpret_cast<void *>(invalid_zero_address);
+    auto invalid_zero = invalid_zero_base;
     size = 0x10000;
-    if (!legacy_allocate || legacy_allocate(GetCurrentProcess(), &regular, 22, &size,
-                                            MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) !=
-            static_cast<NTSTATUS>(0xc000000d) ||
-        !reserved(first))
+    if (!legacy_allocate || !reserved(invalid_zero_base) ||
+        legacy_allocate(GetCurrentProcess(), &invalid_zero, 22, &size,
+                        MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE) != static_cast<NTSTATUS>(0xc000000d) ||
+        !has_state(invalid_zero_base, MEM_FREE) ||
+        !reserved(reinterpret_cast<void *>(invalid_zero_address + 0x10000)))
         return false;
-    regular = first;
+    auto regular = first;
     size = 0x10000;
     if (legacy_allocate(GetCurrentProcess(), &regular, 1, &size, MEM_RESERVE | MEM_COMMIT,
                         PAGE_READWRITE) < 0 || regular != first)
         return false;
     *static_cast<volatile BYTE *>(regular) = 0x4e;
+
+    constexpr uintptr_t unaligned_address = 0x280040000ULL;
+    auto unaligned = reinterpret_cast<void *>(unaligned_address + 0x1001);
+    size = 0x1000;
+    if (legacy_allocate(GetCurrentProcess(), &unaligned, 0, &size, MEM_RESERVE, PAGE_NOACCESS) < 0 ||
+        unaligned != reinterpret_cast<void *>(unaligned_address) || size != 0x3000 ||
+        !reserved(reinterpret_cast<void *>(unaligned_address + 0x3000)) ||
+        !VirtualFree(unaligned, 0, MEM_RELEASE))
+        return false;
 
     const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION | PROCESS_VM_OPERATION,
                                      FALSE, GetCurrentProcessId());
@@ -192,6 +205,36 @@ static bool check_loader_heap() {
     const auto section = open_fixed_image_section();
     if (!section)
         return false;
+    using Map = NTSTATUS(NTAPI *)(HANDLE, HANDLE, void **, ULONG_PTR, SIZE_T, PLARGE_INTEGER,
+                                  PSIZE_T, ULONG, ULONG, ULONG);
+    const auto legacy_map = reinterpret_cast<Map>(GetProcAddress(ntdll, "NtMapViewOfSection"));
+    constexpr uintptr_t rejected_view_address = 0x2a0020000ULL;
+    const auto rejected_view_base = reinterpret_cast<void *>(rejected_view_address);
+    auto rejected_view = rejected_view_base;
+    size = 0x1000;
+    if (!legacy_map || !reserved(rejected_view_base) ||
+        legacy_map(section, process, &rejected_view, 1, 0, nullptr, &size, 1, 0, PAGE_READONLY) !=
+            static_cast<NTSTATUS>(0xc000000d) ||
+        !has_state(rejected_view_base, MEM_FREE) ||
+        !reserved(reinterpret_cast<void *>(rejected_view_address + 0x1000)))
+        return false;
+
+    constexpr uintptr_t rejected_ex_address = 0x2a0040000ULL;
+    const auto rejected_ex_base = reinterpret_cast<void *>(rejected_ex_address);
+    auto rejected_ex = rejected_ex_base;
+    MEM_ADDRESS_REQUIREMENTS bounds{};
+    bounds.LowestStartingAddress = rejected_ex_base;
+    MEM_EXTENDED_PARAMETER requirement{};
+    requirement.Type = MemExtendedParameterAddressRequirements;
+    requirement.Pointer = &bounds;
+    size = 0x1000;
+    if (!reserved(rejected_ex_base) ||
+        map(section, process, &rejected_ex, nullptr, &size, 0, PAGE_READONLY, &requirement, 1) !=
+            static_cast<NTSTATUS>(0xc000000d) ||
+        !has_state(rejected_ex_base, MEM_FREE) ||
+        !reserved(reinterpret_cast<void *>(rejected_ex_address + 0x1000)))
+        return false;
+
     auto mapped = third;
     size = 0;
     const auto mapped_status = map(section, process, &mapped, nullptr, &size,

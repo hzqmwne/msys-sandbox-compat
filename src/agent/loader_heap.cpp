@@ -176,12 +176,12 @@ LoaderHeapNode *isolate(AgentState &state, HANDLE process, LoaderHeapNode *owner
     return split(state, process, owner, cut) ? owner : nullptr;
 }
 
-Range request_range(uintptr_t base, SIZE_T size) {
-    if (!base || (base & allocation_mask) || !size || base >= window_end ||
-        size > UINTPTR_MAX - base - (page_bytes - 1))
+Range request_range(uintptr_t base, SIZE_T size, uintptr_t alignment_mask = page_bytes - 1) {
+    if (!base || !size || base >= window_end)
         return {};
-    const auto end = (base + size + page_bytes - 1) & ~(page_bytes - 1);
-    return end > window_begin ? Range{base, end} : Range{};
+    const auto end = size >= window_end - base
+        ? window_end : (base + size + page_bytes - 1) & ~(page_bytes - 1);
+    return end > window_begin ? Range{base & ~alignment_mask, end} : Range{};
 }
 
 bool loader_heap_self(const AgentState &state, HANDLE process) {
@@ -211,9 +211,13 @@ NTSTATUS reserve_owned(AgentState &state, Range range) {
 }
 
 // The tree tracks placeholders created and managed by this module.
-void release_owned(AgentState &state, HANDLE process, Range request, LoaderHeapNode *owner) {
+void release_owned(AgentState &state, HANDLE process, Range request) {
+    if (!request.begin || !loader_heap_self(state, process))
+        return;
     auto &heap = state.local.loader_heap;
+    OwnershipLock lock(heap);
     auto cursor = request.begin;
+    auto owner = first_owned(heap.root, cursor);
     while (owner && owner->begin < request.end) {
         const Range cut{owner->begin > cursor ? owner->begin : cursor,
                         request.end < owner->end ? request.end : owner->end};
@@ -231,55 +235,20 @@ void release_owned(AgentState &state, HANDLE process, Range request, LoaderHeapN
     }
 }
 
-enum class Replacement { not_attempted, succeeded, rejected };
-struct AllocationHandoff {
-    Replacement result;
-    NTSTATUS status;
-};
-
-AllocationHandoff handoff_allocation(AgentState &state, HANDLE process, PVOID *base, PSIZE_T size,
-                                     ULONG type, ULONG protection, ULONG_PTR zero,
-                                     PMEM_EXTENDED_PARAMETER parameters, ULONG count) {
-    constexpr AllocationHandoff original{Replacement::not_attempted, status_success};
-    auto &heap = state.local.loader_heap;
-    if (!heap.active || !(type & MEM_RESERVE) || (type & ~(MEM_RESERVE | MEM_COMMIT)) ||
-        !base || !size || base == reinterpret_cast<PVOID *>(size))
-        return original;
+void handoff_allocation(AgentState &state, HANDLE process, PVOID *base, PSIZE_T size, ULONG type) {
+    if (!state.local.loader_heap.active || !base || !size || base == reinterpret_cast<PVOID *>(size))
+        return;
     const auto &api = state.api;
     uintptr_t address = 0;
     SIZE_T extent = 0;
     if (api.read(current_process(), base, &address, sizeof(address), nullptr) < 0 ||
         !address || address >= window_end ||
         api.read(current_process(), size, &extent, sizeof(extent), nullptr) < 0)
-        return original;
-    const auto range = request_range(address, extent);
-    if (!range.begin || !loader_heap_self(state, process) ||
-        !compatible_address_parameters(api, parameters, count))
-        return original;
+        return;
 
-    OwnershipLock lock(heap);
-    auto owner = first_owned(heap.root, range.begin);
-    if (!owner || owner->begin >= range.end)
-        return original;
-
-    // Fixed allocations accept counts through 21 or masks with at most
-    // 51 leading zero bits. The value does not constrain the fixed base.
-    if (zero > 21 && zero < 0x1000)
-        return original;
-    if (owner->begin <= range.begin && range.end <= owner->end && range.end - range.begin == extent) {
-        owner = isolate(state, process, owner, range);
-        if (!owner)
-            return original;
-        const auto status = api.allocate_ex(process, base, size, type | MEM_REPLACE_PLACEHOLDER,
-                                            protection, parameters, count);
-        if (status < 0)
-            return {Replacement::rejected, status};
-        heap.root = remove(heap.root, owner->begin);
-        recycle_node(heap, owner);
-        return {Replacement::succeeded, status};
-    }
-    release_owned(state, process, range, owner);
-    return original;
+    const auto alignment = (type & MEM_RESERVE) && !(type & MEM_REPLACE_PLACEHOLDER)
+        ? allocation_mask : page_bytes - 1;
+    release_owned(state, process, request_range(address, extent, alignment));
 }
 } // namespace
 
@@ -314,21 +283,14 @@ bool reserve_loader_heap(AgentState &state) {
 }
 
 void handoff_loader_view(AgentState &state, HANDLE process, uintptr_t address, SIZE_T extent) {
-    const auto range = request_range(address, extent);
-    if (!range.begin || !loader_heap_self(state, process))
-        return;
-    auto &heap = state.local.loader_heap;
-    OwnershipLock lock(heap);
-    release_owned(state, process, range, first_owned(heap.root, range.begin));
+    release_owned(state, process, request_range(address, extent));
 }
 
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_allocate(
     HANDLE process, PVOID *base, ULONG_PTR zero, PSIZE_T size, ULONG type, ULONG protection) {
     auto &state = g_agent_state;
     register_unwind();
-    const auto handoff = handoff_allocation(state, process, base, size, type, protection, zero, nullptr, 0);
-    if (handoff.result != Replacement::not_attempted)
-        return handoff.status;
+    handoff_allocation(state, process, base, size, type);
     return state.api.allocate(process, base, zero, size, type, protection);
 }
 
@@ -337,8 +299,6 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_allocate_ex(
     PMEM_EXTENDED_PARAMETER parameters, ULONG count) {
     auto &state = g_agent_state;
     register_unwind();
-    const auto handoff = handoff_allocation(state, process, base, size, type, protection, 0, parameters, count);
-    if (handoff.result != Replacement::not_attempted)
-        return handoff.status;
+    handoff_allocation(state, process, base, size, type);
     return state.api.allocate_ex(process, base, size, type, protection, parameters, count);
 }
