@@ -29,14 +29,8 @@ struct SectionBasic {
     LARGE_INTEGER size;
 };
 
-bool section_basic(const NativeApi &api, HANDLE section, SectionBasic &info) {
-    return api.query_section(section, 0, &info, sizeof(info), nullptr) >= 0;
-}
-
-PVOID preferred_view_base(const NativeApi &api, HANDLE section, const SectionBasic &basic) {
-    if (!(basic.attributes & SEC_IMAGE))
-        return nullptr;
-
+PVOID preferred_view_base(const NativeApi &api, HANDLE section) {
+    // SectionImageInformation is only available for image sections.
     SectionImageInformation flags{};
     if (api.query_section(section, 1, &flags, sizeof(flags), nullptr) < 0 ||
         (flags.dll_characteristics & IMAGE_DLLCHARACTERISTICS_DYNAMIC_BASE))
@@ -50,8 +44,7 @@ PVOID preferred_view_base(const NativeApi &api, HANDLE section, const SectionBas
     return original;
 }
 
-SIZE_T view_extent(const NativeApi &api, HANDLE section, PLARGE_INTEGER offset, PSIZE_T size,
-                   const SectionBasic *known = nullptr) {
+SIZE_T view_extent(const NativeApi &api, HANDLE section, PLARGE_INTEGER offset, PSIZE_T size) {
     SIZE_T extent = 0;
     if (!size || api.read(current_process(), size, &extent, sizeof(extent), nullptr) < 0)
         return 0;
@@ -63,9 +56,9 @@ SIZE_T view_extent(const NativeApi &api, HANDLE section, PLARGE_INTEGER offset, 
         start.QuadPart < 0)
         return 0;
     SectionBasic info{};
-    if (!known && !section_basic(api, section, info))
+    if (api.query_section(section, 0, &info, sizeof(info), nullptr) < 0)
         return 0;
-    const auto total = known ? known->size.QuadPart : info.size.QuadPart;
+    const auto total = info.size.QuadPart;
     return start.QuadPart < total ? static_cast<SIZE_T>(total - start.QuadPart) : 0;
 }
 
@@ -93,16 +86,13 @@ NTSTATUS map_view(AgentState &state, HANDLE section, HANDLE process, PVOID *base
     if (!prefer)
         return map();
 
-    SectionBasic info{};
-    if (!section_basic(api, section, info))
-        return map();
-    const auto preferred = preferred_view_base(api, section, info);
+    const auto preferred = preferred_view_base(api, section);
     if (!preferred || api.write(current_process(), base, &preferred, sizeof(preferred), nullptr) < 0)
         return map();
 
     const auto address = reinterpret_cast<uintptr_t>(preferred);
     if (hold && address < msys_heap_base + msys_heap_extent) {
-        const auto extent = view_extent(api, section, offset, size, &info);
+        const auto extent = view_extent(api, section, offset, size);
         handoff_loader_view(state, process, address, extent);
     }
     const auto status = map();
