@@ -1,5 +1,8 @@
 #requires -Version 5.1
-param([string]$BuildDirectory = 'build/ci')
+param(
+    [string]$BuildDirectory = 'build/ci',
+    [ValidateSet('normal','create')][string]$LoaderProbe = 'normal'
+)
 $ErrorActionPreference = 'Stop'
 
 function Invoke-CMake {
@@ -11,13 +14,18 @@ $root = [IO.Path]::GetFullPath($BuildDirectory)
 $agents = Join-Path $root 'agent-set'
 $packages = Join-Path $root 'candidates'
 $fixtures = Join-Path $root 'fixtures'
+$loaderOptions = @()
+if ($LoaderProbe -eq 'create') {
+    $loaderOptions = @('-DMSYS_SANDBOX_COMPAT_TRACE_LEGACY_PERL_MAP=ON',
+        '-DMSYS_SANDBOX_COMPAT_LOADER_PROBE=create')
+}
 New-Item -ItemType Directory -Force $agents,$packages,$fixtures | Out-Null
 $platforms = [ordered]@{x64='x64'; arm64='ARM64'; arm64ec='ARM64EC'}
 foreach ($abi in $platforms.Keys) {
     $dir = Join-Path $root $abi
     $buildRuntime = $abi -ne 'arm64ec'
     Invoke-CMake -S . -B $dir -A $platforms[$abi] '-T' 'host=x64' `
-        "-DBUILD_TESTING=$([int]$buildRuntime)" "-DMSYS_SANDBOX_COMPAT_BUILD_TOOLS=$([int]$buildRuntime)"
+        "-DBUILD_TESTING=$([int]$buildRuntime)" "-DMSYS_SANDBOX_COMPAT_BUILD_TOOLS=$([int]$buildRuntime)" @loaderOptions
     Invoke-CMake --build $dir --config Release --parallel --target msys-sandbox-compat-agent
     Copy-Item -LiteralPath (Join-Path $dir 'bin/msys-sandbox-compat-agent.dll') `
         -Destination (Join-Path $agents "msys-sandbox-compat-agent-$abi.dll")
@@ -30,7 +38,7 @@ foreach ($abi in 'x64','arm64') {
     $dir = Join-Path $root $abi
     $settings = @("-DMSYS_SANDBOX_COMPAT_AGENT_SET=$agents")
     if ($abi -eq 'arm64') { $settings += "-DMSYS_SANDBOX_COMPAT_HOST_VERIFIER=$verifier" }
-    Invoke-CMake -S . -B $dir @settings
+    Invoke-CMake -S . -B $dir @settings @loaderOptions
     $targets = @('msys-sandbox-compat-shim','psec-run','native-bridge','native-probe','appcontainer-run','restricted-run')
     if ($abi -eq 'x64') {
         $targets += @('identify-test','object-security-test','inline-hook-test','import-name-client',

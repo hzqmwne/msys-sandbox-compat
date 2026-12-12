@@ -143,9 +143,12 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
         HeapReservation reserve(state.api, attributes, fork_image);
 #ifdef MSYS_SANDBOX_COMPAT_CREATE_LOADER
         NativeBuffer copy(state.api);
-        if (state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder &&
-            state.enabled(Module::dll_placement) && reserve.attributes() != attributes)
+        if (state.enabled(Module::dll_placement) && reserve.attributes() != attributes) {
+            const auto original_parameters = parameters;
             parameters = legacy_loader_copy(state.api, copy, parameters);
+            if (parameters != original_parameters)
+                agent_log(state, "serial loader request applied to child process parameters");
+        }
 #endif
         status = create(reserve.attributes());
         owns_reservation = reserve.attributes() != attributes;

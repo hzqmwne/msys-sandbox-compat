@@ -641,7 +641,7 @@ jobs:
           CI_ROOT: ${{ steps.workspace.outputs.root }}
         run: |
           $root = $env:CI_ROOT
-          ./tests/ci/build-candidates.ps1 -BuildDirectory "$root/observer-build"
+          ./tests/ci/build-candidates.ps1 -BuildDirectory "$root/observer-build" -LoaderProbe create
           Copy-Item -LiteralPath "$root/observer-build/arm64-install/bin/msys-sandbox-compat-shim.exe" -Destination "$root/packages/arm64/bin/msys-sandbox-compat-shim.exe" -Force
       - name: Trace plain legacy Git fork rounds
         shell: pwsh

@@ -32,9 +32,12 @@ NTSTATUS NTAPI reserve_root_heaps(PHANDLE process, PHANDLE thread, ACCESS_MASK p
     HeapReservation reserve(root->state.api, attributes);
 #ifdef MSYS_SANDBOX_COMPAT_CREATE_LOADER
     NativeBuffer copy(root->state.api);
-    if (root->state.diagnostic_heap_handoff == DiagnosticHeapHandoff::placeholder &&
-        root->state.enabled(Module::dll_placement) && reserve.attributes() != attributes)
+    if (root->state.enabled(Module::dll_placement) && reserve.attributes() != attributes) {
+        const auto original_parameters = parameters;
         parameters = legacy_loader_copy(root->state.api, copy, parameters);
+        if (parameters != original_parameters)
+            agent_log(root->state, "serial loader request applied to root process parameters");
+    }
 #endif
     auto status = original_root_create(process, thread, process_access, thread_access, process_attrs,
                                        thread_attrs, process_flags, thread_flags, parameters,

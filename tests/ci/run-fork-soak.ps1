@@ -108,10 +108,13 @@ try {
                 $variant = $Variants[($Lane + $round) % $Variants.Count]
                 $timer = [Diagnostics.Stopwatch]::StartNew()
                 $roundTrace = if ($TraceEveryRound -and $variant -ne 'raw') {
-                    Join-Path $Logs ('{0}-{1:D4}.shim.txt' -f $variant,$round)
+                    Join-Path $State ('{0}-{1:D4}.shim.txt' -f $variant,$round)
                 } else { $null }
                 $result = Invoke-SoakRound $variant $roundTrace
                 Save-TestOutput $result $Logs ('{0}-{1:D4}' -f $variant,$round)
+                if ($roundTrace -and (Test-Path -LiteralPath $roundTrace)) {
+                    Copy-Item -LiteralPath $roundTrace -Destination $Logs
+                }
                 $numbers = ([regex]::Matches($result.Output, '(?m)^ok (\d+)\b') |
                     ForEach-Object { $_.Groups[1].Value }) -join ','
                 $tap = $numbers -ceq $expected -and
