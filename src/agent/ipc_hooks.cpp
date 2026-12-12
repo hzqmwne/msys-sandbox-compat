@@ -18,6 +18,7 @@ bool starts_with(const wchar_t *value, size_t size, const wchar_t *prefix) {
 }
 
 constexpr wchar_t npfs_root[] = L"\\Device\\NamedPipe";
+enum class PipeRoot { unqueried, npfs, not_npfs };
 
 bool is_npfs_root(const UNICODE_STRING &root) {
     constexpr size_t root_chars = _countof(npfs_root) - 1;
@@ -47,7 +48,7 @@ bool runtime_relative_pipe(const wchar_t *value, size_t count) {
 // PR #403, use the LOCAL prefix that NPFS maps into the caller's package namespace.
 class LocalPipeName {
   public:
-    explicit LocalPipeName(POBJECT_ATTRIBUTES original) {
+    explicit LocalPipeName(POBJECT_ATTRIBUTES original, PipeRoot pipe_root = PipeRoot::unqueried) {
         if (!original || original->Length != sizeof(*original) || !original->ObjectName)
             return;
         const auto input = original->ObjectName;
@@ -84,7 +85,9 @@ class LocalPipeName {
         const ObjectSecurityContext *context = nullptr;
         if (get_object_security(state, context) < 0 || !context->appcontainer)
             return;
-        if (original->RootDirectory) {
+        if (original->RootDirectory && pipe_root != PipeRoot::npfs) {
+            if (pipe_root == PipeRoot::not_npfs)
+                return;
             struct {
                 UNICODE_STRING name;
                 wchar_t path[32];
@@ -123,6 +126,7 @@ struct ObjectCall {
     UNICODE_STRING name{};
     PVOID scratch = nullptr;
     bool matched = false;
+    PipeRoot pipe_root = PipeRoot::unqueried;
     SecurityAdaptation security{g_agent_state.api};
     NTSTATUS status = status_success;
 
@@ -134,7 +138,7 @@ struct ObjectCall {
 
     explicit ObjectCall(POBJECT_ATTRIBUTES original, ObjectKind kind = ObjectKind::object) {
         register_unwind();
-        if (!original)
+        if (!original || (kind == ObjectKind::object && !original->SecurityDescriptor))
             return;
         attributes = *original;
         auto input = original->ObjectName;
@@ -175,11 +179,13 @@ struct ObjectCall {
         } else if (original->RootDirectory && count && value[0] != L'\\') {
             if (!storage())
                 return;
-            auto queried =
+            const auto queried =
                 state.api.query_object(original->RootDirectory, 1, scratch, 4096, nullptr);
+            const auto root = static_cast<const UNICODE_STRING *>(scratch);
+            if (kind == ObjectKind::pipe)
+                pipe_root = queried >= 0 && is_npfs_root(*root) ? PipeRoot::npfs : PipeRoot::not_npfs;
             if (queried < 0)
                 return;
-            auto root = static_cast<UNICODE_STRING *>(scratch);
             size_t chars = root->Length / 2;
             matched =
                 state.root_chars && chars > state.root_chars + 6 &&
@@ -189,7 +195,7 @@ struct ObjectCall {
                              directory_prefix) ||
                  starts_with(root->Buffer + state.root_chars + 1, chars - state.root_chars - 1,
                              L"session-"));
-            if (kind == ObjectKind::pipe && is_npfs_root(*root))
+            if (pipe_root == PipeRoot::npfs)
                 matched = true;
             return;
         } else {
@@ -303,7 +309,7 @@ hook_pipe(PHANDLE handle, ULONG access, POBJECT_ATTRIBUTES attributes, PIO_STATU
     auto adjusted = call.get(attributes);
     if (call.status < 0)
         return call.status;
-    LocalPipeName local(adjusted);
+    LocalPipeName local(adjusted, call.pipe_root);
     return g_agent_state.api.create_pipe(handle, access, local.get(adjusted), io, share,
                                          disposition, options, type, read_mode, completion,
                                          maximum, inbound, outbound, timeout);
