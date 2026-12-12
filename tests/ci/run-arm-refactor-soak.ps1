@@ -105,7 +105,7 @@ try {
         $policy = Join-Path $state 'policy.json'
         Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$package,$runtime.Root);readwritePaths=@($state)}}
         $arguments = @("--policy=$policy",'--psec-version=1.0','--log-level=info','--',
-            $shim,'--terminal=inherit','--native-relay=on','--modules=heap-window:on','--',
+            $shim,'--terminal=inherit','--',
             $bridge,'--relay','1',$runtime.Bash,'--noprofile','--norc','-c',
             ('export PATH=/usr/bin:/bin; exec /usr/bin/perl ./fork.pl {0}' -f $threadForks))
         if ($lane -eq 1) { Write-TestJson (Join-Path $evidence 'launcher-arguments.json') $arguments }
