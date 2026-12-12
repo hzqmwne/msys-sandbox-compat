@@ -49,14 +49,10 @@ jobs:
           if-no-files-found: error
 
   soak:
-    name: Native PSEC / legacy Git / shard ${{ matrix.shard }}
+    name: Native PSEC / legacy Git
     runs-on: windows-11-arm
     needs: build
     timeout-minutes: 35
-    strategy:
-      fail-fast: false
-      matrix:
-        shard: [1, 2, 3, 4]
     steps:
       - uses: actions/checkout@v7
         with:
@@ -71,10 +67,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $work = Join-Path "$env:SystemDrive/" "arm-refactor-$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           New-Item -ItemType Directory -Path $work | Out-Null
-          ./tests/ci/run-arm-refactor-soak.ps1 -PackageDirectory 'build/arm-refactor-package' -WorkDirectory $work -EvidenceDirectory 'build/arm-refactor-evidence'
+          ./tests/ci/run-arm-refactor-soak.ps1 -PackageDirectory 'build/arm-refactor-package' -WorkDirectory $work -EvidenceDirectory 'build/arm-refactor-evidence' -Lanes 2 -Rounds 8
       - uses: actions/upload-artifact@v7
         if: always()
         with:
-          name: arm-refactor-soak-${{ matrix.shard }}
+          name: arm-refactor-soak
           path: build/arm-refactor-evidence
           if-no-files-found: warn
