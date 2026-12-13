@@ -141,7 +141,7 @@ class LocalPipeName {
 
 // Each call owns its attributes and temporary name storage until return;
 // there is no persistent scratch allocation or cross-thread reuse.
-enum class ObjectKind { object, directory, pipe, event };
+enum class ObjectKind { object, directory, pipe };
 
 struct ObjectCall {
     OBJECT_ATTRIBUTES attributes{};
@@ -175,10 +175,6 @@ struct ObjectCall {
         const auto directory_prefix = cygwin ? L"cygwin1S" : L"msys-";
         size_t count = input->Length / 2;
         auto value = input->Buffer;
-        if (kind == ObjectKind::event) {
-            matched = attributes.SecurityDescriptor && starts_with(value, count, L"cygtty.");
-            return;
-        }
         if (!state.root_chars && kind != ObjectKind::pipe)
             return;
         constexpr wchar_t global[] = L"\\BaseNamedObjects\\";
@@ -316,7 +312,7 @@ extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_link(PHANDLE handle, ACCESS
 extern "C" __declspec(dllexport) NTSTATUS NTAPI hook_event(PHANDLE handle, ACCESS_MASK access,
                                                              POBJECT_ATTRIBUTES attributes,
                                                              ULONG type, BOOLEAN initial_state) {
-    ObjectCall call(attributes, ObjectKind::event);
+    ObjectCall call(attributes);
     auto adjusted = call.get(attributes);
     return call.status < 0
                ? call.status

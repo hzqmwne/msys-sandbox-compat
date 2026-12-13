@@ -54,8 +54,8 @@ Invoke-Case 'module-auto-and-on' @('--modules=dll-placement:auto','--propagation
     @('hooks=1fff','classification=skipped agent=prepared')
 Invoke-Case 'nested-shim-explicit-policy' @('--modules=named-objects:on','--',$bridge,'--relay','1',$compat,
     '--modules=named-objects:off','--',$client,'11e0') @('hooks=11e0')
-Invoke-Case 'pty-event-dacl' @($client,'1fff','--event-dacl') `
-    @('PTY-EVENT-DACL matched=1 unrelated=1')
+Invoke-Case 'event-dacl-parent' @($client,'1fff','--event-dacl') `
+    @('EVENT-DACL runtime-root=1 default-denied=1')
 Invoke-Case 'named-objects-and-dacl-off' `
     @('--modules=named-objects:off,process-dacl:off,token-dacl:off','--',$client,'1060') @('hooks=1060')
 Invoke-Case 'relay-with-token-dacl-off' @('--native-relay','--modules=token-dacl:off',

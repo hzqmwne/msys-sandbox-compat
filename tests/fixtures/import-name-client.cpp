@@ -8,22 +8,65 @@
 
 extern "C" __declspec(dllimport) int import_name_marker();
 
-static bool check_event(SECURITY_ATTRIBUTES &attributes, const wchar_t *prefix, bool expect_open) {
+static bool check_default_event(PSECURITY_DESCRIPTOR descriptor) {
     wchar_t name[80];
-    swprintf_s(name, L"%ls%lu", prefix, GetCurrentProcessId());
+    swprintf_s(name, L"cygtty.compat-test.%lu", GetCurrentProcessId());
+    SECURITY_ATTRIBUTES attributes{sizeof(attributes), descriptor, FALSE};
     const auto created = CreateEventW(&attributes, TRUE, FALSE, name);
     if (!created)
         return false;
     const auto opened = OpenEventW(EVENT_MODIFY_STATE, FALSE, name);
-    const DWORD error = opened ? ERROR_SUCCESS : GetLastError();
+    const bool denied = !opened && GetLastError() == ERROR_ACCESS_DENIED;
     if (opened)
         CloseHandle(opened);
     CloseHandle(created);
-    const DWORD expected = expect_open ? ERROR_SUCCESS : ERROR_ACCESS_DENIED;
-    return error == expected;
+    return denied;
 }
 
-static bool check_pty_event_dacl() {
+static bool check_runtime_event(PSECURITY_DESCRIPTOR descriptor) {
+    using CreateDirectory = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES);
+    using CreateEventObject = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES, ULONG,
+                                                BOOLEAN);
+    using OpenEventObject = NTSTATUS(NTAPI *)(PHANDLE, ACCESS_MASK, POBJECT_ATTRIBUTES);
+    const auto module = GetModuleHandleW(L"ntdll.dll");
+    const auto create_directory =
+        reinterpret_cast<CreateDirectory>(GetProcAddress(module, "NtCreateDirectoryObject"));
+    const auto create_event = reinterpret_cast<CreateEventObject>(GetProcAddress(module, "NtCreateEvent"));
+    const auto open_event = reinterpret_cast<OpenEventObject>(GetProcAddress(module, "NtOpenEvent"));
+    if (!create_directory || !create_event || !open_event)
+        return false;
+
+    // Initialize the shared directory through the same redirected path as the runtime.
+    wchar_t path[96];
+    swprintf_s(path, L"\\BaseNamedObjects\\msys-event-contract-%lu", GetCurrentProcessId());
+    auto path_bytes = static_cast<USHORT>(wcslen(path) * sizeof(wchar_t));
+    UNICODE_STRING directory_name{path_bytes, static_cast<USHORT>(path_bytes + sizeof(wchar_t)),
+                                  path};
+    OBJECT_ATTRIBUTES attributes{};
+    InitializeObjectAttributes(&attributes, &directory_name, OBJ_CASE_INSENSITIVE, nullptr,
+                               descriptor);
+    HANDLE parent = nullptr;
+    if (create_directory(&parent, STANDARD_RIGHTS_REQUIRED | 0xf, &attributes) < 0)
+        return false;
+
+    wchar_t leaf[] = L"r-event.00000001.0000000000000001";
+    UNICODE_STRING event_name{sizeof(leaf) - sizeof(wchar_t), sizeof(leaf), leaf};
+    InitializeObjectAttributes(&attributes, &event_name, OBJ_CASE_INSENSITIVE, parent, descriptor);
+    HANDLE created = nullptr, opened = nullptr;
+    constexpr ULONG notification_event = 0;
+    const auto status = create_event(&created, EVENT_ALL_ACCESS, &attributes, notification_event,
+                                     FALSE);
+    attributes.SecurityDescriptor = nullptr;
+    const bool reopened = status >= 0 && open_event(&opened, EVENT_MODIFY_STATE, &attributes) >= 0;
+    if (opened)
+        CloseHandle(opened);
+    if (created)
+        CloseHandle(created);
+    CloseHandle(parent);
+    return reopened;
+}
+
+static bool check_event_dacl() {
     alignas(TOKEN_USER) BYTE user[sizeof(TOKEN_USER) + SECURITY_MAX_SID_SIZE];
     DWORD returned = 0;
     if (!GetTokenInformation(GetCurrentProcessToken(), TokenUser, user, sizeof(user), &returned))
@@ -33,17 +76,16 @@ static bool check_pty_event_dacl() {
     const auto acl = reinterpret_cast<ACL *>(storage);
     SECURITY_DESCRIPTOR descriptor{};
     if (!InitializeAcl(acl, sizeof(storage), ACL_REVISION) ||
-        !AddAccessAllowedAce(acl, ACL_REVISION, EVENT_ALL_ACCESS, sid) ||
+        !AddAccessAllowedAce(acl, ACL_REVISION, GENERIC_ALL, sid) ||
         !InitializeSecurityDescriptor(&descriptor, SECURITY_DESCRIPTOR_REVISION) ||
         !SetSecurityDescriptorDacl(&descriptor, TRUE, acl, FALSE) ||
         !SetSecurityDescriptorControl(&descriptor, SE_DACL_PROTECTED, SE_DACL_PROTECTED))
         return false;
 
-    SECURITY_ATTRIBUTES attributes{sizeof(attributes), &descriptor, FALSE};
-    const bool matched = check_event(attributes, L"cygtty.compat-test.", true);
-    const bool unrelated = check_event(attributes, L"compat-test.", false);
-    printf("PTY-EVENT-DACL matched=%d unrelated=%d\n", matched, unrelated);
-    return matched && unrelated;
+    const bool matched = check_runtime_event(&descriptor);
+    const bool default_denied = check_default_event(&descriptor);
+    printf("EVENT-DACL runtime-root=%d default-denied=%d\n", matched, default_denied);
+    return matched && default_denied;
 }
 
 static HANDLE open_fixed_image_section() {
@@ -302,5 +344,5 @@ int main(int argc, char **argv) {
     printf("IMPORT-NAME-MATCH marker=%d hooks=%03x base=%p\n", marker, installed,
            static_cast<void *>(GetModuleHandleW(nullptr)));
     const bool check_events = argc == 3 && std::strcmp(argv[2], "--event-dacl") == 0;
-    return marker == 7 && installed == expected && (!check_events || check_pty_event_dacl()) ? 0 : 1;
+    return marker == 7 && installed == expected && (!check_events || check_event_dacl()) ? 0 : 1;
 }
