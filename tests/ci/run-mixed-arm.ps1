@@ -38,7 +38,8 @@ if ($PsecLauncher) {
     [IO.File]::WriteAllText($canary, 'mixed-arm')
     Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,
         (Split-Path $shim -Parent),(Split-Path $bridge -Parent)); readwritePaths=@($work); deniedPaths=@($canary)}}
-    $info = New-TestProcessInfo $PsecLauncher (@("--policy=$policy",'--psec-version=1.0','--log-level=info','--',$shim) + $arguments) $work
+    $contract = Get-TestPsecContract $PsecLauncher $work
+    $info = New-TestProcessInfo $PsecLauncher (@("--policy=$policy","--psec-version=$contract",'--log-level=info','--',$shim) + $arguments) $work
 }
 $result = Invoke-TestProcess $info 90000
 Save-TestOutput $result $evidence 'mixed-arm'
@@ -48,8 +49,8 @@ if (Test-Path -LiteralPath $log) {
     Copy-Item -LiteralPath $log -Destination $evidence
     Get-Content -LiteralPath $log
 }
-if ($PsecLauncher -and $result.Error -notmatch '\[PSEC\] native contract=1\.0\b') {
-    throw 'Mixed relay did not report native PSEC 1.0'
+if ($PsecLauncher -and !(Test-PsecContractLog $result $contract)) {
+    throw "Mixed relay did not report native PSEC $contract"
 }
 if ($result.ExitCode -ne 37 -or $result.Output -notmatch '(?m)^MIXED-ARM-FORK-PASS\r?$' -or
     $result.Error -notmatch '(?m)^\[bridge-mode\] suspended-preserved=1\r?$') {

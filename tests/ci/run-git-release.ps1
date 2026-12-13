@@ -54,13 +54,14 @@ if ($Psec) {
     $program = Join-Path $package 'bin/psec-run.exe'
     $policy = Join-Path $state 'policy.json'
     Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package); readwritePaths=@($state)}}
-    $arguments = @("--policy=$policy",'--psec-version=1.0','--log-level=info','--',$shim) + $arguments
+    $contract = Get-TestPsecContract $program $WorkDirectory
+    $arguments = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--',$shim) + $arguments
 }
 $result = Invoke-TestProcess (New-TestProcessInfo $program $arguments $state) 300000
 Save-TestOutput $result $evidence 'workload'
 Write-Output $result.Output
 Write-Output $result.Error
 if ($result.ExitCode -or $result.Output -notmatch '(?m)^GIT-RELEASE-WORKLOAD-PASS\r?$' -or
-    ($Psec -and $result.Error -notmatch '\[PSEC\] native contract=1\.0\b')) {
+    ($Psec -and !(Test-PsecContractLog $result $contract))) {
     throw "The official Git release workload failed with exit $($result.ExitCode)"
 }

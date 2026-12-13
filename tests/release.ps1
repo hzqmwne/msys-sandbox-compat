@@ -78,14 +78,15 @@ if ($Psec) {
         readwritePaths=@($state)
         deniedPaths=@($canary)
     }}
-    $options = @("--policy=$policy",'--psec-version=1.0','--log-level=info')
+    $contract = Get-TestPsecContract $launcher $state
+    $options = @("--policy=$policy","--psec-version=$contract",'--log-level=info')
     $info = New-TestProcessInfo $launcher ($options + '--' + $shim + $target + 'psec') $state
 } else {
     $info = New-TestProcessInfo $shim ($target + 'ordinary') $state
 }
 $result = Invoke-TestProcess $info 30000
 if ($result.ExitCode -ne 37 -or $result.Output.Trim() -cne 'RELEASE-SMOKE-PASS' -or
-    ($Psec -and ($result.Error -notmatch '\[PSEC\] native contract=1\.0\b' -or
+    ($Psec -and (!(Test-PsecContractLog $result $contract) -or
         $result.Error -notmatch 'canary\.txt: Permission denied')) -or (!$Psec -and $result.Error)) {
     throw ($result | Out-String)
 }

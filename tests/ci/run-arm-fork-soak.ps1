@@ -46,11 +46,12 @@ if ((Get-FileHash -LiteralPath $perlDll).Hash -cne $perlDllHash) { throw 'Legacy
 
 $launcher = Join-Path $package 'bin/psec-run.exe'
 $shim = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
+$contract = Get-TestPsecContract $launcher $work
 $bridge = (Resolve-Path -LiteralPath $NativeBridge).Path
 Write-TestJson (Join-Path $evidence 'runtime.json') @{
     Commit=$source; Host=[Environment]::OSVersion.Version.ToString()
     Architecture=$env:PROCESSOR_ARCHITECTURE; RunnerArchitecture=$env:RUNNER_ARCH
-    GitTag=$tag; NativePsec='1.0'; Lanes=$Lanes; RoundsPerLane=$Rounds; ThreadForks=$threadForks
+    GitTag=$tag; NativePsec=$contract; Lanes=$Lanes; RoundsPerLane=$Rounds; ThreadForks=$threadForks
     CreationReservation='[8,64) GiB'; LoaderHeap='auto'; SerialLoader='auto'; NativeRelay=$true
     Files=@(Get-FileHash -LiteralPath $archive,$runtime.Dll,$runtime.Bash,$perl,$perlDll,$shim,$launcher,$bridge,$fixture |
         Select-Object -Property Path,Hash)
@@ -67,12 +68,12 @@ if ($CompareRaw) {
             readonlyPaths=@($env:SystemRoot,$package,$runtime.Root)
             readwritePaths=@($state)
         }}
-        $arguments = @("--policy=$policy",'--psec-version=1.0','--log-level=info','--') + $profiles[$name]
+        $arguments = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--') + $profiles[$name]
         $result = Invoke-TestProcess (New-TestProcessInfo $launcher $arguments $state) 30000
         Save-TestOutput $result $evidence "control-$name"
         [pscustomobject]@{
             Mode=$name; ExitCode=$result.ExitCode
-            NativePsec=$result.Error -match '(?m)^\[PSEC\] native contract=1\.0\b'
+            NativePsec=(Test-PsecContractLog $result $contract)
             Passed=($result.ExitCode -eq 0 -and $result.Output -match '(?m)^1\.\.15\r?$' -and
                 $result.Output -match '(?m)^ok 15 - fork from a secondary POSIX thread works\r?$' -and
                 $result.Output -notmatch '(?m)^(not ok|Bail out!)')
@@ -86,7 +87,7 @@ if ($CompareRaw) {
 }
 
 $worker = {
-    param($Common,$Launcher,$Arguments,$State,$Logs,$RuntimeBin,$Rounds,$ThreadForks)
+    param($Common,$Launcher,$Arguments,$State,$Logs,$RuntimeBin,$Rounds,$ThreadForks,$Contract)
     $ErrorActionPreference = 'Stop'
     . $Common
     $testCount = 14 + $ThreadForks
@@ -111,7 +112,7 @@ $worker = {
         $tap = $numbers -ceq $expected -and $result.Output -match "(?m)^1\.\.$testCount\r?$" -and
             $result.Output -notmatch '(?m)^(not ok\b|Bail out!)' -and
             [regex]::Matches($result.Output, '(?m)^ok \d+ - fork from a secondary POSIX thread works\r?$').Count -eq $ThreadForks
-        $native = $result.Error -match '(?m)^\[PSEC\] native contract=1\.0\b'
+        $native = (Test-PsecContractLog $result $contract)
         $perlMismatch = $result.Error -match '(?i)\bmsys-perl5_42\.dll:\s+Loaded to different address:'
         $dllMismatch = $result.Error -match '(?i)loaded to different address'
         $startupAv = !$started -and $result.ExitCode -eq -1073741819
@@ -137,7 +138,7 @@ try {
         Copy-Item -LiteralPath $fixture -Destination "$state/fork.pl"
         $policy = Join-Path $state 'policy.json'
         Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$package,$runtime.Root,(Split-Path -Parent $bridge));readwritePaths=@($state)}}
-        $arguments = @("--policy=$policy",'--psec-version=1.0','--log-level=info','--',
+        $arguments = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--',
             $shim,'--terminal=inherit','--',
             $bridge,'--relay','1',$runtime.Bash,'--noprofile','--norc','-c',
             ('export PATH=/usr/bin:/bin; exec /usr/bin/perl ./fork.pl {0}' -f $threadForks))
@@ -145,7 +146,7 @@ try {
         $engine = [PowerShell]::Create()
         $null = $engine.AddScript($worker.ToString()).AddArgument($common).AddArgument($launcher)
         $null = $engine.AddArgument($arguments).AddArgument($state).AddArgument($logs)
-        $null = $engine.AddArgument($runtimeBin).AddArgument($Rounds).AddArgument($threadForks)
+        $null = $engine.AddArgument($runtimeBin).AddArgument($Rounds).AddArgument($threadForks).AddArgument($contract)
         $pending += [pscustomobject]@{Name=$name; Engine=$engine; Handle=$engine.BeginInvoke()}
     }
     foreach ($lane in $pending) {

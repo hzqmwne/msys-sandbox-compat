@@ -82,6 +82,31 @@ function Invoke-TestProcess([Diagnostics.ProcessStartInfo]$Info, [int]$Timeout=6
     }
 }
 
+function Get-TestPsecContract([string]$Launcher, [string]$WorkDirectory) {
+    $state = New-TestWorkDirectory 'psec-contract' $WorkDirectory
+    $policy = Join-Path $state 'policy.json'
+    $cmd = Join-Path $env:SystemRoot 'System32/cmd.exe'
+    [IO.File]::WriteAllLines((Join-Path $state 'contract.cmd'), @('@echo off','exit /b 37'))
+    Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot); readwritePaths=@($state)}}
+    foreach ($contract in '1.1','1.0') {
+        $arguments = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--',$cmd,'/d','/c','contract.cmd')
+        $result = Invoke-TestProcess (New-TestProcessInfo $Launcher $arguments $state) 30000
+        if ($result.ExitCode -eq 37 -and (Test-PsecContractLog $result $contract)) {
+            Write-Host "Using native PSEC $contract"
+            return $contract
+        }
+        if ($contract -eq '1.1' -and $result.Error -match 'requested PSEC contract is unavailable') {
+            Write-Host 'Native PSEC 1.1 is unavailable on this host. Trying 1.0.'
+            continue
+        }
+        throw "Native PSEC $contract probe failed (exit $($result.ExitCode)): $($result.Error)"
+    }
+}
+
+function Test-PsecContractLog($Result, [string]$Contract) {
+    return $Result.Error -match ('(?m)^\[PSEC\] native contract=' + [regex]::Escape($Contract) + ' ')
+}
+
 function Save-TestOutput($Result, [string]$Directory, [string]$Name) {
     [IO.File]::WriteAllText((Join-Path $Directory "$Name.stdout.txt"), $Result.Output)
     [IO.File]::WriteAllText((Join-Path $Directory "$Name.stderr.txt"), $Result.Error)

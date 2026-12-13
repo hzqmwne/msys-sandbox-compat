@@ -21,7 +21,7 @@ Get-ChildItem -LiteralPath $suite -Force | Where-Object Name -notin '.git','.git
 $shim = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
 $bootstrap = @'
 set -eu
-export MSYSTEM=MSYS PATH=/usr/bin:/usr/bin/core_perl:/bin
+export MSYSTEM=MSYS PATH=/usr/bin:/usr/bin/core_perl:/opt/bin:/bin
 export HOME="$PWD/home" TMPDIR="$PWD/tmp" TMP="$PWD/tmp" TEMP="$PWD/tmp"
 export CC=gcc CXX=g++ FC=gfortran
 cd ./suite
@@ -39,7 +39,8 @@ if ($Mode -eq 'Psec') {
     $policy = Join-Path $state 'policy.json'
     Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
         readwritePaths=@($state)}}
-    $prefix = @("--policy=$policy",'--psec-version=auto','--log-level=info','--')
+    $contract = Get-TestPsecContract $launcher $WorkDirectory
+    $prefix = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--')
 } else {
     $launcher = Join-Path (Get-TestFixtureDirectory $binaries) 'restricted-run.exe'
     $staged = Initialize-RestrictedTestFiles $binaries $state $shim
@@ -84,7 +85,7 @@ if ($Mode -eq 'Token' -and $result.ExitCode -and $result.Error -match "symbolic 
     Write-Output $control.Error
 }
 if ($result.ExitCode -or (($groups | ForEach-Object { $_.Groups[1].Value }) -join ' ') -cne $expected -or
-    ($Mode -eq 'Psec' -and $result.Error -notmatch '\[PSEC\] native contract=1\.\d+\b') -or
+    ($Mode -eq 'Psec' -and !(Test-PsecContractLog $result $contract)) -or
     ($Mode -eq 'Token' -and $result.Error -notmatch '\[restricted\] mode=write .*appcontainer=0')) {
     throw "Official MSYS2 suite in $Mode failed, exit=$($result.ExitCode), groups started=$($groups.Count)"
 }

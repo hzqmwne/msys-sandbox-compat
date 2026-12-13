@@ -51,6 +51,7 @@ Copy-Item -LiteralPath "$shimState/recipe","$shimState/workload.sh" -Destination
 
 $launcher = Join-Path $package 'bin/psec-run.exe'
 $shim = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
+$contract = Get-TestPsecContract $launcher $WorkDirectory
 $cases = [ordered]@{ raw=$rawState; shim=$shimState }
 $results = foreach ($name in $cases.Keys) {
     $state = $cases[$name]
@@ -60,7 +61,7 @@ $results = foreach ($name in $cases.Keys) {
         readonlyPaths=@($env:SystemRoot,$runtime.Root,$package)
         readwritePaths=@($state)
     }}
-    $options = @("--policy=$policy",'--psec-version=1.0','--log-level=info','--')
+    $options = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--')
     if ($name -eq 'shim') { $options += @($shim,'--terminal=inherit','--') }
     $options += @($runtime.Bash,'--noprofile','--norc','./workload.sh')
     try {
@@ -73,7 +74,7 @@ $results = foreach ($name in $cases.Keys) {
         Copy-Item -Destination $logs
     [pscustomobject]@{
         Case=$name; ExitCode=$result.ExitCode
-        NativePsec=$result.Error -match '\[PSEC\] native contract=1\.0\b'
+        NativePsec=(Test-PsecContractLog $result $contract)
         BuiltAndRan=($result.ExitCode -eq 0 -and $result.Output -match '(?m)^MSYS2-PSEC-BUILD-PASS\r?$')
     }
 }
