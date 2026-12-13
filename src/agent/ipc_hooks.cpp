@@ -28,20 +28,42 @@ bool is_npfs_root(const UNICODE_STRING &root) {
            wide_equal(root.Buffer, root_chars, npfs_root, root_chars);
 }
 
-bool runtime_relative_pipe(const wchar_t *value, size_t count) {
-    // The runtime's native pipe path is relative to its NPFS root handle.
-    // It starts with the 16-digit installation key, then the PID and pipe ID.
-    if (count <= 17 || value[16] != L'-')
-        return false;
-    for (size_t i = 0; i < 16; ++i) {
+bool hex_digits(const wchar_t *value, size_t count) {
+    for (size_t i = 0; i < count; ++i) {
         const auto ch = wide_lower(value[i]);
         if (!(ch >= L'0' && ch <= L'9') && !(ch >= L'a' && ch <= L'f'))
             return false;
     }
-    size_t pid_end = 17;
+    return true;
+}
+
+bool runtime_relative_pipe(const wchar_t *value, size_t count) {
+    // MSYS and Cygwin use these prefixes for runtime pipes, including the
+    // cygwin- prefix MSYS2 also uses for its AF_UNIX endpoints.
+    if (starts_with(value, count, L"msys-") || starts_with(value, count, L"cygwin-"))
+        return true;
+
+    constexpr size_t key_chars = 16;
+    if (count <= key_chars + 1 || value[key_chars] != L'-' || !hex_digits(value, key_chars))
+        return false;
+
+    // FIFO names use <installation-key>-fifo.<hex-device:8>.<hex-inode:16>.
+    constexpr wchar_t fifo[] = L"-fifo.";
+    constexpr size_t device_begin = key_chars + _countof(fifo) - 1;
+    constexpr size_t device_chars = 8;
+    constexpr size_t inode_begin = device_begin + device_chars + 1;
+    constexpr size_t inode_chars = 16;
+    if (count == inode_begin + inode_chars &&
+        starts_with(value + key_chars, count - key_chars, fifo))
+        return value[inode_begin - 1] == L'.' &&
+               hex_digits(value + device_begin, device_chars) &&
+               hex_digits(value + inode_begin, inode_chars);
+
+    // Native pipe(2) names carry a process ID before their pipe ID.
+    size_t pid_end = key_chars + 1;
     while (pid_end < count && value[pid_end] >= L'0' && value[pid_end] <= L'9')
         ++pid_end;
-    return pid_end > 17 && starts_with(value + pid_end, count - pid_end, L"-pipe-nt-");
+    return pid_end > key_chars + 1 && starts_with(value + pid_end, count - pid_end, L"-pipe-nt-");
 }
 
 // Keep the server and both client paths on the same name. As in MSYS2 runtime
