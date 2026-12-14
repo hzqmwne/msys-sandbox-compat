@@ -73,9 +73,27 @@ function Stop-TestProcess([Diagnostics.Process]$Process) {
     }
 }
 
-function Invoke-TestProcess([Diagnostics.ProcessStartInfo]$Info, [int]$Timeout=60000) {
+function Invoke-TestProcess([Diagnostics.ProcessStartInfo]$Info, [int]$Timeout=60000,
+                            [switch]$CaptureTimeout) {
     $process = [Diagnostics.Process]::Start($Info)
     try {
+        if ($CaptureTimeout) {
+            # A surviving descendant can hold a pipe open after the launcher exits.
+            $outBuffer = [IO.MemoryStream]::new()
+            $errBuffer = [IO.MemoryStream]::new()
+            $outTask = $process.StandardOutput.BaseStream.CopyToAsync($outBuffer)
+            $errTask = $process.StandardError.BaseStream.CopyToAsync($errBuffer)
+            $exited = $process.WaitForExit($Timeout)
+            if (!$exited) { Stop-TestProcess $process }
+            $drained = [Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($outTask,$errTask), 5000)
+            return [pscustomobject]@{
+                ExitCode = if ($exited) { $process.ExitCode } else { $null }
+                TimedOut = !$exited
+                OutputComplete = $drained
+                Output = [Text.Encoding]::UTF8.GetString($outBuffer.ToArray())
+                Error = [Text.Encoding]::UTF8.GetString($errBuffer.ToArray())
+            }
+        }
         $stdout = $process.StandardOutput.ReadToEndAsync()
         $stderr = $process.StandardError.ReadToEndAsync()
         if (!$process.WaitForExit($Timeout)) { throw "Timeout running $($Info.FileName)" }
