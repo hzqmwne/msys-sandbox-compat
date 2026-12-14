@@ -9,6 +9,7 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [ValidateSet('Token','Psec')][string]$Mode)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
+. (Join-Path $PSScriptRoot 'msys2-shared-memory.ps1')
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $binaries = (Resolve-Path -LiteralPath $BinaryDirectory).Path
 $suite = (Resolve-Path -LiteralPath $SuiteDirectory).Path
@@ -45,7 +46,12 @@ if ($Mode -eq 'Psec') {
     $config = @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
         readwritePaths=@((Split-Path -Parent $state))}}
     # All upstream groups share one process tree and policy in the complete suite.
-    if ($contract -eq '1.1') { $config.network = @{ingress=@{hostLoopback='allow'}} }
+    if ($contract -eq '1.1') {
+        $config.network = @{ingress=@{hostLoopback='allow'}}
+        if ($env:ABI -eq 'arm64') {
+            $config.filesystem.readwritePaths += Get-Msys2SharedMemoryPath $runtime $state $EvidenceDirectory
+        }
+    }
     Write-TestJson $policy $config
     Copy-Item -LiteralPath $policy -Destination $EvidenceDirectory
     $prefix = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--')

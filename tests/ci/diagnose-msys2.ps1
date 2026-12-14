@@ -9,6 +9,7 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [switch]$PolicyComparison)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
+. (Join-Path $PSScriptRoot 'msys2-shared-memory.ps1')
 
 # Match msys2/msys2-tests run-tests.sh at the workflow's UPSTREAM_REF.
 $groups = 'toolchain rust python cmake autotools golang fortran ruby perl nodejs runtime ada tools makepkg libtool gettext keyring'
@@ -61,26 +62,6 @@ $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $shimPath = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
 $psec = Join-Path $package 'bin/psec-run.exe'
 $contract = if ($PolicyComparison) { '1.1' } else { $null }
-
-function Get-Msys2SharedMemoryPath([string]$State, [string]$Logs) {
-    $cygpath = Join-Path $runtime.Bin 'cygpath.exe'
-    $mapping = Invoke-TestProcess (New-TestProcessInfo $cygpath @('-aw','/dev/shm') $State) 30000 -CaptureTimeout
-    Save-TestOutput $mapping $Logs 'cygpath'
-    if ($mapping.TimedOut -or !$mapping.OutputComplete -or $mapping.ExitCode) {
-        throw "Cannot map /dev/shm with cygpath (exit=$($mapping.ExitCode), timeout=$($mapping.TimedOut))"
-    }
-    # Accept only the runtime's own dev/shm. Never grant a substitute or follow a junction.
-    $mapped = $mapping.Output.Trim()
-    $expected = Join-Path $runtime.Root 'dev\shm'
-    if ($mapped -ne $expected) { throw "Unexpected /dev/shm mapping '$mapped', expected '$expected'" }
-    foreach ($path in $runtime.Root,(Join-Path $runtime.Root 'dev'),$mapped) {
-        if (!(Test-Path -LiteralPath $path -PathType Container)) { throw "Missing directory '$path' for /dev/shm" }
-        if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
-            throw "Refusing reparse point '$path' for /dev/shm"
-        }
-    }
-    return $mapped
-}
 
 function Save-MesonLogs([string]$Source, [string]$Logs) {
     if (!(Test-Path -LiteralPath $Source -PathType Container)) { return }
@@ -144,7 +125,7 @@ export CC=gcc CXX=g++ FC=gfortran
             if ($Case.Policy -in 'loopback','loopback-shm') {
                 $config.network = @{ingress=@{hostLoopback='allow'}}
                 if ($Case.Policy -eq 'loopback-shm') {
-                    $config.filesystem.readwritePaths += Get-Msys2SharedMemoryPath $state $Logs
+                    $config.filesystem.readwritePaths += Get-Msys2SharedMemoryPath $runtime $state $Logs
                 }
             } elseif ($Case.Policy -eq 'enumerate') {
                 $parent = Split-Path -Parent $runtime.Root
@@ -152,6 +133,9 @@ export CC=gcc CXX=g++ FC=gfortran
             }
         } elseif ($contract -eq '1.1' -and ($Case.Probe -or $target -in 'toolchain','gettext')) {
             $config.network = @{ingress=@{hostLoopback='allow'}}
+            if ($env:ABI -eq 'arm64' -and $target -eq 'toolchain') {
+                $config.filesystem.readwritePaths += Get-Msys2SharedMemoryPath $runtime $state $Logs
+            }
         }
         Write-TestJson $policy $config
         Copy-Item -LiteralPath $policy -Destination $Logs
