@@ -1,0 +1,78 @@
+name: Windows runtime checks
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/runtime-checks]
+
+permissions:
+  contents: read
+
+jobs:
+  candidates:
+    uses: ./.github/workflows/windows-candidates.yml
+
+  runtime:
+    needs: candidates
+    runs-on: windows-2025
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        suite: [cygwin, git]
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: runtime-candidates
+          path: build/runtime/candidate
+      - uses: actions/download-artifact@v8
+        if: matrix.suite == 'cygwin'
+        with:
+          name: compatibility-fixtures
+          path: build/runtime/fixtures
+      - uses: cygwin/cygwin-install-action@v7
+        if: matrix.suite == 'cygwin'
+        with:
+          install-dir: 'C:\runtime-cygwin'
+          packages: bash coreutils
+      - name: Check out the PortableGit release sources with LF endings
+        if: matrix.suite == 'git'
+        shell: pwsh
+        run: |
+          git -c core.autocrlf=false clone --depth 1 --branch v2.98.0-rc1.windows.1 https://github.com/git-for-windows/git.git build/runtime/upstream
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          git -C build/runtime/upstream rev-parse HEAD
+      - uses: git-for-windows/setup-git-for-windows-sdk@aed153d1258c311b680b81584a72a1a4807401f0 # v2
+        if: matrix.suite == 'git'
+      - name: Build upstream test prerequisites only
+        if: matrix.suite == 'git'
+        shell: bash
+        run: |
+          . /etc/profile
+          set -e
+          cd "$(cygpath -u "$GITHUB_WORKSPACE")/build/runtime/upstream"
+          make -j4 NO_RUST=YesPlease GIT-BUILD-OPTIONS t/helper/test-tool.exe
+          make -C templates SHELL_PATH=/bin/sh PERL_PATH=/usr/bin/perl
+          test ! -e git.exe
+      - name: Run the release candidate
+        shell: pwsh
+        env:
+          SUITE: ${{ matrix.suite }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = (Resolve-Path build/runtime).Path
+          ./tests/ci/unpack-windows-packages.ps1 -CandidateDirectory "$root/candidate" -PackageRoot "$root/packages" -Architecture x64
+          $runtime = 'C:\runtime-cygwin'
+          if ($env:SUITE -eq 'git') {
+              $runtime = ./tests/ci/install-git-for-windows.ps1 -Root "$root/portable"
+          }
+          ./tests/ci/run-runtime-checks.ps1 -Root $root -RuntimeRoot $runtime -Suite $env:SUITE
+      - uses: actions/upload-artifact@v7
+        if: always()
+        with:
+          name: runtime-${{ matrix.suite }}
+          path: build/runtime/evidence
+          if-no-files-found: warn
