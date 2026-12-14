@@ -14,8 +14,16 @@ $runtime = Get-TestRuntime $RuntimeRoot
 if ($runtime.Kind -ne 'msys') { throw 'The m4 workload requires MSYS2' }
 $recipe = (Resolve-Path -LiteralPath $RecipeDirectory).Path
 $evidence = (New-Item -ItemType Directory -Force -Path $EvidenceDirectory).FullName
-$shimState = New-TestWorkDirectory 'm4-shim' $WorkDirectory
-$rawState = New-TestWorkDirectory 'm4-raw' $WorkDirectory
+
+# Keep absolute makepkg paths inside MSYS2. Only this case's private parent is writable.
+function New-M4State([string]$Name) {
+    $parent = Join-Path $runtime.Root ('m4-' + [guid]::NewGuid().ToString('N'))
+    $state = Join-Path $parent $Name
+    New-Item -ItemType Directory -Path $parent,$state,"$state/tmp","$state/home" | Out-Null
+    return $state
+}
+$shimState = New-M4State 'm4-shim'
+$rawState = New-M4State 'm4-raw'
 Copy-Item -LiteralPath $recipe -Destination (Join-Path $shimState 'recipe') -Recurse
 Write-TestJson (Join-Path $evidence 'runtime.json') @{
     Version=(Get-Item -LiteralPath $runtime.Dll).VersionInfo.FileVersion
@@ -59,7 +67,7 @@ $results = foreach ($name in $cases.Keys) {
     $policy = Join-Path $state 'policy.json'
     Write-TestJson $policy @{filesystem=@{
         readonlyPaths=@($env:SystemRoot,$runtime.Root,$package)
-        readwritePaths=@($state)
+        readwritePaths=@((Split-Path -Parent $state))
     }}
     $options = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--')
     if ($name -eq 'shim') { $options += @($shim,'--terminal=inherit','--') }
