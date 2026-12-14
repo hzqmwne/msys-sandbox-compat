@@ -44,8 +44,8 @@ inline bool runtime_parent(RuntimeKind runtime, const wchar_t *value, size_t cou
 inline size_t absolute_pipe_prefix(RuntimeKind runtime, const wchar_t *value, size_t count) {
     constexpr wchar_t device[] = L"\\Device\\NamedPipe\\";
     constexpr wchar_t dos[] = L"\\??\\pipe\\";
-    const size_t prefix = starts_with(value, count, device) ? _countof(device) - 1
-                        : starts_with(value, count, dos) ? _countof(dos) - 1 : 0;
+    const size_t prefix = starts_with(value, count, device) ? sizeof(device) / sizeof(wchar_t) - 1
+                        : starts_with(value, count, dos) ? sizeof(dos) / sizeof(wchar_t) - 1 : 0;
     return prefix && runtime_prefix(runtime, value + prefix, count - prefix, true) ? prefix : 0;
 }
 
