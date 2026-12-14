@@ -12,4 +12,4 @@
 | [架构决策](decisions/README.md) | 重要设计的背景与取舍 |
 | [贡献约定](contributing.md) | 代码、文档和测试约定 |
 
-项目变更见[变更记录](../../CHANGELOG.zh-CN.md)。
+每个版本的升级与兼容信息见[发行说明](../release-notes/README.md)，历史改动见[变更记录](../../CHANGELOG.zh-CN.md)。

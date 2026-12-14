@@ -12,4 +12,4 @@ English | [简体中文](zh-CN/README.md)
 | [Architecture decisions](decisions/README.md) | The context and trade-offs behind the implementation |
 | [Contributing](contributing.md) | Code, documentation, and test conventions |
 
-See the [changelog](../CHANGELOG.md) for changes to the project.
+See the [release notes](release-notes/README.md) for each version and the [changelog](../CHANGELOG.md) for project history.

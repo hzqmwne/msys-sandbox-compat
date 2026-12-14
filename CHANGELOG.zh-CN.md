@@ -6,6 +6,8 @@
 
 ## 未发布
 
+[v0.2.0 发行说明](docs/release-notes/v0.2.0.md)汇总了自 v0.1.2 以来的变更，包括 Windows on Arm 发行包、混合架构接力、加载器地址布局和发行验收。
+
 - 将普通 AppContainer 中匹配的 MSYS 管道定向到当前包的本地命名空间，修复 Bash 启动和管道。MSYS2 和 Git Bash 在 x64 上通过冒烟及容器内外使用同一份运行时文件的并行测试。[兼容范围](docs/zh-CN/compatibility.md#普通-appcontainer)
 
 ## 0.1.2

@@ -102,4 +102,4 @@ jobs:
             diff -u <(printf '%s\n' "${names[@]}" | sort) <(find . -maxdepth 1 -type f -printf '%f\n' | sort)
           )
           gh release create "$GITHUB_REF_NAME" release/* --verify-tag \
-            --title "$GITHUB_REF_NAME" --notes-file ".github/release-notes/$GITHUB_REF_NAME.md"
+            --title "$GITHUB_REF_NAME" --notes-file "docs/release-notes/$GITHUB_REF_NAME.md"
