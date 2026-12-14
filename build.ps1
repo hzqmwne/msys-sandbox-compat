@@ -10,6 +10,8 @@ $ErrorActionPreference = 'Stop'
 $buildDirectory = Join-Path $PSScriptRoot 'build'
 $configureArgs = @(
     '-S', $PSScriptRoot, '-B', $buildDirectory, '-G', 'NMake Makefiles'
+    # CMake scans project headers without parsing localized MSVC /showIncludes output.
+    '-DCMAKE_DEPENDS_USE_COMPILER=OFF'
     "-DCMAKE_BUILD_TYPE=$Configuration"
     "-DBUILD_TESTING=$([int]$Tests.IsPresent)"
     "-DMSYS_SANDBOX_COMPAT_BUILD_TOOLS=$([int]$Tools.IsPresent)"
