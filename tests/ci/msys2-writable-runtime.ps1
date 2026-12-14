@@ -34,6 +34,6 @@ function New-HostedMsys2Policy($Runtime, [string]$Package, [string]$Mode) {
     }
     return @{
         filesystem=@{readonlyPaths=@($env:SystemRoot,$Package); readwritePaths=@($root)}
-        network=@{ingress=@{hostLoopback='allow'}}
+        network=@{egress=@{default='allow'}; ingress=@{default='deny';hostLoopback='allow'}}
     }
 }

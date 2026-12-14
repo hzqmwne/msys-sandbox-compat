@@ -110,6 +110,17 @@ export CC=gcc CXX=g++ FC=gfortran
         $suite = (New-Item -ItemType Directory -Path (Join-Path $state 'suite')).FullName
         Get-ChildItem -LiteralPath $SuiteDirectory -Force | Where-Object Name -notin '.git','.github' |
             Copy-Item -Destination $suite -Recurse -Force
+        if ($WritableRuntime -and $target -eq 'runtime') {
+            # Replace the blank second line in the staged copy only. Preserve the
+            # upstream shebang, errexit, command text and original line numbers.
+            $script = Join-Path $suite 'runtime/symlinks/make-menagerie.sh'
+            $lines = [IO.File]::ReadAllLines($script)
+            if ($lines[0] -ne '#!/bin/bash -e' -or $lines[1] -ne '') {
+                throw 'Unexpected upstream make-menagerie.sh header'
+            }
+            $lines[1] = 'trap ''printf "make-menagerie.sh line=%s exit=%s wsym=%s dst=%s\n" "$LINENO" "$?" "${wsym-}" "${dst-}" >&2'' ERR'
+            [IO.File]::WriteAllText($script, ($lines -join [char]10) + [char]10)
+        }
         $command = 'cd ./suite && echo "::group::test: $1" && exec make -C "$PWD" -j "$1"'
         $marker = '(?m)^::group::test: ' + $target + '\r?$'
     }
