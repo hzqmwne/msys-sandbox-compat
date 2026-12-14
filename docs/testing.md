@@ -72,6 +72,28 @@ Run from an interactive Windows user session after building with `-Tests`. The s
 .\tests\appcontainer.ps1 -RuntimeRoot 'C:\msys64'
 ```
 
+## Manual Windows checks
+
+Once the workflows are on the default branch, run either command from the repository. Replace `main` with the branch or tag to test. Both runs build candidate packages from the selected ref.
+
+```powershell
+gh workflow run windows-qualification.yml --ref main -f suite=msys2-diagnostics
+gh workflow run windows-runtime-checks.yml --ref main
+```
+
+### MSYS2 diagnostics
+
+Select **Windows qualification** and set **suite** to `msys2-diagnostics`. Select it explicitly even if you already ran `all` or `release-preflight`. Diagnostics run the 17 pinned upstream MSYS2 test groups independently, continuing after individual failures. Both runners use x64 MSYS2. Windows Server 2025 uses the x64 shim with a write-restricted token. Windows 11 on Arm uses the ARM64 shim under PSEC.
+
+The Arm job also runs four local socket probes (Python socketpair, asyncio and loopback, plus Perl socketpair) on the host and under PSEC, each with and without the shim. Inspect `upstream/summary.json` and the per-case logs in `msys2-workloads-upstream-x64` and `msys2-workloads-upstream-arm64`. Every required case must be `passed`. Only unshimmed PSEC probes can report `control`. A confirmed workload exit, even a crash, can count as a control. Check `Detail` and `ExitCode` before interpreting a green job. Timeouts and missing PSEC evidence fail the job.
+
+### Windows runtime checks
+
+Run **Windows runtime checks** without inputs. Both jobs use x64 Windows Server 2025.
+
+- **Cygwin** runs Bash directly on the host and through the packaged shim with a write-restricted token. Both cases check a pipeline, child execution and file I/O, require `CYGWIN-PASS` and exit 37. The restricted case also checks a readable fixture and a denied read. See `runtime-cygwin`.
+- **Git** runs the original `t1302-repo-version.sh` and `t1500-rev-parse.sh` on the host with and without the shim. The SDK builds only test prerequisites. The scripts use the matching PortableGit release via `GIT_TEST_INSTALLED`. All four runs must exit zero and emit at least one non-skipped TAP success. Inspect `runtime-git` for individual skips and failures. Coverage is limited to these two scripts and excludes PSEC and restricted tokens.
+
 ## Release verification
 
 The Windows release workflow runs on `windows-2025`. It builds Release, runs seven selected CTest cases, and packages the CMake `Runtime` component. The ZIP contains both standalone executables, the project license, and the third-party license notices. The repository hosts the usage and design documentation. The workflow checks the file list and both executables after extraction. A manual run uploads the release files and `SHA256SUMS.txt` as an Actions artifact. On a version tag push, a second job verifies the artifact checksums and publishes the GitHub Release with those files attached. [Windows release workflow](https://github.com/hzqmwne/msys-sandbox-compat/blob/main/.github/workflows/release.yml)

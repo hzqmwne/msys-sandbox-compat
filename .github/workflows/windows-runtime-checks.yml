@@ -2,8 +2,6 @@ name: Windows runtime checks
 
 on:
   workflow_dispatch:
-  push:
-    branches: [codex/runtime-checks]
 
 permissions:
   contents: read

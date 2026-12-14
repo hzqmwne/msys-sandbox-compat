@@ -79,6 +79,28 @@ ctest --test-dir build --output-on-failure
 .\tests\appcontainer.ps1 -RuntimeRoot 'C:\msys64'
 ```
 
+## 手动运行 Windows 检查
+
+工作流进入默认分支后，在仓库目录中按需执行以下任一命令。将 `main` 换成要测试的分支或标签。两种检查都会从所选版本构建候选包。
+
+```powershell
+gh workflow run windows-qualification.yml --ref main -f suite=msys2-diagnostics
+gh workflow run windows-runtime-checks.yml --ref main
+```
+
+### MSYS2 诊断
+
+在 **Windows qualification** 中将 **suite** 设为 `msys2-diagnostics`。即便已运行 `all` 或 `release-preflight`，仍需单独选择此项。诊断任务逐组运行固定上游版本的 17 组 MSYS2 测试，单组失败后继续执行其余组。两台运行器均使用 x64 MSYS2。Windows Server 2025 使用写受限令牌和 x64 shim，Windows 11 on Arm 使用 PSEC 和 ARM64 shim。
+
+Arm 任务另外运行四个本地套接字探针，包括 Python 的 socketpair、asyncio、回环连接和 Perl 的 socketpair。每个探针在宿主和 PSEC 下各运行带 shim 和不带 shim 两种配置。查看 `msys2-workloads-upstream-x64` 和 `msys2-workloads-upstream-arm64` 中的 `upstream/summary.json` 与各用例日志。所有必测项均须为 `passed`。仅不带 shim 的 PSEC 探针可记为 `control`。只要确认工作负载已退出，即使发生崩溃也可计为对照，因此任务成功时仍要查看 `Detail` 和 `ExitCode`。超时或缺少必要的 PSEC 证据会导致任务失败。
+
+### Windows 运行时检查
+
+直接运行 **Windows runtime checks**，无需输入参数。两个任务都在 x64 Windows Server 2025 上执行。
+
+- **Cygwin** 分别在宿主直接运行 Bash，以及在写受限令牌下通过候选包中的 shim 运行 Bash。两例均检查管道、子进程执行和文件读写，须输出 `CYGWIN-PASS` 并以 37 退出。受限用例还检查可读文件和拒绝读取的文件。日志见 `runtime-cygwin`。
+- **Git** 在宿主上分别带 shim 和不带 shim 运行上游原版 `t1302-repo-version.sh`、`t1500-rev-parse.sh`。SDK 只构建测试所需的辅助文件和程序，通过 `GIT_TEST_INSTALLED` 指定版本匹配的 PortableGit。四次运行均须以 0 退出，且每次至少有一条未跳过的 TAP 成功记录。各项跳过和失败情况见 `runtime-git`。覆盖范围仅限这两个脚本，不含 PSEC 或受限令牌。
+
 ## 发布验证
 
 Windows 发布工作流在 `windows-2025` 上构建 Release，运行七项定向 CTest，并将 CMake 的 `Runtime` 组件打包。ZIP 内含两个独立程序、项目许可证和第三方许可声明。使用和设计文档在仓库中查阅。工作流在解压后检查文件清单并验证两个程序。手动触发会将发布文件和 `SHA256SUMS.txt` 上传为 Actions 产物。推送版本标签时，后续任务核对产物校验和，然后带附件直接公开发布 GitHub Release。 [Windows 发布工作流](https://github.com/hzqmwne/msys-sandbox-compat/blob/main/.github/workflows/release.yml)
