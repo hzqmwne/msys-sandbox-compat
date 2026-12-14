@@ -93,6 +93,14 @@ Use `msys2-policy` for a separate 27-case comparison on one Arm runner. It requi
 
 Within this comparison, only `toolchain-loopback-shm` also grants write access to the runner's existing MSYS2 `/dev/shm`. The test checks `cygpath -aw /dev/shm` against the runtime's own `dev\shm` and rejects missing paths, unexpected mappings and reparse points. Check `ShellStarted` in the summary for the Bash startup marker, then compare the per-case policy, stdout, stderr and any Meson `*-testlog.txt` files. A failed comparison remains visible even when later cases pass.
 
+### MSYS2 directory checks
+
+Select `msys2-paths` in **Windows qualification** for ten cases on a single Arm runner. Compare the host, host with shim, native PSEC 1.1 with shim, and a variant with read access to the temporary runtime's parent. Each runs directory checks and one upstream autotools target. Inspect `upstream/paths-summary.json` and the individual stdout and stderr files in `msys2-workloads-upstream-arm64`.
+
+Compare the same `RESULT cd:/paths-ro-...` line in `psec-shim-paths` and `psec-fixture-shim-paths`. Both runs reuse the same working directory, command and fixture. The second policy adds only that fixture to `readwritePaths`. Other probes can fail in both runs, so compare the individual exit codes and saved policies.
+
+The final `psec-aux-shim-autotools` case adds write access only to the installed `/usr/share/libtool/build-aux` directory alongside its private workspace. It requires the fixed GitHub-hosted installation, verifies each directory component and the `cygpath` mapping, and rejects reparse points. Compare the `TRACE:func_nonemptydir_p` markers and build exit with `psec-shim-autotools`. Passing a directory check alone does not establish that the build passed.
+
 ### Windows runtime checks
 
 Run **Windows runtime checks** without inputs. Both jobs use x64 Windows Server 2025.

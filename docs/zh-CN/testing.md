@@ -100,6 +100,14 @@ Arm 任务另外运行四个本地套接字探针，包括 Python 的 socketpair
 
 本次策略对照中，只有 `toolchain-loopback-shm` 还允许写入运行器已有的 MSYS2 `/dev/shm`。测试核对 `cygpath -aw /dev/shm` 与运行时内的 `dev\shm`，路径缺失、映射不符或包含重解析点都会报错。先查看汇总中的 `ShellStarted` 确认是否收到 Bash 启动标记，再对照各组策略、标准输出、标准错误和实际生成的 Meson `*-testlog.txt`。后续用例通过也会保留先前的失败。
 
+### MSYS2 目录检查
+
+在 **Windows qualification** 中选择 `msys2-paths`，在同一台 Arm 运行器上执行十个用例。宿主、宿主带 shim、原生 PSEC 1.1 带 shim、额外允许读取临时运行时父目录的 PSEC 变体各自运行目录检查和一个上游 autotools 目标。查看 `msys2-workloads-upstream-arm64` 中的 `upstream/paths-summary.json` 和各组标准输出、标准错误。
+
+对比 `psec-shim-paths` 与 `psec-fixture-shim-paths` 中同一条 `RESULT cd:/paths-ro-...`。两次复用工作目录、命令和夹具，第二次仅将该夹具加入 `readwritePaths`。其他探针在两次运行中都可能失败，需逐项核对退出码和保存的策略。
+
+最后执行的 `psec-aux-shim-autotools` 除私有工作区外，只增加已安装的 `/usr/share/libtool/build-aux` 目录的写权限。该组要求使用 GitHub 托管运行器上的固定安装路径，逐层检查目录、拒绝重解析点并核验 `cygpath` 映射。与 `psec-shim-autotools` 比较 `TRACE:func_nonemptydir_p` 标记和构建退出码。目录检查通过不能单独证明完整构建通过。
+
 ### Windows 运行时检查
 
 直接运行 **Windows runtime checks**，无需输入参数。两个任务都在 x64 Windows Server 2025 上执行。

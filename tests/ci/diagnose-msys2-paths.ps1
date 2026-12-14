@@ -12,26 +12,72 @@ $psec = Join-Path $package 'bin/psec-run.exe'
 $shim = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
 $evidence = (New-Item -ItemType Directory -Force -Path $EvidenceDirectory).FullName
 $summary = Join-Path $evidence 'paths-summary.json'
-$cases = foreach ($context in 'host','host-shim','psec-shim','psec-parent-shim') {
-    foreach ($task in 'paths','autotools') {
-        [pscustomobject]@{
-            Name="$context-$task"; Context=$context; Task=$task; Status='not-run'
-            ExitCode=$null; ShellStarted=$false; TraceSeen=$false; Detail=''
-        }
+function New-PathCase([string]$Context, [string]$Task) {
+    [pscustomobject]@{
+        Name="$Context-$Task"; Context=$Context; Task=$Task; Status='not-run'
+        ExitCode=$null; ShellStarted=$false; TraceSeen=$false; Detail=''
     }
 }
 
-function Invoke-PathComparison($Case, [string]$Logs) {
-    $state = New-Msys2PsecState $runtime.Root 'paths'
-    $readonlyName = 'paths-ro-' + [guid]::NewGuid().ToString('N')
-    $readonly = Join-Path $runtime.Root $readonlyName
-    foreach ($dir in $readonly,(Join-Path $state 'writable')) {
-        New-Item -ItemType Directory -Path $dir | Out-Null
-        [IO.File]::WriteAllText((Join-Path $dir 'fixture.txt'),'directory comparison')
+$cases = @(
+    foreach ($context in 'host','host-shim','psec-shim','psec-parent-shim') {
+        foreach ($task in 'paths','autotools') {
+            New-PathCase $context $task
+            if ($context -eq 'psec-shim' -and $task -eq 'paths') {
+                New-PathCase 'psec-fixture-shim' 'paths'
+            }
+        }
     }
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'msys2-paths.sh') -Destination $state
-    if ($Case.Task -eq 'autotools') {
-        Copy-Item -LiteralPath (Join-Path $SuiteDirectory 'autotools') -Destination $state -Recurse
+    # No subsequent case may depend on the installed build-aux files.
+    New-PathCase 'psec-aux-shim' 'autotools'
+)
+$pair = @{}
+
+function Get-HostedBuildAux([string]$State, [string]$Logs) {
+    $parent = 'C:\shim-workload-msys2'
+    $root = Join-Path $parent 'msys64'
+    if ($env:GITHUB_ACTIONS -ne 'true' -or $env:PATHS_RUNNER -ne 'github-hosted' -or
+        $runtime.Root -ne $root) {
+        throw 'The build-aux write comparison requires the hosted MSYS2 installation'
+    }
+    $path = $parent
+    foreach ($component in '','msys64','usr','share','libtool','build-aux') {
+        if ($component) { $path = Join-Path $path $component }
+        $item = Get-Item -LiteralPath $path -Force
+        if (!$item.PSIsContainer -or ($item.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+            throw "Unsafe build-aux path component: $path"
+        }
+    }
+    $cygpath = Join-Path $runtime.Bin 'cygpath.exe'
+    $info = New-TestProcessInfo $cygpath @('-aw','/usr/share/libtool/build-aux') $State
+    $mapping = Invoke-TestProcess $info 30000 -CaptureTimeout
+    Save-TestOutput $mapping $Logs 'cygpath'
+    if ($mapping.TimedOut -or !$mapping.OutputComplete -or $mapping.ExitCode -or
+        $mapping.Output.Trim() -ne $path) {
+        throw "Cannot verify build-aux mapping to $path"
+    }
+    return $path
+}
+
+function Invoke-PathComparison($Case, [string]$Logs) {
+    if ($Case.Context -eq 'psec-fixture-shim') {
+        if (!$pair.State) { throw 'Missing baseline fixture' }
+        $state = $pair.State
+        $readonlyName = $pair.Name
+    } else {
+        $state = New-Msys2PsecState $runtime.Root 'paths'
+        $readonlyName = 'paths-ro-' + [guid]::NewGuid().ToString('N')
+        foreach ($dir in (Join-Path $runtime.Root $readonlyName),(Join-Path $state 'writable')) {
+            New-Item -ItemType Directory -Path $dir | Out-Null
+            [IO.File]::WriteAllText((Join-Path $dir 'fixture.txt'),'directory comparison')
+        }
+        Copy-Item -LiteralPath (Join-Path $PSScriptRoot 'msys2-paths.sh') -Destination $state
+        if ($Case.Task -eq 'autotools') {
+            Copy-Item -LiteralPath (Join-Path $SuiteDirectory 'autotools') -Destination $state -Recurse
+        } elseif ($Case.Context -eq 'psec-shim') {
+            $pair.State = $state
+            $pair.Name = $readonlyName
+        }
     }
     $argv = @()
     if ($Case.Context -like 'psec-*') {
@@ -45,8 +91,18 @@ function Invoke-PathComparison($Case, [string]$Logs) {
             }
             $read += $parent
         }
+        $write = @((Split-Path -Parent $state))
+        if ($Case.Context -eq 'psec-fixture-shim') {
+            $fixture = Get-Item -LiteralPath (Join-Path $runtime.Root $readonlyName) -Force
+            if (!$fixture.PSIsContainer -or ($fixture.Attributes -band [IO.FileAttributes]::ReparsePoint)) {
+                throw 'Unsafe baseline fixture'
+            }
+            $write += $fixture.FullName
+        } elseif ($Case.Context -eq 'psec-aux-shim') {
+            $write += Get-HostedBuildAux $state $Logs
+        }
         $policy = Join-Path $state 'policy.json'
-        Write-TestJson $policy @{filesystem=@{readonlyPaths=$read; readwritePaths=@((Split-Path -Parent $state))}}
+        Write-TestJson $policy @{filesystem=@{readonlyPaths=$read; readwritePaths=$write}}
         Copy-Item -LiteralPath $policy -Destination $Logs
         $argv += @($psec,"--policy=$policy",'--psec-version=1.1','--log-level=info','--')
     }
