@@ -94,6 +94,12 @@ gh workflow run windows-runtime-checks.yml --ref main
 
 Arm 任务另外运行四个本地套接字探针，包括 Python 的 socketpair、asyncio、回环连接和 Perl 的 socketpair。每个探针在宿主和 PSEC 下各运行带 shim 和不带 shim 两种配置。查看 `msys2-workloads-upstream-x64` 和 `msys2-workloads-upstream-arm64` 中的 `upstream/summary.json` 与各用例日志。所有必测项均须为 `passed`。仅不带 shim 的 PSEC 探针可记为 `control`。只要确认工作负载已退出，即使发生崩溃也可计为对照，因此任务成功时仍要查看 `Detail` 和 `ExitCode`。超时或缺少必要的 PSEC 证据会导致任务失败。
 
+在 PSEC 1.1 下，完整上游套件共用一份允许宿主回环的策略。独立分组的 `msys2-diagnostics` 只给套接字探针、`toolchain` 和 `gettext` 开启宿主回环。PSEC 1.0 保留原文件系统策略。这些测试配置不改变产品默认值。
+
+单独选择 `msys2-policy`，可在同一台 Arm 运行器上执行 27 项对照，要求原生 PSEC 1.1。套接字和 Meson 组比较纯文件系统基线与允许宿主回环的结果。`cd /`、`ls -la /usr/share/libtool/build-aux`、`autotools` 和 `runtime` 组比较基线与仅增加运行时父目录枚举权限的结果。运行时根目录保持只读。宿主对照包括两项目录检查和四个上游目标。
+
+只有 `toolchain-loopback-shm` 还允许写入运行器已有的 MSYS2 `/dev/shm`。测试核对 `cygpath -aw /dev/shm` 与运行时内的 `dev\shm`，路径缺失、映射不符或包含重解析点都会报错。先查看汇总中的 `ShellStarted` 确认是否收到 Bash 启动标记，再对照各组策略、标准输出、标准错误和实际生成的 Meson `*-testlog.txt`。后续用例通过也会保留先前的失败。
+
 ### Windows 运行时检查
 
 直接运行 **Windows runtime checks**，无需输入参数。两个任务都在 x64 Windows Server 2025 上执行。

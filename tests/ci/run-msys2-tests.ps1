@@ -41,9 +41,13 @@ if ($Mode -eq 'Psec') {
     $launcher = if ($PsecLauncher) { (Resolve-Path -LiteralPath $PsecLauncher).Path }
                 else { Join-Path $package 'bin/psec-run.exe' }
     $policy = Join-Path $state 'policy.json'
-    Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
-        readwritePaths=@((Split-Path -Parent $state))}}
     $contract = Get-TestPsecContract $launcher $WorkDirectory
+    $config = @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
+        readwritePaths=@((Split-Path -Parent $state))}}
+    # All upstream groups share one process tree and policy in the complete suite.
+    if ($contract -eq '1.1') { $config.network = @{ingress=@{hostLoopback='allow'}} }
+    Write-TestJson $policy $config
+    Copy-Item -LiteralPath $policy -Destination $EvidenceDirectory
     $prefix = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--')
 } else {
     $launcher = Join-Path (Get-TestFixtureDirectory $binaries) 'restricted-run.exe'

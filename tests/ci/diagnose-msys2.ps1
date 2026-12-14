@@ -17,6 +17,7 @@ function Get-PolicyCases {
     $filesystem = 'cd-root','list-aux','autotools','runtime'
     foreach ($target in ($network + $filesystem)) {
         $variants = if ($target -in $network) { 'baseline','loopback' } else { 'baseline','enumerate' }
+        if ($target -eq 'toolchain') { $variants += 'loopback-shm' }
         if ($target -in $filesystem -or $target -in 'toolchain','gettext') { $variants += 'host' }
         $isGroup = $target -in 'toolchain','gettext','autotools','runtime'
         foreach ($variant in $variants) {
@@ -34,22 +35,24 @@ $cases = @(
     if ($PolicyComparison) {
         if ($Mode -ne 'Psec') { throw 'Policy comparisons require PSEC' }
         Get-PolicyCases
-    } elseif ($Mode -eq 'Psec') {
-        foreach ($probe in 'socketpair','asyncio','loopback','perl') {
-            foreach ($context in 'host','host-shim','psec','psec-shim') {
-                [pscustomobject]@{Name="$probe-$context"; Probe=$probe; Context=$context; Limit=30000}
+    } else {
+        if ($Mode -eq 'Psec') {
+            foreach ($probe in 'socketpair','asyncio','loopback','perl') {
+                foreach ($context in 'host','host-shim','psec','psec-shim') {
+                    [pscustomobject]@{Name="$probe-$context"; Probe=$probe; Context=$context; Limit=30000}
+                }
             }
         }
-    }
-    foreach ($group in $groups.Split(' ')) {
-        [pscustomobject]@{Name=$group; Probe=''; Context="$Mode-shim"; Limit=360000}
+        foreach ($group in $groups.Split(' ')) {
+            [pscustomobject]@{Name=$group; Probe=''; Context="$Mode-shim"; Limit=360000}
+        }
     }
 )
 $evidence = (New-Item -ItemType Directory -Force -Path $EvidenceDirectory).FullName
 $summary = Join-Path $evidence 'summary.json'
 foreach ($case in $cases) {
     Add-Member -InputObject $case -NotePropertyMembers @{
-        Status='not-run'; ExitCode=$null; Detail=''; DurationMs=$null; OutputComplete=$null
+        Status='not-run'; ExitCode=$null; Detail=''; DurationMs=$null; OutputComplete=$null; ShellStarted=$false
     }
 }
 Write-TestJson $summary $cases
@@ -59,6 +62,36 @@ $shimPath = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
 $psec = Join-Path $package 'bin/psec-run.exe'
 $contract = if ($PolicyComparison) { '1.1' } else { $null }
 
+function Get-Msys2SharedMemoryPath([string]$State, [string]$Logs) {
+    $cygpath = Join-Path $runtime.Bin 'cygpath.exe'
+    $mapping = Invoke-TestProcess (New-TestProcessInfo $cygpath @('-aw','/dev/shm') $State) 30000 -CaptureTimeout
+    Save-TestOutput $mapping $Logs 'cygpath'
+    if ($mapping.TimedOut -or !$mapping.OutputComplete -or $mapping.ExitCode) {
+        throw "Cannot map /dev/shm with cygpath (exit=$($mapping.ExitCode), timeout=$($mapping.TimedOut))"
+    }
+    # Accept only the runtime's own dev/shm. Never grant a substitute or follow a junction.
+    $mapped = $mapping.Output.Trim()
+    $expected = Join-Path $runtime.Root 'dev\shm'
+    if ($mapped -ne $expected) { throw "Unexpected /dev/shm mapping '$mapped', expected '$expected'" }
+    foreach ($path in $runtime.Root,(Join-Path $runtime.Root 'dev'),$mapped) {
+        if (!(Test-Path -LiteralPath $path -PathType Container)) { throw "Missing directory '$path' for /dev/shm" }
+        if ((Get-Item -LiteralPath $path -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) {
+            throw "Refusing reparse point '$path' for /dev/shm"
+        }
+    }
+    return $mapped
+}
+
+function Save-MesonLogs([string]$Source, [string]$Logs) {
+    if (!(Test-Path -LiteralPath $Source -PathType Container)) { return }
+    foreach ($build in Get-ChildItem -LiteralPath $Source -Directory -Filter '_build*') {
+        $log = Join-Path $build.FullName 'meson-logs/testlog.txt'
+        if (Test-Path -LiteralPath $log -PathType Leaf) {
+            Copy-Item -LiteralPath $log -Destination (Join-Path $Logs "$($build.Name)-testlog.txt")
+        }
+    }
+}
+
 function Invoke-Msys2Diagnostic($Case, [string]$Logs) {
     $state = if ($Mode -eq 'Psec') {
         New-Msys2PsecState $runtime.Root $Case.Name
@@ -66,6 +99,7 @@ function Invoke-Msys2Diagnostic($Case, [string]$Logs) {
         New-TestWorkDirectory $Case.Name $WorkDirectory
     }
     $bootstrap = @'
+echo MSYS2-SHELL-STARTED
 set -eu
 export MSYSTEM=MSYS PATH=/usr/bin:/usr/bin/core_perl:/opt/bin:/bin
 export HOME="$PWD/home" TMPDIR="$PWD/tmp" TMP="$PWD/tmp" TEMP="$PWD/tmp"
@@ -107,18 +141,20 @@ export CC=gcc CXX=g++ FC=gfortran
         $config = @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
             readwritePaths=@((Split-Path -Parent $state))}}
         if ($PolicyComparison) {
-            if ($Case.Policy -eq 'loopback') {
+            if ($Case.Policy -in 'loopback','loopback-shm') {
                 $config.network = @{ingress=@{hostLoopback='allow'}}
-            } elseif ($Case.Policy -eq 'enumerate') {
-                $paths = @($runtime.Root)
-                foreach ($relative in 'usr','usr/share','usr/share/libtool','usr/share/libtool/build-aux') {
-                    $paths += Join-Path $runtime.Root $relative
+                if ($Case.Policy -eq 'loopback-shm') {
+                    $config.filesystem.readwritePaths += Get-Msys2SharedMemoryPath $state $Logs
                 }
-                $config.processContainer = @{filesystem=@{enumeratePaths=$paths}}
+            } elseif ($Case.Policy -eq 'enumerate') {
+                $parent = Split-Path -Parent $runtime.Root
+                $config.processContainer = @{filesystem=@{enumeratePaths=@($parent)}}
             }
+        } elseif ($contract -eq '1.1' -and ($Case.Probe -or $target -in 'toolchain','gettext')) {
+            $config.network = @{ingress=@{hostLoopback='allow'}}
         }
         Write-TestJson $policy $config
-        if ($PolicyComparison) { Copy-Item -LiteralPath $policy -Destination $Logs }
+        Copy-Item -LiteralPath $policy -Destination $Logs
         $prefix = @($psec,"--policy=$policy","--psec-version=$contract",'--log-level=info','--')
     }
     if ($Case.Context -like '*-shim') {
@@ -133,7 +169,11 @@ export CC=gcc CXX=g++ FC=gfortran
     $result = Invoke-TestProcess $info $Case.Limit -CaptureTimeout
     $Case.ExitCode = $result.ExitCode
     $Case.OutputComplete = $result.OutputComplete
+    $Case.ShellStarted = $result.Output -match '(?m)^MSYS2-SHELL-STARTED\r?$'
     Save-TestOutput $result $Logs 'workload'
+    if ($target -in 'toolchain','gettext') {
+        Save-MesonLogs (Join-Path $suite "$target/meson") $Logs
+    }
     if ($result.TimedOut) {
         $Case.Status = 'timeout'
     } elseif (!$result.OutputComplete) {
