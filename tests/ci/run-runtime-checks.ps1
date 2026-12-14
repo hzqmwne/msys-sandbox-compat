@@ -57,25 +57,62 @@ exit 37
 }
 
 if ($runtime.Kind -ne 'msys') { throw 'Expected PortableGit' }
+$bins = @('mingw64','ucrt64','clangarm64','clang64') | Where-Object {
+    Test-Path -LiteralPath (Join-Path $runtime.Root "$_/bin/git.exe") -PathType Leaf
+}
+Write-Output "PortableGit root=$($runtime.Root) prefixes=$($bins -join ',') inherited MSYSTEM=$env:MSYSTEM"
+if (@($bins).Count -ne 1) { throw 'Expected one PortableGit toolchain directory' }
+$prefix = [string]$bins
 $state = New-TestWorkDirectory 'git' $root
 $payload = @'
 set -eu
-export PATH=/mingw64/bin:/usr/bin:/bin LC_ALL=C
-export GIT_TEST_INSTALLED=/mingw64/bin
-test "$(command -v git)" = "$GIT_TEST_INSTALLED/git"
-git --version
-test "$(git --version)" = 'git version 2.98.0-rc1.windows.1' || test "$(git --version)" = 'git version 2.98.0.rc1.windows.1'
+trap 'echo "Failed at line $LINENO: $BASH_COMMAND" >&2' ERR
+export GIT_TEST_INSTALLED="/$2/bin"
+export PATH="$GIT_TEST_INSTALLED:/usr/bin:/bin" LC_ALL=C
+printf 'MSYSTEM=%s PATH=%s root=%s\n' "$MSYSTEM" "$PATH" "$(cygpath -am /)"
+resolved=$(command -v git)
+printf 'git=%s expected=%s\n' "$resolved" "$GIT_TEST_INSTALLED/git.exe"
+test "${resolved%.exe}" = "$GIT_TEST_INSTALLED/git"
+test "$(cygpath -am "$GIT_TEST_INSTALLED/git.exe")" = "$3"
+version=$(git --version)
+echo "$version"
+case "$version" in
+    'git version 2.98.0-rc1.windows.1'|'git version 2.98.0.rc1.windows.1') ;;
+    *) echo "Unexpected PortableGit version" >&2; exit 1 ;;
+esac
+exec_path=$(git --exec-path)
+printf 'git --exec-path=%s\n' "$exec_path"
+test "$(cygpath -am "$exec_path")" = "$(cygpath -am "/$2/libexec/git-core")"
 cd ../upstream/t
+echo "Checking prerequisites in $PWD"
+ls -ld ../GIT-BUILD-OPTIONS ../templates/blt helper/test-tool.exe test-lib.sh "$1"
+test -x helper/test-tool.exe
+echo "Running $1"
 exec /bin/sh "./$1"
 '@
+$failures = @()
 foreach ($test in 't1302-repo-version.sh','t1500-rev-parse.sh') {
     foreach ($mode in 'host','shim') {
-        $program = $runtime.Bash
-        $arguments = @('--noprofile','--norc','-c',$payload.Replace("`r`n","`n"),'check',$test)
-        if ($mode -eq 'shim') {
-            $program = $shim
-            $arguments = @('--terminal=inherit','--',$runtime.Bash) + $arguments
+        $name = "$test-$mode"
+        try {
+            $program = $runtime.Bash
+            $expected = $runtime.Root.Replace('\','/') + "/$prefix/bin/git.exe"
+            $arguments = @('--noprofile','--norc','-c',$payload.Replace("`r`n","`n"),'check',$test,$prefix,$expected)
+            if ($mode -eq 'shim') {
+                $program = $shim
+                $arguments = @('--terminal=inherit','--',$runtime.Bash) + $arguments
+            }
+            $info = New-TestProcessInfo $program $arguments $state
+            foreach ($key in 'GIT_EXEC_PATH','GIT_TEST_EXEC_PATH','GIT_BUILD_DIR','BASH_ENV','MSYSTEM_PREFIX','MINGW_PREFIX') {
+                $info.EnvironmentVariables.Remove($key)
+            }
+            $info.EnvironmentVariables['MSYSTEM'] = $prefix.ToUpperInvariant()
+            Invoke-RuntimeCheck $name $info 0 '(?m)^ok [0-9]+ - (?!.*# skip).+'
+        } catch {
+            Write-Warning "$name failed: $_"
+            $failures += $name
         }
-        Invoke-RuntimeCheck "$test-$mode" (New-TestProcessInfo $program $arguments $state) 0 '(?m)^ok [0-9]+ - (?!.*# skip).+'
     }
 }
+if ($failures.Count) { throw "Failed Git checks: $($failures -join ', ')" }
+Write-Output 'All four Git checks passed'
