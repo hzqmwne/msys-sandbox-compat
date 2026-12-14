@@ -15,6 +15,8 @@ CMake 缓存、中间文件和二进制都在 `build`。构建保留开发 EXE/D
 
 发行 CI 通过 `MSYS_SANDBOX_COMPAT_AGENT_SET` 在每个宿主程序中嵌入三种架构的 agent。
 
+`build.ps1` 的 NMake 构建使用 CMake 自身的依赖扫描，避免遗漏本地化 MSVC 输出中的头文件记录。升级 Windows SDK 或 Visual C++ 工具集后请从空目录重新构建。直接使用 CMake 时保留生成器默认的依赖跟踪方式。
+
 ## 示例入口
 
 先执行 `build.ps1 -Tools`，然后用 Windows PowerShell 5.1 或 PowerShell 7 运行 `run.ps1`。演示每次创建独立的 PSEC 策略文件，将 Windows 与所选 Git 根目录设为只读，项目根目录设为可写，进程工作目录继承调用者，并明确拒绝测试 canary。演示使用独立的 HOME 和临时目录。

@@ -15,6 +15,8 @@ The local build stores the cache and binaries under `build` and embeds the verif
 
 `-Tools` builds `build/tools/psec-run.exe`. Combine `-Tools -Install` to put both standalone executables in `build/package/bin`, as in the release ZIP. `-Tests` builds the launcher for the regression suites and adds the fixtures under `build/tests/bin`. The equivalent CMake options are `MSYS_SANDBOX_COMPAT_BUILD_TOOLS` and `BUILD_TESTING`. Both default to off.
 
+For NMake, `build.ps1` uses CMake's dependency scanner to avoid losing localized MSVC header records. Build from a clean directory after changing the Windows SDK or Visual C++ toolset. Direct CMake builds keep the generator's default dependency tracking.
+
 ## Run the PSEC demo
 
 Run `build.ps1 -Tools` first. `run.ps1` creates a PSEC policy for the demo. It grants read access to Windows and the selected Git installation, allows writes under the repository root, and denies access to a test canary. The working directory comes from the caller. The demo uses its own home and temporary directories.

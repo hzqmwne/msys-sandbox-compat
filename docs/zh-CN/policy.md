@@ -55,4 +55,5 @@
 - **能列目录却无法进入。** [Arm 对照](https://github.com/hzqmwne/msys-sandbox-compat/actions/runs/49342662211)中，请求目录遍历句柄成功，带与不带 shim 的 `SetCurrentDirectoryW` 均返回错误 5。仅给该目录追加写权限后切换成功。另一台 x64 主机只读即可。检查实际进入的路径，包括 libtoolize 内部切换的辅助目录。
 - **打包时绝对路径失败。** [m4 实测](https://github.com/hzqmwne/msys-sandbox-compat/actions/runs/49248294489)中，增加盘根枚举权限后 `stat /c` 成功，`mkdir -p` 仍失败。可在一次性运行时中准备独立的可写构建子目录，共享安装保持只读。
 - **POSIX IPC 失败。** 用 `cygpath -aw /dev/shm` 核对实际安装路径。受测 MSYS2 的命名信号量和共享内存会用到这个磁盘目录。分别验证该目录写入和套接字对所需的宿主回环。
-- **构建停在下载阶段。** 将域名解析、依赖可用性与编译和 fork 分开验证。遇到目录联接失败时，在同一策略下用原生 Windows 命令做对照。
+- **构建停在下载阶段。** 将域名解析、依赖可用性与编译和 fork 分开验证。[Arm 联网测试](https://github.com/hzqmwne/msys-sandbox-compat/actions/runs/49368502996)中 keyring 通过，PyO3 0.27.2 也已下载，但它最高支持 Python 3.14，拒绝了 3.15。
+- **runtime 组在路径测试后失败。** 同一轮的 144 项路径转换全部通过，随后[创建目录联接的命令](https://github.com/msys2/msys2-tests/blob/226d005ca5821c577e4a9c1c4dd167a69a1e6cb4/runtime/symlinks/make-menagerie.sh#L20)报拒绝访问。另一台 x64 主机上，即使工作区可写，原生 `cmd` 在 PSEC 内创建目录联接也失败。应将这个操作与普通文件创建分开验证。
