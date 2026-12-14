@@ -81,7 +81,7 @@ jobs:
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: MSYS
-          location: ${{ (inputs.suite == 'msys2-relaxed' || inputs.suite == 'msys2-relaxed-full') && format('C:/shim-msys2-{0}-{1}', github.run_id, github.run_attempt) || 'C:/shim-workload-msys2' }}
+          location: ${{ (inputs.suite == 'msys2-relaxed' || inputs.suite == 'msys2-relaxed-full' || (inputs.suite == 'release-preflight' && matrix.task == 'upstream' && matrix.abi == 'arm64')) && format('C:/shim-msys2-{0}-{1}', github.run_id, github.run_attempt) || 'C:/shim-workload-msys2' }}
           platform-check-severity: warn
           update: true
           install: ${{ matrix.task == 'upstream' && needs.metadata.outputs.packages || 'perl base-devel autotools gcc libiconv-devel' }}
@@ -115,7 +115,9 @@ jobs:
               RuntimeRoot=$env:MSYS_ROOT; WorkDirectory=$env:CI_WORK; Mode=$mode
               SuiteDirectory='build/msys2-tests'; EvidenceDirectory='build/msys2-workloads/evidence/upstream'
           }
-          if ($env:SUITE -eq 'msys2-paths') {
+          if ($env:SUITE -eq 'release-preflight') {
+              ./tests/ci/diagnose-msys2.ps1 @options -ReleasePreflight
+          } elseif ($env:SUITE -eq 'msys2-paths') {
               $options.Remove('BinaryDirectory')
               $options.Remove('WorkDirectory')
               $options.Remove('Mode')

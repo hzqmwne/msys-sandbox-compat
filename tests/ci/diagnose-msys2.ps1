@@ -6,6 +6,7 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$WorkDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory,
       [Parameter(Mandatory)][ValidateSet('Token','Psec')][string]$Mode,
+      [switch]$ReleasePreflight,
       [switch]$PolicyComparison,
       [switch]$WritableRuntime)
 $ErrorActionPreference = 'Stop'
@@ -34,6 +35,21 @@ function Get-PolicyCases {
 }
 
 if ($WritableRuntime -and $PolicyComparison) { throw 'Choose one diagnostic policy' }
+if ($ReleasePreflight) {
+    if ($WritableRuntime -or $PolicyComparison -or $env:SUITE -ne 'release-preflight') {
+        throw 'Release preflight requires its own workload policy'
+    }
+    $groups = 'toolchain rust cmake autotools golang fortran ruby perl nodejs ada'
+    $expectedCount = 13
+    if ($Mode -eq 'Psec' -and $env:ABI -eq 'arm64') {
+        $groups += ' tools'
+        $expectedCount = 14
+        $WritableRuntime = $true
+    } elseif ($Mode -ne 'Token' -or $env:ABI -ne 'x64') {
+        throw 'Expected x64 Token or arm64 PSEC for release preflight'
+    }
+    $groups += ' makepkg libtool gettext'
+}
 $cases = @(
     if ($PolicyComparison) {
         if ($Mode -ne 'Psec') { throw 'Policy comparisons require PSEC' }
@@ -219,6 +235,11 @@ foreach ($case in $cases) {
     $case.DurationMs = $watch.ElapsedMilliseconds
     Write-TestJson $summary $cases
     Write-Host "$($case.Name) $($case.Status) exit=$($case.ExitCode) $($case.Detail)"
+}
+if ($ReleasePreflight -and ($cases.Count -ne $expectedCount -or
+    @($cases.Name | Sort-Object -Unique).Count -ne $expectedCount -or
+    ($cases.Name -join ' ') -cne $groups -or ($cases | Where-Object Status -ne 'passed'))) {
+    throw "Expected all $expectedCount MSYS2 release groups to pass. See $summary"
 }
 if ($cases | Where-Object Status -notin 'passed','control') {
     throw "MSYS2 diagnostics failed. See $summary"
