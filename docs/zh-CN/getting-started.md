@@ -57,12 +57,12 @@ shim 可用普通令牌或在既有受限上下文中调用。`--` 后的原生�
 
 ### 兼容模块对照
 
-使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。默认 `auto` 按模块的适用条件决定是否启用。在 x64 主机上，`loader-heap` 和 `serial-loader` 默认关闭。`--modules=dll-placement:off,exe-placement:off` 关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。准备后的后代沿用各自启动器的策略。
+使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。默认 `auto` 按模块的适用条件决定是否启用。在 x64 主机上，`loader-heap` 和 `serial-loader` 默认关闭。`--modules=dll-placement:off,exe-placement:off` 关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。每个已准备的进程按原始选项重新选择。省略等同于 `auto`。`on` 跳过默认主机、运行时或创建 ABI 筛选，也可用于 relay 已进入的受支持原生进程。传播范围和具体操作的前提不变。`off` 禁止该模块执行操作，其他模块仍可使用共享 hook。
 
 | 模块名 | 行为 |
 | --- | --- |
-| `heap-window` | 创建期临时预留运行时地址窗口，启动前释放 |
-| `loader-heap` | MSYS 和 Cygwin 子进程在加载期间占位，按固定地址请求局部交还。Arm 主机上的 `auto` 启用此模块 |
+| `heap-window` | 创建期尝试预留 `[4,64) GiB`，启动前释放 |
+| `loader-heap` | 加载期间占用 `[8,64) GiB` 内的空闲区间，按固定地址请求局部交还。`auto` 适用于 Arm 主机上的 MSYS 和 Cygwin |
 | `exe-placement` | 同路径 EXE 可借用父进程基址提示，固定映像也可尝试自身首选基址 |
 | `dll-placement` | 在两个 section 映射入口为符合条件的映像尝试首选基址 |
 | `named-objects` | 适配运行时所用的命名对象路径和 ACL |

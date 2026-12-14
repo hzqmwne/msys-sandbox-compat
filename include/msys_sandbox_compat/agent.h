@@ -9,7 +9,7 @@
 namespace msys_sandbox_compat {
 
 constexpr size_t object_root_chars = 512;
-constexpr uint32_t agent_abi = 19;
+constexpr uint32_t agent_abi = 20;
 
 enum class Module : uint32_t {
     heap_window = 1u << 1,
@@ -29,6 +29,8 @@ constexpr uint32_t runtime_modules = bit(Module::heap_window) |
                                      bit(Module::token_dacl);
 constexpr uint32_t acl_modules = bit(Module::named_objects) | bit(Module::process_dacl) | bit(Module::token_dacl);
 
+constexpr uint32_t local_modules = acl_modules | bit(Module::exe_placement) |
+                                   bit(Module::dll_placement) | bit(Module::loader_heap);
 constexpr uint32_t creation_modules = bit(Module::heap_window) | bit(Module::process_dacl);
 constexpr uint32_t arm_host_modules = bit(Module::serial_loader) | bit(Module::loader_heap);
 
@@ -133,6 +135,7 @@ struct LoaderHeap {
 struct ProcessState {
     volatile LONG unwind_state;
     RuntimeKind runtime;
+    uint32_t modules;
     BYTE loader_entry[hook_patch_bytes];
     PVOID volatile object_security;
     ParentStartData image;
@@ -166,6 +169,10 @@ struct AgentState {
 
     uint32_t modules() const { return module_policy.enabled(); }
     bool enabled(Module module) const { return (modules() & bit(module)) != 0; }
+    uint32_t local_policy(RuntimeKind runtime) const {
+        const auto selected = runtime == RuntimeKind::native ? module_policy.on : modules();
+        return selected & local_modules & ~module_policy.off;
+    }
     uint32_t creation_policy() const {
 #if defined(_M_ARM64EC)
         constexpr auto serial = bit(Module::serial_loader);
@@ -175,8 +182,7 @@ struct AgentState {
         return modules() & (creation_modules | serial);
     }
     bool prepares_process() const {
-        return propagate || (modules() & (acl_modules | bit(Module::exe_placement) |
-                                          bit(Module::dll_placement) | bit(Module::loader_heap)));
+        return propagate || (modules() & local_modules);
     }
 };
 

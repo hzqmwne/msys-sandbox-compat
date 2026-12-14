@@ -66,7 +66,7 @@ template <typename Map>
 NTSTATUS map_view(AgentState &state, HANDLE section, HANDLE process, PVOID *base,
                   PLARGE_INTEGER offset, PSIZE_T size, Map map) {
     const auto &api = state.api;
-    const bool prefer = state.enabled(Module::dll_placement);
+    const bool prefer = (state.local.modules & bit(Module::dll_placement)) != 0;
     const bool hold = state.local.loader_heap.active;
     if ((!prefer && !hold) || !base || (reinterpret_cast<uintptr_t>(base) % alignof(PVOID)) ||
         base == reinterpret_cast<PVOID *>(offset) || base == reinterpret_cast<PVOID *>(size) ||

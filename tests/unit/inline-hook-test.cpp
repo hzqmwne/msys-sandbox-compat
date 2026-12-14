@@ -1,5 +1,6 @@
 #include "msys_sandbox_compat/agent_payload.h"
 #include "msys_sandbox_compat/pe_view.h"
+#include "msys_sandbox_compat/runtime_names.h"
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -209,6 +210,45 @@ void module_defaults() {
     state->module_policy = {serial | heap};
     check(state->enabled(Module::loader_heap) && (state->creation_policy() & serial),
           "module-explicit-on-on-x64-host");
+
+    constexpr auto native = RuntimeKind::native;
+    constexpr auto dll = bit(Module::dll_placement);
+    constexpr auto process = bit(Module::process_dacl);
+    for (auto runtime : {native, RuntimeKind::msys, RuntimeKind::cygwin}) {
+        state->module_policy = {};
+        check(state->local_policy(runtime) == (runtime == native ? 0 : local_modules & ~heap),
+              "local-auto-by-runtime");
+        state->module_policy.on = local_modules | creation_modules | serial;
+        check(state->local_policy(runtime) == local_modules &&
+                  state->creation_policy() == (creation_modules | serial), "explicit-on-by-scope");
+        state->module_policy.off = state->module_policy.on;
+        check(!state->local_policy(runtime) && !state->creation_policy(), "explicit-off-by-scope");
+    }
+    state->module_policy = {heap};
+    for (auto off : {0u, dll}) {
+        state->module_policy.off = off;
+        check(state->local_policy(native) == heap &&
+                  (selected_hooks(state->local_policy(native)) & bit(HookId::map_view)) &&
+                  (state->creation_policy() & process), "native-heap-only-keeps-map-and-creation");
+        check(state->local_policy(RuntimeKind::msys) == (local_modules & ~off) &&
+                  state->local_policy(native) == heap, "local-selection-preserves-descendant-policy");
+    }
+    state->module_policy = {dll};
+    check(state->local_policy(native) == dll &&
+              !(selected_hooks(dll) & bit(HookId::allocate)), "native-dll-only-no-heap");
+
+    auto parent = [](const wchar_t *path) { return runtime_parent(RuntimeKind::native, path, wcslen(path)); };
+    check(parent(L"msys-test") && parent(L"cygwin1S-test") && parent(L"session-2-cygwin1S-test") &&
+              !parent(L"session-2-other") && !parent(L"msys-test\\other") && !parent(L"other"),
+          "native-runtime-parent-names");
+    auto pipe = [](RuntimeKind runtime, const wchar_t *path) {
+        return absolute_pipe_prefix(runtime, path, wcslen(path)) != 0;
+    };
+    const auto msys = L"\\Device\\NamedPipe\\msys-test";
+    const auto cygwin = L"\\??\\pipe\\cygwin-test";
+    check(pipe(native, msys) && pipe(native, cygwin) && !pipe(native, L"\\??\\pipe\\other") &&
+              !pipe(native, L"\\other\\msys-test") && !pipe(RuntimeKind::msys, cygwin) &&
+              !pipe(RuntimeKind::cygwin, msys), "runtime-specific-pipe-names");
 }
 
 void serial_parameters() {

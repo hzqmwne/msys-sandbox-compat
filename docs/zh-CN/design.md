@@ -82,13 +82,19 @@ MSYS 自身仍负责 fork 的复制、同步和恢复语义。兼容层解决环
 
 MSYS 创建的原生后代可显式调用兼容宿主启动原生或 MSYS 目标。默认对象 ACL 在 MSYS 冷启动时基于当次请求补充受限主体，因此原生后代及再次进入的 MSYS 仍能重开所需对象。端到端回归覆盖一层和三层原生桥接后的 Bash、Perl、线程中 fork、管道、文件边界与退出码。
 
+## 模块选择
+
+安装端按后代可能需要的模块预备入口。各进程的 agent 和 ConPTY 内层宿主都接收原始策略。创建方独立执行 `heap-window`、`process-dacl` 的创建描述符适配和 `serial-loader`，不依赖子进程分类。只有 Arm 主机的 ARM64EC 创建入口默认请求串行加载，调用者指定的线程数优先。
+
+本地映像定址和 ACL 适配默认用于 MSYS 和 Cygwin，加载期自动占位还要求 Arm 主机。显式 `on` 在 agent 已进入的受支持目标上跳过这些默认筛选。原生进程单独设置 `loader-heap:on` 时，共享映射入口只交还占位，DLL 仍由 Windows 选址。单独设置 `dll-placement:on` 时不做加载期占位。`process-dacl` 的本地操作处理当前进程的显式 ACL 设置。ACL 适配要求存在适用的 SID。原生进程的 `named-objects:on` 识别两套运行时命名规则，相对名称还要核实父目录。
+
 ## 原生 relay
 
-relay 默认开启。`--native-relay=off` 把原生中间进程交回 Windows，`--propagation=off` 只处理显式目标。原生中间进程只安装创建 hook。显式嵌套 shim 和 ConPTY 会话宿主各自负责直接目标的准备，通过自身 EXE 的导出声明这一点。已有 agent 将该进程的创建入口留给它自己。
+relay 默认开启。`--native-relay=off` 把原生中间进程交回 Windows，`--propagation=off` 只处理显式目标。默认情况下，原生中间进程只安装创建 hook。显式嵌套 shim 和 ConPTY 会话宿主各自负责直接目标的准备，通过自身 EXE 的导出声明这一点。已有 agent 将该进程的创建入口留给它自己。
 
 后代根据自己的 ABI 和地址安装 agent、入口和 trampoline。准备期间保持初始线程挂起，结束后按调用方原来的挂起要求处理。
 
-子端 agent 使用自身主 token 的只读伪句柄取得 ACL 适配所需的主体。MSYS 在启用 ACL 模块时初始化本进程的主体，原生 relay 则在第一次适配显式 DACL 时才查询。SID 保存在进程自己的内存里，新进程从空的本地状态开始。默认 DACL 继承和实际访问检查由 Windows 负责。IPC 目录名是启动树的配置，访问仍由目录 ACL 决定。见 [ADR-0018](decisions/0018-resolve-acl-context-in-each-process.md)。
+子端 agent 使用自身主 token 的只读伪句柄取得 ACL 适配所需的主体。MSYS 在启用 ACL 模块时初始化本进程的主体，原生 relay 默认在第一次适配显式 DACL 时才查询。SID 保存在进程自己的内存里，新进程从空的本地状态开始。默认 DACL 继承和实际访问检查由 Windows 负责。IPC 目录名是启动树的配置，访问仍由目录 ACL 决定。见 [ADR-0018](decisions/0018-resolve-acl-context-in-each-process.md)。
 
 ## ConPTY
 

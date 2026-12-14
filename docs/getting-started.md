@@ -59,12 +59,12 @@ Launcher diagnostics default to `off` for both executables. Set `--log-level=err
 
 ### Compatibility modules
 
-Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. The `auto` mode follows the applicability of each module. On x64 hosts, `loader-heap` and `serial-loader` default to off. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Prepared descendants use their launcher's policy.
+Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. The `auto` mode follows the applicability of each module. On x64 hosts, `loader-heap` and `serial-loader` default to off. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Each prepared process applies the original choices again. Omitting a module selects `auto`. Use `on` to try it outside its default host, runtime or creation ABI, including in supported native processes reached by relay. This preserves propagation limits and each operation's prerequisites. Use `off` to disable the module, even when another module shares its hook.
 
 | Module | Behavior |
 | --- | --- |
-| `heap-window` | Reserves the runtime address window during process creation and releases it before startup |
-| `loader-heap` | Holds the same range during loading in MSYS and Cygwin child processes and hands off individual ranges for fixed requests. `auto` enables it on Arm hosts |
+| `heap-window` | Attempts to reserve `[4,64) GiB` during process creation and releases it before startup |
+| `loader-heap` | Holds free ranges in `[8,64) GiB` during loading and hands them back for fixed requests. `auto` selects MSYS and Cygwin on Arm hosts |
 | `exe-placement` | Uses the parent's base as a hint for the same EXE path, or tries the preferred base for a fixed image |
 | `dll-placement` | Tries the preferred address of eligible mappings at both section map entry points |
 | `named-objects` | Adapts the named-object paths and ACLs used by the runtime |

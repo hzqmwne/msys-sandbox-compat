@@ -79,13 +79,19 @@ MSYS still copies, synchronizes, and restores its own fork state. The shim prepa
 
 A native descendant created by MSYS can invoke the shim explicitly to start a native or MSYS target. The default object ACL set by MSYS at cold startup retains the access needed by native descendants and re-entered MSYS. End-to-end tests check Bash, Perl, secondary-thread fork, pipes, file access, and exit codes after one or three native intermediaries. [Compatibility](compatibility.md)
 
+## Module selection
+
+The installer prepares the hooks that any eligible descendant might need. Each agent receives the original policy, as does the inner ConPTY host. The creator applies `heap-window`, creation descriptors under `process-dacl` and `serial-loader` independently of the child's classification. Only the ARM64EC creation path on Arm requests serial loading automatically. An explicit thread count takes precedence.
+
+Local image placement and ACL handling default to MSYS and Cygwin. Automatic loader reservations also require an Arm host. Explicit `on` skips those defaults within supported targets reached by the agent. A native process with only `loader-heap:on` uses the shared mapping hook for handoff while leaving DLL placement to Windows. Conversely, `dll-placement:on` alone in a native process reserves no loader memory. Local `process-dacl` handles explicit changes to the current process. ACL handling requires a compatible SID. Native `named-objects:on` recognizes both runtime naming schemes and checks the parent directory for relative names.
+
 ## Native relay
 
-Relay is on by default. Use `--native-relay=off` to leave native intermediaries alone or `--propagation=off` to stop at the explicit target. A native intermediary installs only the creation hook. An explicitly nested shim owns preparation of its own target, including the ConPTY session host. A launcher advertises this ownership in its executable so the agent can leave its creation entry alone.
+Relay is on by default. Use `--native-relay=off` to leave native intermediaries alone or `--propagation=off` to stop at the explicit target. By default a native intermediary installs only the creation hook. An explicitly nested shim owns preparation of its own target, including the ConPTY session host. A launcher advertises this ownership in its executable so the agent can leave its creation entry alone.
 
 Each descendant is prepared from an agent payload using its own ABI, addresses and hook entry points. The shim prepares it while the initial thread stays suspended and preserves the caller's original suspension state.
 
-Each agent reads its own primary token through a read-only pseudo-handle. MSYS initializes the ACL principal when an ACL module is enabled. The native relay waits for its first explicit DACL adaptation. The SID belongs to the local process and starts empty in each new process. Windows handles default DACL inheritance and final access checks. The IPC directory name belongs to the launch tree, and the directory's ACL controls access. [ADR-0018](decisions/0018-resolve-acl-context-in-each-process.md)
+Each agent reads its own primary token through a read-only pseudo-handle. MSYS initializes the ACL principal when an ACL module is enabled. By default the native relay waits for its first explicit DACL adaptation. The SID belongs to the local process and starts empty in each new process. Windows handles default DACL inheritance and final access checks. The IPC directory name belongs to the launch tree, and the directory's ACL controls access. [ADR-0018](decisions/0018-resolve-acl-context-in-each-process.md)
 
 ## ConPTY
 

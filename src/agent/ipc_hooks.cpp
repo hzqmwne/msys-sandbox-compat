@@ -1,6 +1,6 @@
 #include "agent_runtime.h"
 
-#include "msys_sandbox_compat/pe_view.h"
+#include "msys_sandbox_compat/runtime_names.h"
 #include "msys_sandbox_compat/object_security.h"
 #include <stdlib.h>
 #include <string.h>
@@ -8,14 +8,6 @@
 using namespace msys_sandbox_compat;
 
 namespace {
-
-bool starts_with(const wchar_t *value, size_t size, const wchar_t *prefix) {
-    size_t index = 0;
-    for (; prefix[index]; ++index)
-        if (index >= size || wide_lower(value[index]) != wide_lower(prefix[index]))
-            return false;
-    return true;
-}
 
 constexpr wchar_t npfs_root[] = L"\\Device\\NamedPipe";
 enum class PipeRoot { unqueried, npfs, not_npfs };
@@ -86,17 +78,8 @@ class LocalPipeName {
             if (!runtime_relative_pipe(value, count))
                 return;
         } else {
-            constexpr wchar_t device[] = L"\\Device\\NamedPipe\\";
-            constexpr wchar_t dos[] = L"\\??\\pipe\\";
-            if (starts_with(value, count, device))
-                prefix = _countof(device) - 1;
-            else if (starts_with(value, count, dos))
-                prefix = _countof(dos) - 1;
-            else
-                return;
-            const auto runtime =
-                g_agent_state.local.runtime == RuntimeKind::cygwin ? L"cygwin-" : L"msys-";
-            if (!starts_with(value + prefix, count - prefix, runtime))
+            prefix = absolute_pipe_prefix(g_agent_state.local.runtime, value, count);
+            if (!prefix)
                 return;
         }
         for (size_t i = prefix; i < count; ++i)
@@ -165,14 +148,13 @@ struct ObjectCall {
         attributes = *original;
         auto input = original->ObjectName;
         if (kind == ObjectKind::pipe && (!input || !input->Length)) {
-            matched = true;
+            matched = g_agent_state.local.runtime != RuntimeKind::native;
             return;
         }
         if (!input || !input->Buffer || (input->Length & 1))
             return;
         auto &state = g_agent_state;
-        const bool cygwin = state.local.runtime == RuntimeKind::cygwin;
-        const auto directory_prefix = cygwin ? L"cygwin1S" : L"msys-";
+        const auto runtime = state.local.runtime;
         size_t count = input->Length / 2;
         auto value = input->Buffer;
         if (!state.root_chars && kind != ObjectKind::pipe)
@@ -184,17 +166,23 @@ struct ObjectCall {
         constexpr size_t session_length = _countof(session) - 1;
         size_t suffix = 0, session_end = 0;
         if (kind == ObjectKind::directory && starts_with(value, count, global) &&
-            starts_with(value + global_length, count - global_length, directory_prefix)) {
+            runtime_prefix(runtime, value + global_length, count - global_length, false)) {
             suffix = global_length;
         } else if (kind == ObjectKind::directory && starts_with(value, count, session)) {
             session_end = session_length;
-            while (session_end < count && value[session_end] != L'\\')
+            while (session_end < count && value[session_end] != L'\\') {
+                if (runtime == RuntimeKind::native &&
+                    (value[session_end] < L'0' || value[session_end] > L'9'))
+                    return;
                 ++session_end;
-            if (session_end == count ||
-                !starts_with(value + session_end + 1, count - session_end - 1, directory_prefix))
+            }
+            if (session_end == count || (runtime == RuntimeKind::native && session_end == session_length) ||
+                !runtime_prefix(runtime, value + session_end + 1, count - session_end - 1, false))
                 return;
             suffix = session_end + 1;
         } else if (original->RootDirectory && count && value[0] != L'\\') {
+            if (runtime == RuntimeKind::native && !single_component(value, count))
+                return;
             if (!storage())
                 return;
             const auto queried =
@@ -209,19 +197,14 @@ struct ObjectCall {
                 state.root_chars && chars > state.root_chars + 6 &&
                 wide_equal(root->Buffer, state.root_chars, state.object_root, state.root_chars) &&
                 root->Buffer[state.root_chars] == L'\\' &&
-                (starts_with(root->Buffer + state.root_chars + 1, chars - state.root_chars - 1,
-                             directory_prefix) ||
-                 starts_with(root->Buffer + state.root_chars + 1, chars - state.root_chars - 1,
-                             L"session-"));
+                runtime_parent(runtime, root->Buffer + state.root_chars + 1,
+                               chars - state.root_chars - 1);
             if (pipe_root == PipeRoot::npfs)
-                matched = true;
+                matched = runtime != RuntimeKind::native || runtime_relative_pipe(value, count);
             return;
         } else {
             if (kind == ObjectKind::pipe)
-                matched = starts_with(value, count, cygwin ? L"\\Device\\NamedPipe\\cygwin-"
-                                                          : L"\\Device\\NamedPipe\\msys-") ||
-                          starts_with(value, count, cygwin ? L"\\??\\pipe\\cygwin-"
-                                                          : L"\\??\\pipe\\msys-");
+                matched = absolute_pipe_prefix(runtime, value, count) != 0;
             return;
         }
 

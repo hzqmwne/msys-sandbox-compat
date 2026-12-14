@@ -104,6 +104,8 @@ hook_process(PHANDLE process, PHANDLE thread, ACCESS_MASK process_access, ACCESS
         if (prepared < 0)
             goto failed;
         agent_log(state, "prepared child agent");
+    } else {
+        agent_log(state, "child agent skipped with native relay off");
     }
     if (owns_reservation) {
         prepared = release_heap_reservation(state.api, *process, state);

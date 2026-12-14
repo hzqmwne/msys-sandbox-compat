@@ -27,9 +27,7 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
     uintptr_t base = 0;
     memcpy(&base, peb + 0x10, sizeof(base));
     ImageRecord image{};
-    const auto requested = state.modules() &
-        (acl_modules | bit(Module::exe_placement) | bit(Module::dll_placement) |
-         bit(Module::loader_heap));
+    const auto requested = state.modules() & local_modules;
     auto status = identify_executable(api, process, reinterpret_cast<void *>(base), image,
                                       requested != 0, state.propagate != 0);
     if (status < 0) {
@@ -38,23 +36,32 @@ NTSTATUS initialize_child(AgentState &state, BYTE *peb, uintptr_t *saved_entry) 
             return status;
         // WoW64 uses the native creation entry through its transition layer.
     }
-    if (image.owns_child_preparation)
+    if (image.owns_child_preparation) {
+        agent_log(state, "nested launcher owns preparation");
         return status_success;
+    }
 
     state.local.runtime = image.runtime;
-    auto modules = image.runtime == RuntimeKind::native ? 0 : requested;
+    auto modules = status >= 0 ? state.local_policy(image.runtime) : 0;
+    agent_log(state, "selected local modules", modules);
     if (modules & acl_modules) {
         const ObjectSecurityContext *security = nullptr;
         status = get_object_security(state, security);
-        if (status < 0)
-            return status;
-        if (!security->compat_sid_bytes)
+        if (status < 0) {
+            agent_log(state, "ACL context unavailable", static_cast<ULONG>(status));
+            if (image.runtime != RuntimeKind::native)
+                return status;
             modules &= ~acl_modules;
+        } else if (!security->compat_sid_bytes) {
+            agent_log(state, "ACL modules skipped without compatible SID");
+            modules &= ~acl_modules;
+        }
     }
     if (modules & bit(Module::exe_placement))
         prepare_exe_layout(state, peb, saved_entry, base, image);
     if ((modules & bit(Module::loader_heap)) && !reserve_loader_heap(state))
         modules &= ~bit(Module::loader_heap);
+    state.local.modules = modules;
     agent_log(state, "child modules", modules);
     return install_runtime_hooks(state, selected_hooks(modules, state.propagate != 0,
                                                        api.map_section_ex != nullptr));
