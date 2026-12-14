@@ -51,10 +51,10 @@ jobs:
     needs: candidates
     uses: ./.github/workflows/windows-arm-fork.yml
     with:
-      shards: ${{ inputs.suite == 'release-preflight' && 8 || inputs.shards }}
-      lanes: ${{ inputs.suite == 'release-preflight' && 4 || inputs.lanes }}
-      rounds: ${{ inputs.suite == 'release-preflight' && 96 || inputs.rounds }}
-      thread-forks: ${{ inputs.suite == 'release-preflight' && 20 || inputs.thread_forks }}
+      shards: ${{ inputs.suite == 'release-preflight' && 8 || fromJSON(format('{0}', inputs.shards)) }}
+      lanes: ${{ inputs.suite == 'release-preflight' && 4 || fromJSON(format('{0}', inputs.lanes)) }}
+      rounds: ${{ inputs.suite == 'release-preflight' && 96 || fromJSON(format('{0}', inputs.rounds)) }}
+      thread-forks: ${{ inputs.suite == 'release-preflight' && 20 || fromJSON(format('{0}', inputs.thread_forks)) }}
       evidence-prefix: arm-fork-qualification
 
   release-assets:
