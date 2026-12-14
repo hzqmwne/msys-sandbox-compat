@@ -5,7 +5,7 @@ on:
     inputs:
       suite:
         type: choice
-        options: [release-preflight, all, upstream-msys2, msys2-diagnostics, msys2-policy, git-release, msys2-build, fork-soak]
+        options: [release-preflight, all, upstream-msys2, msys2-diagnostics, msys2-policy, msys2-paths, git-release, msys2-build, fork-soak]
         default: release-preflight
       shards:
         type: number
@@ -33,7 +33,7 @@ jobs:
     uses: ./.github/workflows/windows-fast.yml
 
   msys2:
-    if: inputs.suite == 'release-preflight' || inputs.suite == 'all' || inputs.suite == 'upstream-msys2' || inputs.suite == 'msys2-build' || inputs.suite == 'msys2-diagnostics' || inputs.suite == 'msys2-policy'
+    if: inputs.suite == 'release-preflight' || inputs.suite == 'all' || inputs.suite == 'upstream-msys2' || inputs.suite == 'msys2-build' || inputs.suite == 'msys2-diagnostics' || inputs.suite == 'msys2-policy' || inputs.suite == 'msys2-paths'
     needs: candidates
     uses: ./.github/workflows/windows-msys2-workloads.yml
     with:

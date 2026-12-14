@@ -47,7 +47,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.suite == 'msys2-policy' && '[{"task":"upstream","runner":"windows-11-arm","abi":"arm64"}]' || (inputs.suite == 'upstream-msys2' || inputs.suite == 'msys2-diagnostics') && '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"}]' || inputs.suite == 'msys2-build' && '[{"task":"build","runner":"windows-11-arm","abi":"arm64"}]' || '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"},{"task":"build","runner":"windows-11-arm","abi":"arm64"}]') }}
+        include: ${{ fromJSON((inputs.suite == 'msys2-policy' || inputs.suite == 'msys2-paths') && '[{"task":"upstream","runner":"windows-11-arm","abi":"arm64"}]' || (inputs.suite == 'upstream-msys2' || inputs.suite == 'msys2-diagnostics') && '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"}]' || inputs.suite == 'msys2-build' && '[{"task":"build","runner":"windows-11-arm","abi":"arm64"}]' || '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"},{"task":"build","runner":"windows-11-arm","abi":"arm64"}]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -104,6 +104,7 @@ jobs:
           ABI: ${{ matrix.abi }}
           MSYS_ROOT: ${{ steps.msys2.outputs.msys2-location }}
           SUITE: ${{ inputs.suite }}
+          PATHS_RUNNER: ${{ runner.environment }}
           CC: gcc
           CXX: g++
           FC: gfortran
@@ -114,7 +115,12 @@ jobs:
               RuntimeRoot=$env:MSYS_ROOT; WorkDirectory=$env:CI_WORK; Mode=$mode
               SuiteDirectory='build/msys2-tests'; EvidenceDirectory='build/msys2-workloads/evidence/upstream'
           }
-          if ($env:SUITE -eq 'msys2-policy') {
+          if ($env:SUITE -eq 'msys2-paths') {
+              $options.Remove('BinaryDirectory')
+              $options.Remove('WorkDirectory')
+              $options.Remove('Mode')
+              ./tests/ci/diagnose-msys2-paths.ps1 @options
+          } elseif ($env:SUITE -eq 'msys2-policy') {
               ./tests/ci/diagnose-msys2.ps1 @options -PolicyComparison
           } elseif ($env:SUITE -eq 'msys2-diagnostics') {
               ./tests/ci/diagnose-msys2.ps1 @options
