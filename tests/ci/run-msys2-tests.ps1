@@ -6,7 +6,8 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$WorkDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory,
       [string]$PsecLauncher,
-      [ValidateSet('Token','Psec')][string]$Mode)
+      [ValidateSet('Token','Psec')][string]$Mode,
+      [switch]$WritableRuntime)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
 . (Join-Path $PSScriptRoot 'msys2-shared-memory.ps1')
@@ -14,6 +15,10 @@ $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $binaries = (Resolve-Path -LiteralPath $BinaryDirectory).Path
 $suite = (Resolve-Path -LiteralPath $SuiteDirectory).Path
 $runtime = Get-TestRuntime $RuntimeRoot
+if ($WritableRuntime) {
+    . (Join-Path $PSScriptRoot 'msys2-writable-runtime.ps1')
+    $hostedPolicy = New-HostedMsys2Policy $runtime $package $Mode
+}
 $state = if ($Mode -eq 'Psec') {
     New-Msys2PsecState $runtime.Root 'msys2-tests'
 } else {
@@ -42,11 +47,13 @@ if ($Mode -eq 'Psec') {
     $launcher = if ($PsecLauncher) { (Resolve-Path -LiteralPath $PsecLauncher).Path }
                 else { Join-Path $package 'bin/psec-run.exe' }
     $policy = Join-Path $state 'policy.json'
-    $contract = Get-TestPsecContract $launcher $WorkDirectory
+    $contract = if ($WritableRuntime) { '1.1' } else { Get-TestPsecContract $launcher $WorkDirectory }
     $config = @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
         readwritePaths=@((Split-Path -Parent $state))}}
     # All upstream groups share one process tree and policy in the complete suite.
-    if ($contract -eq '1.1') {
+    if ($WritableRuntime) {
+        $config = $hostedPolicy
+    } elseif ($contract -eq '1.1') {
         $config.network = @{ingress=@{hostLoopback='allow'}}
         if ($env:ABI -eq 'arm64') {
             $config.filesystem.readwritePaths += Get-Msys2SharedMemoryPath $runtime $state $EvidenceDirectory

@@ -7,6 +7,20 @@
 #include <filesystem>
 
 int wmain(int argc, wchar_t **argv) {
+    if (argc == 3 && std::wcscmp(argv[1], L"--directory-access") == 0) {
+        // Keep the handle request independent of the process current directory.
+        HANDLE directory = CreateFileW(argv[2], FILE_TRAVERSE,
+                                       FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                                       nullptr, OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+        const DWORD traverse = directory == INVALID_HANDLE_VALUE ? GetLastError() : ERROR_SUCCESS;
+        if (directory != INVALID_HANDLE_VALUE)
+            CloseHandle(directory);
+        const BOOL changed = SetCurrentDirectoryW(argv[2]);
+        const DWORD change = changed ? ERROR_SUCCESS : GetLastError();
+        std::printf("directory=%ls FILE_TRAVERSE error=%lu SetCurrentDirectoryW error=%lu\n",
+                    argv[2], traverse, change);
+        return traverse || change ? 1 : 0;
+    }
     const bool appcontainer_access = argc == 4 && std::wcscmp(argv[1], L"--appcontainer-access") == 0;
     if (appcontainer_access || (argc == 4 && std::wcscmp(argv[1], L"--file-access") == 0)) {
         auto read = [](PCWSTR path) {

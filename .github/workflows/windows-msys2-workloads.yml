@@ -43,11 +43,11 @@ jobs:
     name: MSYS2 / ${{ matrix.task }} / ${{ matrix.runner }}
     needs: metadata
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: ${{ (inputs.suite == 'msys2-diagnostics' || inputs.suite == 'msys2-policy') && 140 || 70 }}
+    timeout-minutes: ${{ (inputs.suite == 'msys2-diagnostics' || inputs.suite == 'msys2-policy' || inputs.suite == 'msys2-relaxed') && 140 || 70 }}
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON((inputs.suite == 'msys2-policy' || inputs.suite == 'msys2-paths') && '[{"task":"upstream","runner":"windows-11-arm","abi":"arm64"}]' || (inputs.suite == 'upstream-msys2' || inputs.suite == 'msys2-diagnostics') && '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"}]' || inputs.suite == 'msys2-build' && '[{"task":"build","runner":"windows-11-arm","abi":"arm64"}]' || '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"},{"task":"build","runner":"windows-11-arm","abi":"arm64"}]') }}
+        include: ${{ fromJSON((inputs.suite == 'msys2-policy' || inputs.suite == 'msys2-paths' || inputs.suite == 'msys2-relaxed' || inputs.suite == 'msys2-relaxed-full') && '[{"task":"upstream","runner":"windows-11-arm","abi":"arm64"}]' || (inputs.suite == 'upstream-msys2' || inputs.suite == 'msys2-diagnostics') && '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"}]' || inputs.suite == 'msys2-build' && '[{"task":"build","runner":"windows-11-arm","abi":"arm64"}]' || '[{"task":"upstream","runner":"windows-2025","abi":"x64"},{"task":"upstream","runner":"windows-11-arm","abi":"arm64"},{"task":"build","runner":"windows-11-arm","abi":"arm64"}]') }}
     steps:
       - uses: actions/checkout@v7
         with:
@@ -72,7 +72,7 @@ jobs:
           name: runtime-candidates
           path: build/msys2-workloads/candidate
       - uses: actions/download-artifact@v8
-        if: matrix.abi == 'x64'
+        if: matrix.abi == 'x64' || inputs.suite == 'msys2-paths'
         with:
           name: compatibility-fixtures
           path: build/msys2-workloads/fixtures
@@ -81,7 +81,7 @@ jobs:
         uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2.34.0
         with:
           msystem: MSYS
-          location: C:/shim-workload-msys2
+          location: ${{ (inputs.suite == 'msys2-relaxed' || inputs.suite == 'msys2-relaxed-full') && format('C:/shim-msys2-{0}-{1}', github.run_id, github.run_attempt) || 'C:/shim-workload-msys2' }}
           platform-check-severity: warn
           update: true
           install: ${{ matrix.task == 'upstream' && needs.metadata.outputs.packages || 'perl base-devel autotools gcc libiconv-devel' }}
@@ -119,7 +119,11 @@ jobs:
               $options.Remove('BinaryDirectory')
               $options.Remove('WorkDirectory')
               $options.Remove('Mode')
-              ./tests/ci/diagnose-msys2-paths.ps1 @options
+              ./tests/ci/diagnose-msys2-paths.ps1 @options -NativeProbe "$env:CI_ROOT/fixtures/x64/tests/bin/native-probe.exe"
+          } elseif ($env:SUITE -eq 'msys2-relaxed') {
+              ./tests/ci/diagnose-msys2.ps1 @options -WritableRuntime
+          } elseif ($env:SUITE -eq 'msys2-relaxed-full') {
+              ./tests/ci/run-msys2-tests.ps1 @options -WritableRuntime
           } elseif ($env:SUITE -eq 'msys2-policy') {
               ./tests/ci/diagnose-msys2.ps1 @options -PolicyComparison
           } elseif ($env:SUITE -eq 'msys2-diagnostics') {

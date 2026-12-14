@@ -1,5 +1,6 @@
 #requires -Version 5.1
 param([Parameter(Mandatory)][string]$PackageDirectory,
+      [Parameter(Mandatory)][string]$NativeProbe,
       [Parameter(Mandatory)][string]$SuiteDirectory,
       [Parameter(Mandatory)][string]$RuntimeRoot,
       [Parameter(Mandatory)][string]$EvidenceDirectory)
@@ -75,6 +76,7 @@ function Invoke-PathComparison($Case, [string]$Logs) {
         if ($Case.Task -eq 'autotools') {
             Copy-Item -LiteralPath (Join-Path $SuiteDirectory 'autotools') -Destination $state -Recurse
         } elseif ($Case.Context -eq 'psec-shim') {
+            Copy-Item -LiteralPath $NativeProbe -Destination (Join-Path $state 'native-probe.exe')
             $pair.State = $state
             $pair.Name = $readonlyName
         }
@@ -106,6 +108,28 @@ function Invoke-PathComparison($Case, [string]$Logs) {
         Copy-Item -LiteralPath $policy -Destination $Logs
         $argv += @($psec,"--policy=$policy",'--psec-version=1.1','--log-level=info','--')
     }
+    if ($Case.Task -eq 'paths' -and $Case.Context -in 'psec-shim','psec-fixture-shim') {
+        $target = Join-Path $runtime.Root $readonlyName
+        foreach ($variant in 'raw','shim') {
+            $argsForProbe = @($argv[1..($argv.Count-1)])
+            if ($variant -eq 'shim') { $argsForProbe += @($shim,'--terminal=inherit','--') }
+            $argsForProbe += @((Join-Path $state 'native-probe.exe'),'--directory-access',$target)
+            try {
+                $native = Invoke-TestProcess (New-TestProcessInfo $psec $argsForProbe $state) 30000 -CaptureTimeout
+                Save-TestOutput $native $Logs "native-$variant"
+                $observed = !$native.TimedOut -and $native.OutputComplete -and
+                    (Test-PsecContractLog $native '1.1') -and
+                    $native.Output -match 'FILE_TRAVERSE error=(\d+) SetCurrentDirectoryW error=(\d+)'
+                $record = [ordered]@{Path=$target; ExitCode=$native.ExitCode; Observed=$observed;
+                    TimedOut=$native.TimedOut; OutputComplete=$native.OutputComplete}
+                if ($observed) {
+                    $record.TraverseError = [int]$Matches[1]
+                    $record.ChangeError = [int]$Matches[2]
+                } else { $Case.Detail += "Missing native $variant observations. " }
+                Write-TestJson (Join-Path $Logs "native-$variant.json") $record
+            } catch { $Case.Detail += "Native $variant failed: $($_.Exception.Message) " }
+        }
+    }
     if ($Case.Context -like '*-shim') { $argv += @($shim,'--terminal=inherit','--') }
     $argv += @($runtime.Bash,'--noprofile','--norc','./msys2-paths.sh',$Case.Task,
                $runtime.Root.Replace('\','/'),"/$readonlyName")
@@ -124,7 +148,8 @@ function Invoke-PathComparison($Case, [string]$Logs) {
     elseif (!$result.OutputComplete) { $Case.Status = 'output-timeout' }
     elseif ($Case.Context -like 'psec-*' -and !(Test-PsecContractLog $result '1.1')) {
         throw 'Missing native PSEC 1.1 contract'
-    } elseif ($result.ExitCode) { $Case.Status = 'failed' }
+    } elseif ($Case.Detail) { $Case.Status = 'error' }
+    elseif ($result.ExitCode) { $Case.Status = 'failed' }
     elseif (!$Case.ShellStarted -or $result.Output -notmatch "(?im)^$($Case.Task)-COMPLETE\b") {
         throw 'Missing workload marker'
     } elseif ($Case.Task -eq 'autotools' -and !$Case.TraceSeen) {

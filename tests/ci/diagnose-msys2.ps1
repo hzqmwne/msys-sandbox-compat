@@ -6,7 +6,8 @@ param([Parameter(Mandatory)][string]$PackageDirectory,
       [Parameter(Mandatory)][string]$WorkDirectory,
       [Parameter(Mandatory)][string]$EvidenceDirectory,
       [Parameter(Mandatory)][ValidateSet('Token','Psec')][string]$Mode,
-      [switch]$PolicyComparison)
+      [switch]$PolicyComparison,
+      [switch]$WritableRuntime)
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot '../common.ps1')
 . (Join-Path $PSScriptRoot 'msys2-shared-memory.ps1')
@@ -32,12 +33,13 @@ function Get-PolicyCases {
     }
 }
 
+if ($WritableRuntime -and $PolicyComparison) { throw 'Choose one diagnostic policy' }
 $cases = @(
     if ($PolicyComparison) {
         if ($Mode -ne 'Psec') { throw 'Policy comparisons require PSEC' }
         Get-PolicyCases
     } else {
-        if ($Mode -eq 'Psec') {
+        if ($Mode -eq 'Psec' -and !$WritableRuntime) {
             foreach ($probe in 'socketpair','asyncio','loopback','perl') {
                 foreach ($context in 'host','host-shim','psec','psec-shim') {
                     [pscustomobject]@{Name="$probe-$context"; Probe=$probe; Context=$context; Limit=30000}
@@ -61,7 +63,11 @@ $runtime = Get-TestRuntime $RuntimeRoot
 $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $shimPath = Join-Path $package 'bin/msys-sandbox-compat-shim.exe'
 $psec = Join-Path $package 'bin/psec-run.exe'
-$contract = if ($PolicyComparison) { '1.1' } else { $null }
+$contract = if ($PolicyComparison -or $WritableRuntime) { '1.1' } else { $null }
+if ($WritableRuntime) {
+    . (Join-Path $PSScriptRoot 'msys2-writable-runtime.ps1')
+    $hostedPolicy = New-HostedMsys2Policy $runtime $package $Mode
+}
 
 function Save-MesonLogs([string]$Source, [string]$Logs) {
     if (!(Test-Path -LiteralPath $Source -PathType Container)) { return }
@@ -121,7 +127,9 @@ export CC=gcc CXX=g++ FC=gfortran
         $policy = Join-Path $state 'policy.json'
         $config = @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
             readwritePaths=@((Split-Path -Parent $state))}}
-        if ($PolicyComparison) {
+        if ($WritableRuntime) {
+            $config = $hostedPolicy
+        } elseif ($PolicyComparison) {
             if ($Case.Policy -in 'loopback','loopback-shm') {
                 $config.network = @{ingress=@{hostLoopback='allow'}}
                 if ($Case.Policy -eq 'loopback-shm') {
