@@ -13,13 +13,21 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
-  rehearsal-candidates:
-    if: github.event_name == 'workflow_dispatch'
+  candidates:
+    needs: select-preflight
+    if: >-
+      !cancelled() && (github.event_name == 'workflow_dispatch' ||
+      (needs.select-preflight.result == 'success' && needs.select-preflight.outputs.run-id == ''))
     uses: ./.github/workflows/windows-candidates.yml
 
+  fast:
+    needs: candidates
+    if: github.event_name == 'push'
+    uses: ./.github/workflows/windows-fast.yml
+
   rehearsal:
-    if: github.event_name == 'workflow_dispatch'
-    needs: rehearsal-candidates
+    if: "!cancelled() && github.event_name == 'workflow_dispatch' && needs.candidates.result == 'success'"
+    needs: candidates
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
@@ -48,29 +56,40 @@ jobs:
     steps:
       - id: select
         name: Select completed release preflight for the tagged commit
-        shell: bash
+        shell: python
         env:
           GH_TOKEN: ${{ github.token }}
-          TAGGED_COMMIT: ${{ github.sha }}
         run: |
-          set -euo pipefail
-          workflow="repos/$GITHUB_REPOSITORY/actions/workflows/windows-qualification.yml/runs"
-          runs=$(gh api "$workflow?event=workflow_dispatch&status=success&head_sha=$TAGGED_COMMIT&per_page=100" \
-            --jq '.workflow_runs[].id')
-          for run in $runs; do
-            artifact=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$run/artifacts?name=release-preflight" \
-              --jq '.artifacts[] | select(.expired == false) | .id')
-            if [[ -n "$artifact" ]]; then
-              echo "run-id=$run" >> "$GITHUB_OUTPUT"
-              exit 0
-            fi
-          done
-          echo "No successful release preflight for $TAGGED_COMMIT" >&2
-          exit 1
+          import json, os, subprocess
+
+          def items(path, key):
+              url = f"repos/{os.environ['GITHUB_REPOSITORY']}/actions/{path}&per_page=100"
+              pages = subprocess.check_output(["gh", "api", "--paginate", "--slurp", url])
+              for page in json.loads(pages):
+                  yield from page[key]
+
+          sha = os.environ["GITHUB_SHA"]
+          workflow = "workflows/windows-qualification.yml/runs"
+          for run in items(f"{workflow}?event=workflow_dispatch&status=success&head_sha={sha}", "workflow_runs"):
+              if run["head_sha"] != sha or run["conclusion"] != "success" or run["event"] != "workflow_dispatch":
+                  continue
+              run_id = run["id"]
+              artifacts = items(f"runs/{run_id}/artifacts?name=release-preflight", "artifacts")
+              if any(a["name"] == "release-preflight" and a["expired"] is False for a in artifacts):
+                  print(f"Using release preflight {run_id} for {sha}")
+                  with open(os.environ["GITHUB_OUTPUT"], "a") as output:
+                      print(f"run-id={run_id}", file=output)
+                  break
+          else:
+              print(f"No available preflight for {sha}. Building release candidates.")
 
   publish:
-    if: github.event_name == 'push' && github.ref_type == 'tag'
-    needs: select-preflight
+    needs: [select-preflight, candidates, fast]
+    if: >-
+      !cancelled() && github.event_name == 'push' && github.ref_type == 'tag' &&
+      needs.select-preflight.result == 'success' &&
+      (needs.select-preflight.outputs.run-id != '' ||
+      (needs.candidates.result == 'success' && needs.fast.result == 'success'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -81,25 +100,34 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@v8
+        if: needs.select-preflight.outputs.run-id != ''
         with:
           github-token: ${{ github.token }}
           run-id: ${{ needs.select-preflight.outputs.run-id }}
           name: release-preflight
           path: release
+      - uses: actions/download-artifact@v8
+        if: needs.select-preflight.outputs.run-id == ''
+        with:
+          name: runtime-candidates
+          path: candidates
+      - if: needs.select-preflight.outputs.run-id == ''
+        run: bash tests/ci/prepare-release-assets.sh candidates release
       - name: Verify the release layout and publish
         shell: bash
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]
           (
             cd release
-            sha256sum --strict --check SHA256SUMS.txt
-            names=(SHA256SUMS.txt)
+            names=()
             for abi in x64 arm64; do
               names+=("msys-sandbox-compat-$GITHUB_REF_NAME-$abi.zip" "msys-sandbox-compat-shim-$abi.exe" "psec-run-$abi.exe")
             done
-            diff -u <(printf '%s\n' "${names[@]}" | sort) <(find . -maxdepth 1 -type f -printf '%f\n' | sort)
+            diff -u <(printf '%s\n' SHA256SUMS.txt "${names[@]}" | sort) <(find . -mindepth 1 -maxdepth 1 -printf '%f\n' | sort)
+            sha256sum -- "${names[@]}" | sort | diff -u <(sort SHA256SUMS.txt) -
           )
           gh release create "$GITHUB_REF_NAME" release/* --verify-tag \
             --title "$GITHUB_REF_NAME" --notes-file "docs/release-notes/$GITHUB_REF_NAME.md"
