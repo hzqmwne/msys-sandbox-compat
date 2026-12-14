@@ -68,6 +68,9 @@ int wmain(int argc, wchar_t **argv) {
     bool relay = first < argc && std::wstring(argv[first]) == L"--relay";
     if (relay)
         ++first;
+    const bool named = first < argc && std::wstring(argv[first]) == L"--expect-named";
+    if (named)
+        ++first;
     bool change_default = first < argc && std::wstring(argv[first]) == L"--change-default";
     if (change_default)
         ++first;
@@ -84,9 +87,14 @@ int wmain(int argc, wchar_t **argv) {
     const BYTE *process_entry = native_entry(ntdll, "NtCreateUserProcess", abi);
     for (const char *name :
          {"NtCreateDirectoryObject", "NtCreateSection", "NtCreateMutant",
-          "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtMapViewOfSection",
-          "NtAllocateVirtualMemory", "NtCreateUserProcess", "NtSetInformationToken",
-          "NtSetSecurityObject", "NtOpenFile", "NtCreateFile"}) {
+          "NtCreateSymbolicLinkObject", "NtCreateNamedPipeFile", "NtCreateEvent",
+          "NtOpenFile", "NtCreateFile"}) {
+        if (!expected_entry(reinterpret_cast<const BYTE *>(GetProcAddress(ntdll, name)), named))
+            return 3;
+    }
+    for (const char *name :
+         {"NtMapViewOfSection", "NtAllocateVirtualMemory", "NtCreateUserProcess",
+          "NtSetInformationToken", "NtSetSecurityObject"}) {
         auto code = reinterpret_cast<const BYTE *>(GetProcAddress(ntdll, name));
         bool create = std::string(name) == "NtCreateUserProcess";
         if (abi == ImageAbi::arm64ec && create) {
@@ -120,7 +128,7 @@ int wmain(int argc, wchar_t **argv) {
         return 4;
     fprintf(stderr, "[bridge] clean=1 depth=%lu default=%ls\n", depth, text.c_str());
     if (relay)
-        fprintf(stderr, "[bridge-mode] relay=1 hooks=1\n");
+        fprintf(stderr, "[bridge-mode] relay=1 hooks=%d named=%d\n", named ? 9 : 1, named);
     wchar_t own_path[32768]{};
     if (depth && !GetModuleFileNameW(nullptr, own_path, _countof(own_path)))
         return 4;
@@ -129,6 +137,8 @@ int wmain(int argc, wchar_t **argv) {
     if (depth) {
         if (relay)
             command += L" --relay";
+        if (named)
+            command += L" --expect-named";
         if (suspended)
             command += L" --suspended";
         command += L" " + std::to_wstring(depth - 1);

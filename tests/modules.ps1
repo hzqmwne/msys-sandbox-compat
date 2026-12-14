@@ -52,8 +52,19 @@ Invoke-Case 'propagation-off' @('--propagation=off','--',$client,'1fbf') `
     @('hooks=1fbf','classification=msys agent=prepared')
 Invoke-Case 'module-auto-and-on' @('--modules=dll-placement:auto','--propagation=on','--',$client,'1fff') `
     @('hooks=1fff','classification=skipped agent=prepared')
-Invoke-Case 'nested-shim-explicit-policy' @('--modules=named-objects:on','--',$bridge,'--relay','1',$compat,
-    '--modules=named-objects:off','--',$client,'11e0') @('hooks=11e0')
+Invoke-Case 'native-named-auto' @('--modules=named-objects:auto','--',$bridge,'--relay','0',$client) `
+    @('relay=1 hooks=1 named=0','hooks=1fff')
+Invoke-Case 'native-named-off' @('--modules=named-objects:off','--',$bridge,'--relay','0',$client,'11e0') `
+    @('relay=1 hooks=1 named=0','hooks=11e0')
+Invoke-Case 'native-named-on' @('--modules=named-objects:on','--',$bridge,'--relay','--expect-named','0',$client) `
+    @('relay=1 hooks=9 named=1','hooks=1fff')
+Invoke-Case 'native-named-on-conpty' @('--conpty','--modules=named-objects:on','--',$bridge,
+    '--relay','--expect-named','0',$client) @('relay=1 hooks=9 named=1','hooks=1fff')
+Invoke-Case 'native-named-on-relay-off' @('--native-relay=off','--modules=named-objects:on',
+    '--',$bridge,'0',$client,'000') @('classification=native agent=skipped','hooks=000')
+Invoke-Case 'nested-shim-explicit-policy' @('--modules=named-objects:on','--',$bridge,'--relay',
+    '--expect-named','1',$compat,'--modules=named-objects:off','--',$client,'11e0') `
+    @('relay=1 hooks=9 named=1','nested launcher owns preparation','hooks=11e0')
 Invoke-Case 'event-dacl-parent' @($client,'1fff','--event-dacl') `
     @('EVENT-DACL runtime-root=1 default-denied=1')
 Invoke-Case 'named-objects-and-dacl-off' `
