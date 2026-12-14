@@ -14,8 +14,8 @@ struct LoaderHeapNode {
 
 namespace {
 
-constexpr uintptr_t window_begin = msys_heap_base;
-constexpr uintptr_t window_end = msys_heap_base + msys_heap_extent;
+constexpr uintptr_t window_begin = loader_window_base;
+constexpr uintptr_t window_end = msys_window_end;
 constexpr uintptr_t allocation_mask = 0xffff;
 constexpr uintptr_t page_bytes = 0x1000;
 constexpr size_t teb_process_id = 0x40;

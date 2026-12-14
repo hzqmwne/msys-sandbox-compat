@@ -8,14 +8,14 @@ namespace msys_sandbox_compat {
 uintptr_t allocate_agent_near(const NativeApi &api, HANDLE process, ImageAbi abi, uintptr_t ntdll,
                               SIZE_T bytes) {
     constexpr auto alignment = uintptr_t{0x10000};
-    constexpr auto end = msys_heap_base + msys_heap_extent;
+    constexpr auto end = msys_window_end;
     const auto extent = (bytes + alignment - 1) & ~(alignment - 1);
     const auto limit = abi == ImageAbi::x64 ? 0x70000000u : 0x5000000u;
     if (abi == ImageAbi::arm64ec && !api.allocate_ex)
         return 0;
     for (uintptr_t distance = 0x1000000; distance < limit && distance < ntdll; distance += 0x10000) {
         const auto base = (ntdll - distance) & ~(alignment - 1);
-        if (base < end && (base >= msys_heap_base || extent > msys_heap_base - base))
+        if (base < end && (base >= creation_window_base || extent > creation_window_base - base))
             continue;
         auto address = reinterpret_cast<void *>(base);
         SIZE_T size = extent;

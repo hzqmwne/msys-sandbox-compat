@@ -52,7 +52,7 @@ Write-TestJson (Join-Path $evidence 'runtime.json') @{
     Commit=$source; Host=[Environment]::OSVersion.Version.ToString()
     Architecture=$env:PROCESSOR_ARCHITECTURE; RunnerArchitecture=$env:RUNNER_ARCH
     GitTag=$tag; NativePsec=$contract; Lanes=$Lanes; RoundsPerLane=$Rounds; ThreadForks=$threadForks
-    CreationReservation='[8,64) GiB'; LoaderHeap='auto'; SerialLoader='auto'; NativeRelay=$true
+    CreationReservationRequested='[4,64) GiB'; LoaderHeapWindow='[8,64) GiB'; LoaderHeap='auto'; SerialLoader='auto'; NativeRelay=$true
     Files=@(Get-FileHash -LiteralPath $archive,$runtime.Dll,$runtime.Bash,$perl,$perlDll,$shim,$launcher,$bridge,$fixture |
         Select-Object -Property Path,Hash)
 }

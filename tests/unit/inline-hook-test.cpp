@@ -69,7 +69,7 @@ NTSTATUS NTAPI capture_creation(PHANDLE, PHANDLE, ACCESS_MASK, ACCESS_MASK, POBJ
         return status_success;
     }
     const auto &tail = attributes->entries[70];
-    const uintptr_t expected[]{msys_heap_base, msys_heap_extent};
+    const uintptr_t expected[]{0x100000000ULL, 0xf00000000ULL};
     create_attributes_pass &= attributes->bytes == original_list->bytes + sizeof(Attribute) &&
         !memcmp(attributes->entries, original_list->entries, 70 * sizeof(Attribute)) &&
         tail.type == memory_reserve && tail.size == sizeof(expected) && !tail.returned &&
@@ -114,14 +114,15 @@ NTSTATUS NTAPI capture_allocation(HANDLE, PVOID *address, ULONG_PTR, PSIZE_T, UL
 }
 
 void agent_window() {
+    static_assert(loader_window_base == 0x200000000ULL);
     NativeApi api{};
     api.allocate = capture_allocation;
-    constexpr auto end = msys_heap_base + msys_heap_extent;
+    constexpr auto end = 0x1000000000ULL;
     constexpr size_t distance = 0x1000000;
     // The first candidate crosses into the protected interval by one byte.
     const auto base = allocate_agent_near(api, current_process(), ImageAbi::x64,
-                                         msys_heap_base + distance - 0x10000, 0x10001);
-    check(base == attempted_base && base == msys_heap_base - 0x20000,
+                                         0x100000000ULL + distance - 0x10000, 0x10001);
+    check(base == attempted_base && base == 0x100000000ULL - 0x20000,
           "agent-image-skips-base-whose-tail-overlaps-window");
     const auto above = allocate_agent_near(api, current_process(), ImageAbi::x64,
                                           end + distance, 0x10001);

@@ -34,7 +34,7 @@ void *reserve_heap(const NativeApi &api, NativeBuffer &storage, void *attributes
         if (entries[index].type == process_memory_reserve)
             return attributes;
     auto range = reinterpret_cast<ReserveRange *>(entries + count + 1);
-    *range = {reinterpret_cast<void *>(msys_heap_base), msys_heap_extent};
+    *range = {reinterpret_cast<void *>(creation_window_base), msys_window_end - creation_window_base};
     entries[count] = {process_memory_reserve, sizeof(*range), range, nullptr};
     *total = bytes + sizeof(CreateAttribute);
     return total;
@@ -195,11 +195,11 @@ void prepare_exe_layout(AgentState &state, BYTE *peb, uintptr_t *saved_entry, ui
 }
 
 NTSTATUS release_heap_reservation(const NativeApi &api, HANDLE process, const AgentState &state) {
-    PVOID base = reinterpret_cast<void *>(msys_heap_base);
+    PVOID base = reinterpret_cast<void *>(creation_window_base);
     SIZE_T size = 0;
     const auto status = api.free(process, &base, &size, MEM_RELEASE);
     if (status >= 0)
-        agent_log(state, "released MSYS heap window", msys_heap_base);
+        agent_log(state, "released MSYS heap window", creation_window_base);
     return status;
 }
 

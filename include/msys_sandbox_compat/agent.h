@@ -40,10 +40,11 @@ struct ModulePolicy {
     uint32_t enabled() const { return (automatic | on) & ~off; }
 };
 
-// Both AMD64 runtimes place stacks, cygheap and userheap below mmap.
-// Keep that address window clear only through kernel process creation.
-constexpr uintptr_t msys_heap_base = 0x200000000ULL;
-constexpr size_t msys_heap_extent = 0x1000000000ULL - msys_heap_base;
+// Creation also protects preferred EXE addresses from initial stack placement.
+// Loader placeholders begin above the EXE range after image placement.
+constexpr uintptr_t creation_window_base = 0x100000000ULL;
+constexpr uintptr_t loader_window_base = 0x200000000ULL;
+constexpr uintptr_t msys_window_end = 0x1000000000ULL;
 
 struct AgentState;
 NTSTATUS create_with_policy(

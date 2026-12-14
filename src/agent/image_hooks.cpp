@@ -77,7 +77,7 @@ NTSTATUS map_view(AgentState &state, HANDLE section, HANDLE process, PVOID *base
     if (api.read(current_process(), base, &requested, sizeof(requested), nullptr) < 0)
         return map();
     if (requested) {
-        if (hold && requested < msys_heap_base + msys_heap_extent) {
+        if (hold && requested < msys_window_end) {
             const auto extent = view_extent(api, section, offset, size);
             handoff_loader_view(state, process, requested, extent);
         }
@@ -91,7 +91,7 @@ NTSTATUS map_view(AgentState &state, HANDLE section, HANDLE process, PVOID *base
         return map();
 
     const auto address = reinterpret_cast<uintptr_t>(preferred);
-    if (hold && address < msys_heap_base + msys_heap_extent) {
+    if (hold && address < msys_window_end) {
         const auto extent = view_extent(api, section, offset, size);
         handoff_loader_view(state, process, address, extent);
     }

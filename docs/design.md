@@ -20,15 +20,17 @@ The build uses the same PE reader as the host to verify the linked agent DLL. It
 
 The external sandbox launcher sets the policy. The shim reads its verified DLL from a PE resource. The development EXE reads it from its own directory. The optional `psec-run` tool creates PSEC test environments. The host and agent share core sources compiled under their respective CRT and stack constraints.
 
-The host starts the target with `CREATE_SUSPENDED`. Creation policies use the caller's inputs without opening the target EXE. The heap-window policy appends a temporary `[8,64) GiB` reservation. On `STATUS_CONFLICTING_ADDRESSES`, it retries once with its added reservation removed. It releases its own reservation before passing control back to the caller. Existing caller reservations keep their ownership. The process DACL policy uses explicit caller-supplied descriptors. The ARM64EC creation path can request one loader thread through the child process parameters.
+The host starts the target with `CREATE_SUSPENDED`. Creation policies use the caller's inputs without opening the target EXE. The heap-window policy appends a temporary `[4,64) GiB` reservation. On `STATUS_CONFLICTING_ADDRESSES`, it retries once with its added reservation removed. It releases its own reservation before passing control back to the caller. Existing caller reservations keep their ownership. The process DACL policy uses explicit caller-supplied descriptors. The ARM64EC creation path can request one loader thread through the child process parameters.
 
 With native relay enabled, the host prepares the target without scanning its imports. With native relay disabled, the host or parent agent reads the suspended EXE's image to decide whether it imports MSYS or Cygwin. A direct normal import naming `msys-2.0.dll` or `cygwin1.dll` selects the corresponding runtime. Each agent determines its own runtime as needed for its local compatibility modules.
 
 ## Initialization
 
-The parent selects the matching ABI and allocates the agent and the retained payloads in the target's address space outside `[8,64) GiB`. The child's first entry into `LdrInitializeThunk` runs its initialization, restores the original entry, and installs its local hooks. The child does not depend on the parent's mapping addresses.
+The parent selects the matching ABI and allocates the agent and the retained payloads in the target's address space outside `[4,64) GiB`. The child's first entry into `LdrInitializeThunk` runs its initialization, restores the original entry, and installs its local hooks. The child does not depend on the parent's mapping addresses.
 
 When EXE placement is enabled, the child gets its actual EXE base from its PEB. A matching path allows the parent to supply its actual EXE base as a one-time hint. Other fixed images can use the preferred base in their own PE header. A successful remap updates the PEB and startup entry. The original view stays available. A failed placement leaves the original execution view. The agent uses this rule for all creation types.
+
+When enabled, `loader-heap` reserves free regions in `[8,64) GiB` after EXE placement and before returning control to the original loader.
 
 ## DLL mapping
 

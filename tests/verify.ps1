@@ -29,7 +29,7 @@ function Invoke-Case([string]$Name,[string]$Program,[string[]]$Arguments,[int]$E
     $pass=($result.ExitCode -eq $Expected -and !$diagnosticFailure -and (!$Match -or $out -match $Match))
     if($CheckHeapHandoff){
         $firstChild = $err.IndexOf('[agent] prepared child agent', [StringComparison]::Ordinal)
-        $release = '(?m)^\[agent\] released MSYS heap window 0000000200000000\r?$'
+        $release = '(?m)^\[agent\] released MSYS heap window 0000000100000000\r?$'
         # The launcher releases the root reservation before resuming it. A
         # descendant's reservation is released after the child agent is prepared.
         $pass = $pass -and $firstChild -ge 0 -and
