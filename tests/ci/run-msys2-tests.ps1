@@ -13,7 +13,11 @@ $package = (Resolve-Path -LiteralPath $PackageDirectory).Path
 $binaries = (Resolve-Path -LiteralPath $BinaryDirectory).Path
 $suite = (Resolve-Path -LiteralPath $SuiteDirectory).Path
 $runtime = Get-TestRuntime $RuntimeRoot
-$state = New-TestWorkDirectory 'msys2-tests' $WorkDirectory
+$state = if ($Mode -eq 'Psec') {
+    New-Msys2PsecState $runtime.Root 'msys2-tests'
+} else {
+    New-TestWorkDirectory 'msys2-tests' $WorkDirectory
+}
 $testSuite = Join-Path $state 'suite'
 New-Item -ItemType Directory -Force $testSuite,$EvidenceDirectory | Out-Null
 Get-ChildItem -LiteralPath $suite -Force | Where-Object Name -notin '.git','.github' |
@@ -38,7 +42,7 @@ if ($Mode -eq 'Psec') {
                 else { Join-Path $package 'bin/psec-run.exe' }
     $policy = Join-Path $state 'policy.json'
     Write-TestJson $policy @{filesystem=@{readonlyPaths=@($env:SystemRoot,$runtime.Root,$package);
-        readwritePaths=@($state)}}
+        readwritePaths=@((Split-Path -Parent $state))}}
     $contract = Get-TestPsecContract $launcher $WorkDirectory
     $prefix = @("--policy=$policy","--psec-version=$contract",'--log-level=info','--')
 } else {

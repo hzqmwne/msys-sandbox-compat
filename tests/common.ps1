@@ -36,6 +36,14 @@ function New-TestWorkDirectory([string]$Name, [string]$Parent) {
     return $state
 }
 
+# Keep absolute workload paths inside MSYS2. Only this case's private parent is writable.
+function New-Msys2PsecState([string]$RuntimeRoot, [string]$Name) {
+    $parent = Join-Path $RuntimeRoot ('psec-' + [guid]::NewGuid().ToString('N'))
+    $state = Join-Path $parent $Name
+    New-Item -ItemType Directory -Path $parent,$state,"$state/tmp","$state/home" | Out-Null
+    return $state
+}
+
 # Shared process setup for the isolation integration suites.
 function New-TestProcessInfo([string]$Program, [string[]]$Arguments, [string]$WorkingDirectory) {
     $info = [Diagnostics.ProcessStartInfo]::new($Program)
