@@ -79,9 +79,23 @@ ctest --test-dir build --output-on-failure
 .\tests\appcontainer.ps1 -RuntimeRoot 'C:\msys64'
 ```
 
+## Windows CI 与发版预检
+
+推送到 main 和以 main 为目标的 PR 在 Windows Server 2025 上构建 Release 候选包，执行快速矩阵，包括 Git for Windows 共存和 Arm fork 短测。长测从 **Windows qualification** 手动运行。
+
+| 套件 | 覆盖范围 |
+| --- | --- |
+| `release-preflight` | 快速检查、Git 测试、下列 MSYS2 分组、Arm m4 构建，以及 8 分片 × 4 路 × 96 轮 Arm fork 压测，每轮 20 次线程 fork |
+| `msys2-relaxed` / `msys2-relaxed-full` | Arm 一次性安装，PSEC 1.1 允许运行时写入、宿主回环和出站访问。分别独立执行 17 组或按上游原始顺序执行。独立执行还记录符号链接夹具的失败位置。 |
+| `msys2-policy` / `msys2-paths` | 逐项对照授权，包括带与不带 shim 的原生目录遍历与切换目录 |
+| `all` / `upstream-msys2` | 完整扩展验收或仅上游套件。顺序套件失败后会停止后续分组。 |
+| `git-release` / `msys2-build` / `fork-soak` | 分别运行 Git、m4 或可调规模的 fork 压测 |
+
+预检要求两种宿主的 toolchain、rust、cmake、autotools、golang、fortran、ruby、perl、nodejs、ada、makepkg、libtool 和 gettext 全部通过，Arm 另加 tools。Arm 的 PSEC 使用独立可写安装和宿主回环，不开放一般出站访问。完整套件另测 Python 依赖、runtime 符号链接与 keyring 刷新。请单独检查这些结果，预检通过只覆盖所选分组。
+
 ## 手动运行 Windows 检查
 
-工作流进入默认分支后，在仓库目录中按需执行以下任一命令。将 `main` 换成要测试的分支或标签。两种检查都会从所选版本构建候选包。
+在仓库目录中按需执行以下任一命令。将 `main` 换成要测试的分支或标签。两种检查都会从所选版本构建候选包。
 
 ```powershell
 gh workflow run windows-qualification.yml --ref main -f suite=msys2-diagnostics
@@ -117,9 +131,9 @@ Arm 任务另外运行四个本地套接字探针，包括 Python 的 socketpair
 
 ## 发布验证
 
-Windows 发布工作流在 `windows-2025` 上构建 Release，运行七项定向 CTest，并将 CMake 的 `Runtime` 组件打包。ZIP 内含两个独立程序、项目许可证和第三方许可声明。使用和设计文档在仓库中查阅。工作流在解压后检查文件清单并验证两个程序。手动触发会将发布文件和 `SHA256SUMS.txt` 上传为 Actions 产物。推送版本标签时，后续任务核对产物校验和，然后带附件直接公开发布 GitHub Release。 [Windows 发布工作流](https://github.com/hzqmwne/msys-sandbox-compat/blob/main/.github/workflows/release.yml)
+手动运行 [Windows release](https://github.com/hzqmwne/msys-sandbox-compat/blob/main/.github/workflows/release.yml) 仅预演打包。推送版本标签后优先复用同一提交已通过且产物未过期的 `release-preflight`。没有可用产物时重新构建两个包并要求快速矩阵通过。查询失败或完整性检查出错会停止发布。工作流校验六个文件的名称和 SHA-256，再将文件与校验清单一起上传。
 
-原生 PSEC 回归和 fork 压测在支持原生 PSEC 的 Windows 11 x64 宿主上进行。托管发布工作流使用普通令牌验证解压包。如需复现 v0.1.0 解压包的原生 PSEC 对照，先核对校验和，再运行以下命令。
+历史 x64 原生 PSEC 回归和 fork 压测在支持原生 PSEC 的 Windows 11 x64 宿主上进行。托管发布工作流使用普通令牌验证解压包。如需复现 v0.1.0 解压包的原生 PSEC 对照，先核对校验和，再运行以下命令。
 
 ```powershell
 .\tests\release.ps1 -PackageDirectory PATH_TO_EXTRACTED_ZIP -Version 0.1.0 -Psec

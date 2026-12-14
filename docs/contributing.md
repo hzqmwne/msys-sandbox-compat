@@ -10,6 +10,8 @@ English is the default language, and the matching Simplified Chinese pages are u
 
 Use repository or upstream material that readers can access when linking to evidence or reproduction instructions. Build outputs belong under `build`, with the install layout under `build/package`. A clean checkout must build independently.
 
+Exercise changed PowerShell scripts in Windows PowerShell 5.1 and PowerShell 7. Save scripts and policy JSON as UTF-8 without a BOM. Use [the policy guide](policy.md) to separate workload requirements from compatibility regressions.
+
 Run the [relevant regressions](testing.md) for the change. Use the full matrix for cross-cutting runtime changes and release qualification. For documentation changes, check links and command examples. Exercise access-denied controls alongside the workloads they protect. Check installation integrity when deployment behavior changes or when there is evidence of unexpected file changes.
 
 Keep commits focused on changes that can be understood and verified independently. Leave machine-specific policies, generated output, and local research out of commits.

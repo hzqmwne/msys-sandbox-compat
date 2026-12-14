@@ -6,6 +6,9 @@ The [compatibility matrix](docs/compatibility.md) records where the changes have
 
 ## Unreleased
 
+- Ship x64 and ARM64 packages with all three agents. Move x64 instruction relocation from MinHook-derived code to Microsoft Detours and add ARM64 support.
+- Warn about unknown PSEC policy fields on stderr and retain validation of known values. See the [policy guide](docs/policy.md).
+
 The [v0.2.0 release notes](docs/release-notes/v0.2.0.md) summarize the changes since v0.1.2, including Windows on Arm packages, mixed-architecture relay, loader layout, and release verification.
 
 - Fix Bash startup and pipelines in plain AppContainer by using the package-local namespace for matching MSYS pipes. MSYS2 and Git Bash passed the x64 smoke test and simultaneous use of the same runtime files inside and outside the container. [Compatibility](docs/compatibility.md#plain-appcontainer)

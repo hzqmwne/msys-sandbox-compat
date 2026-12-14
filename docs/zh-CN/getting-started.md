@@ -2,7 +2,7 @@
 
 ## 构建
 
-在 Windows AMD64 上，用 Windows PowerShell 5 或 PowerShell 7 运行构建脚本。构建需要 Visual Studio C++ AMD64 工具和 Windows SDK。
+在 Windows AMD64 上，用 Windows PowerShell 5.1 或 PowerShell 7 运行构建脚本。构建需要 Visual Studio C++ AMD64 工具和 Windows SDK。
 
 ```powershell
 .\build.ps1
@@ -11,7 +11,9 @@
 .\build.ps1 -Tests  # 包含开发工具、测试程序和夹具
 ```
 
-CMake 缓存、中间文件和二进制都在 `build`。构建保留开发 EXE/DLL，并把通过校验的 agent DLL 嵌入 `msys-sandbox-compat-shim.exe`。`-Install` 将单文件 shim、公开文档和许可整理到 `build/package`。`-Tools` 构建 `build/tools/psec-run.exe`。同时指定 `-Tools -Install` 时，`build/package/bin` 包含发布 ZIP 中的两个独立程序。`-Tests` 为回归构建启动器和 `build/tests/bin` 下的夹具。手动 CMake 对应 `-DMSYS_SANDBOX_COMPAT_BUILD_TOOLS=ON` 和 `-DBUILD_TESTING=ON`，二者默认关闭。
+CMake 缓存、中间文件和二进制都在 `build`。构建保留开发 EXE/DLL，默认只把当前构建架构通过校验的 agent DLL 嵌入 `msys-sandbox-compat-shim.exe`。`-Install` 将单文件 shim和许可整理到 `build/package`。`-Tools` 构建 `build/tools/psec-run.exe`。同时指定 `-Tools -Install` 时，`build/package/bin` 包含发布 ZIP 中的两个独立程序。`-Tests` 为回归构建启动器和 `build/tests/bin` 下的夹具。手动 CMake 对应 `-DMSYS_SANDBOX_COMPAT_BUILD_TOOLS=ON` 和 `-DBUILD_TESTING=ON`，二者默认关闭。
+
+发行 CI 通过 `MSYS_SANDBOX_COMPAT_AGENT_SET` 在每个宿主程序中嵌入三种架构的 agent。
 
 ## 示例入口
 
@@ -44,6 +46,8 @@ msys-sandbox-compat-shim.exe [OPTIONS] -- COMMAND [ARGUMENTS...]
 msys-sandbox-compat-shim.exe -h | --help
 msys-sandbox-compat-shim.exe -V | --version
 ```
+
+按 Windows 宿主架构选择 x64 或 ARM64 发行包。配置示例、版本选择和未知字段警告见 [PSEC 策略指南](policy.md)。
 
 `psec-run.exe` 根据包含 MXC 风格的文件、枚举和直接网络规则的策略，创建原生 PSEC 1.0 或 1.1 环境。用 `--policy=FILE` 指定策略，把目标命令放在 `--` 后。相对可执行文件路径按工作目录解析，裸命令名使用 Windows 可执行文件搜索。
 

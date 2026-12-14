@@ -11,7 +11,7 @@ On Windows x64, use Windows PowerShell 5.1 or PowerShell 7 with the Visual Studi
 .\build.ps1 -Tests
 ```
 
-Build output, intermediate files, and the CMake cache go under `build`. The build keeps the development EXE and DLL and embeds a verified copy of the agent in `msys-sandbox-compat-shim.exe`. `-Install` stages the single EXE, public documentation, and license notices under `build/package`.
+The local build stores the cache and binaries under `build` and embeds the verified agent for the build architecture. `-Install` stages the executable, documentation and licenses under `build/package`. Release CI uses `MSYS_SANDBOX_COMPAT_AGENT_SET` to embed all three agents in each host executable.
 
 `-Tools` builds `build/tools/psec-run.exe`. Combine `-Tools -Install` to put both standalone executables in `build/package/bin`, as in the release ZIP. `-Tests` builds the launcher for the regression suites and adds the fixtures under `build/tests/bin`. The equivalent CMake options are `MSYS_SANDBOX_COMPAT_BUILD_TOOLS` and `BUILD_TESTING`. Both default to off.
 
@@ -46,6 +46,8 @@ msys-sandbox-compat-shim.exe [OPTIONS] -- COMMAND [ARGUMENTS...]
 msys-sandbox-compat-shim.exe -h | --help
 msys-sandbox-compat-shim.exe -V | --version
 ```
+
+Choose the x64 or ARM64 package for the Windows host. See the [PSEC policy guide](policy.md) for examples, version selection and unknown-field warnings.
 
 `psec-run.exe` creates a native PSEC 1.0 or 1.1 environment from a policy with MXC-style filesystem, enumeration, and direct network rules. Pass the policy with `--policy=FILE` and put the target command after `--`. Relative executable paths resolve from the working directory, and bare command names use Windows executable search.
 

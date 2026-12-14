@@ -1,5 +1,7 @@
 # 贡献约定
 
+修改 PowerShell 脚本后在 Windows PowerShell 5.1 和 PowerShell 7 中分别验证。脚本和策略 JSON 使用无 BOM 的 UTF-8。参考[策略指南](policy.md)区分负载授权需求与兼容性回归。
+
 生产代码位于 `src/core`、`src/host`、`src/agent` 和内部头文件目录 `include/msys_sandbox_compat`。可选 PSEC 工具位于 `tools/psec-run`。测试脚本在 `tests`，夹具在 `tests/fixtures`，独立单测在 `tests/unit`。
 
 优先使用直接控制流和已有类型。宿主与 agent 使用不同选项编译共享代码。早期 agent 无 CRT、普通导入或 `DllMain`，二级线程上运行时使用 MSYS 管理的栈。

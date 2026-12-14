@@ -6,7 +6,7 @@ The standalone shim runs with a normal token or an existing restricted token. Us
 |---|---|
 | MSYS processes | The shim uses the original EXE and `msys-2.0.dll`. Fork, exec, pipes, signals, and fork from a secondary thread passed regression and stress runs in the tested configurations |
 | Process chains | Tests cover a native root, explicit re-entry through the shim, one or three native intermediaries, and a caller that requests a suspended child |
-| Native relay | The default relay installs only the process creation hook in native processes. It covers AMD64 and WoW64 roots and intermediaries, including mixed chains that return to AMD64 MSYS. Both deliverables are AMD64. Use `--native-relay=off` to disable relay |
+| Native relay | The default relay installs only the process creation hook in native processes. It covers AMD64 and WoW64 roots and intermediaries, including mixed chains that return to AMD64 MSYS. On Windows on Arm the packaged ARM64 shim also supports x64 Bash through a native ARM64 intermediary. Use `--native-relay=off` to disable relay |
 | Runtime-loaded images | EXE recognition uses the direct import table. Eligible DLLs are handled when first mapped |
 | Terminals | An existing Windows Terminal tab can host the shim. Interactive suites passed with PSEC and both fixed non-AppContainer tokens. The nested PSEC ConPTY probe covers resize, cursor inheritance, and preservation of the outer screen after exit |
 | Standard streams | Traditional `cmd` keeps file, pipe, and `NUL` redirection per stream. All eight combinations were checked with MSYS2 and Git for Windows for `isatty`, stream destinations, and `/dev/tty`. `--terminal=inherit` passes handles directly, as does auto mode when all three streams are redirected. [ADR-0014](decisions/0014-conpty-preserve-redirected-stdio.md) |
@@ -29,6 +29,12 @@ Windows chooses the base for DLLs marked `DYNAMIC_BASE`. The official MSYS2 `msy
 The shim depends on AMD64 ntdll syscall entry points, Windows Native APIs, and the internal MSYS address layout. Temporary heap-window reservation and release were validated on Windows 11 x64 build `26300.9974` with Git for Windows MSYS `3.6.10`. Older Windows versions need their own validation of the import slot, runtime layout, and `PS_ATTRIBUTE_MEMORY_RESERVE` path.
 
 In the tested Windows Terminal Git Bash session, typing immediately after a resize occasionally dropped the first character. The resize regression checks that the inner window receives the resize.
+
+## Windows on Arm and terminal observations
+
+Choose the package by host architecture. An [Arm PSEC run](https://github.com/hzqmwne/msys-sandbox-compat/actions/runs/49280193173) completed 3,072 fork rounds and built and ran the MSYS2 m4 package with the shim. The raw m4 control exited with an access violation. Other groups in that run failed. See the [policy guide](policy.md) for directory and networking comparisons.
+
+In fixed-size console tests with unmodified Bash, rapid Tab, Ctrl+D, UTF-8 input and editing keys could leave an interrupt pending or part of a character on the following line. This also occurred without the shim. Record the input order and window size separately when reporting a resize-related failure.
 
 ## Plain AppContainer
 
@@ -74,4 +80,4 @@ Windows associates the shared image section with the file stream. Reopening the 
 
 A Cygwin mailing list proposal suggested storing `wincap` in process-private storage initialized by the fork child. The MSYS2 proposal checks that the pointer falls inside the current process's image while keeping the field shared. This is upstream work. [Cygwin patch discussion](https://www.mail-archive.com/cygwin-patches@cygwin.com/msg13326.html) · [MSYS2 PR #403](https://github.com/msys2/msys2-runtime/pull/403)
 
-Winsock's event table and slot numbering need to share the scope of the mutex that protects them and the matching MSYS object directory in the AppContainer. A Git for Windows proposal moves this state to named shared memory. The separate-file and whole-image-section variants were local experiments. Socket inheritance, event notification, and isolation across AppContainers still need validation. [Git for Windows PR #148](https://github.com/git-for-windows/msys2-runtime/pull/148)
+Winsock's event table and slot numbering need to share the scope of the mutex that protects them and the matching MSYS object directory in the AppContainer. The merged Git for Windows change moves this state to named shared memory. The separate-file and whole-image-section variants were local experiments. Socket inheritance, event notification, and isolation across AppContainers still need validation. [Git for Windows PR #148](https://github.com/git-for-windows/msys2-runtime/pull/148)

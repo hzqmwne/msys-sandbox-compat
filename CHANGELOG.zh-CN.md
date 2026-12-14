@@ -6,6 +6,9 @@
 
 ## 未发布
 
+- 提供内置三种 agent 的 x64 与 ARM64 发行包。x64 指令重定位由基于 MinHook 的实现迁移至 Microsoft Detours，新增 ARM64 支持。
+- 对未知 PSEC 策略字段在 stderr 提示警告，继续校验已知字段的值。见[策略指南](docs/zh-CN/policy.md)。
+
 [v0.2.0 发行说明](docs/release-notes/v0.2.0.md)汇总了自 v0.1.2 以来的变更，包括 Windows on Arm 发行包、混合架构接力、加载器地址布局和发行验收。
 
 - 将普通 AppContainer 中匹配的 MSYS 管道定向到当前包的本地命名空间，修复 Bash 启动和管道。MSYS2 和 Git Bash 在 x64 上通过冒烟及容器内外使用同一份运行时文件的并行测试。[兼容范围](docs/zh-CN/compatibility.md#普通-appcontainer)

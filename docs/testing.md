@@ -72,9 +72,23 @@ Run from an interactive Windows user session after building with `-Tests`. The s
 .\tests\appcontainer.ps1 -RuntimeRoot 'C:\msys64'
 ```
 
+## Windows CI and qualification
+
+Pushes to main and pull requests targeting main build Release candidates on Windows Server 2025 and run the fast matrix, including Git for Windows coexistence and a short Arm fork test. Use **Windows qualification** for longer runs.
+
+| Suite | Coverage |
+| --- | --- |
+| `release-preflight` | Fast checks, Git tests, the MSYS2 groups below, the Arm m4 build and 8 shards × 4 lanes × 96 rounds of Arm fork testing with 20 secondary-thread forks per round |
+| `msys2-relaxed` / `msys2-relaxed-full` | A disposable Windows on Arm installation with PSEC 1.1, writable runtime, host loopback and outbound access. Run 17 groups independently or in upstream order. The independent run records symlink fixture failures. |
+| `msys2-policy` / `msys2-paths` | Compare grants separately, including native directory traversal and current-directory changes with and without the shim |
+| `all` / `upstream-msys2` | Full qualification with extended workloads or the upstream suite alone. A failure in the sequential suite stops later groups. |
+| `git-release` / `msys2-build` / `fork-soak` | Run Git, m4 or configurable fork stress separately |
+
+Preflight requires toolchain, rust, cmake, autotools, golang, fortran, ruby, perl, nodejs, ada, makepkg, libtool and gettext on both runners, plus tools on Arm. Each group must pass. Arm uses a dedicated writable installation and host loopback without general outbound access in PSEC. The full suites also exercise Python dependencies, runtime symlinks and keyring refresh. Inspect their results separately. A passing preflight covers only the selected groups.
+
 ## Manual Windows checks
 
-Once the workflows are on the default branch, run either command from the repository. Replace `main` with the branch or tag to test. Both runs build candidate packages from the selected ref.
+Run either command from the repository. Replace `main` with the branch or tag to test. Both runs build candidate packages from the selected ref.
 
 ```powershell
 gh workflow run windows-qualification.yml --ref main -f suite=msys2-diagnostics
@@ -110,9 +124,9 @@ Run **Windows runtime checks** without inputs. Both jobs use x64 Windows Server 
 
 ## Release verification
 
-The Windows release workflow runs on `windows-2025`. It builds Release, runs seven selected CTest cases, and packages the CMake `Runtime` component. The ZIP contains both standalone executables, the project license, and the third-party license notices. The repository hosts the usage and design documentation. The workflow checks the file list and both executables after extraction. A manual run uploads the release files and `SHA256SUMS.txt` as an Actions artifact. On a version tag push, a second job verifies the artifact checksums and publishes the GitHub Release with those files attached. [Windows release workflow](https://github.com/hzqmwne/msys-sandbox-compat/blob/main/.github/workflows/release.yml)
+A manual [Windows release](https://github.com/hzqmwne/msys-sandbox-compat/blob/main/.github/workflows/release.yml) run stages a rehearsal without publishing. A version tag prefers a successful, unexpired `release-preflight` artifact for the same commit. Without one it builds both packages and requires the fast matrix. Lookup errors and failed integrity checks stop publication. The workflow verifies the six filenames and their SHA-256 checksums before attaching the files and checksum manifest to the release.
 
-Native PSEC regression and fork stress run on a Windows 11 x64 host that supports native PSEC. The hosted release workflow exercises the extracted package with an ordinary token. To reproduce the separate v0.1.0 package comparison under PSEC, verify its checksums and run these commands.
+The historical x64 PSEC regression and fork tests ran on a Windows 11 x64 host that supports native PSEC. The hosted release workflow exercises the extracted package with an ordinary token. To reproduce the separate v0.1.0 package comparison under PSEC, verify its checksums and run these commands.
 
 ```powershell
 .\tests\release.ps1 -PackageDirectory PATH_TO_EXTRACTED_ZIP -Version 0.1.0 -Psec

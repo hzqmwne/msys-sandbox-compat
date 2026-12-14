@@ -11,7 +11,7 @@
 | 原生根显式调用兼容入口 | 已由公开作用范围测试验证 |
 | MSYS 原生后代调用兼容入口启动原生目标 | 关闭 relay 的作用范围对照通过，原生目标继承既有 token 默认 DACL |
 | MSYS 创建原生中间程序后显式回入 MSYS | 一层/三层原生桥接后 Bash、Perl、线程中 fork、管道与退出码通过回归 |
-| 原生中间程序直接创建 MSYS | 默认 relay 覆盖 AMD64 和 WoW64 原生首进程及中间进程，支持两种位数交替后返回 AMD64 MSYS。配套宿主与 agent 继续使用 AMD64 产物 |
+| 原生中间程序直接创建 MSYS | 默认 relay 覆盖 AMD64 和 WoW64 原生首进程及中间进程，支持两种位数交替后返回 AMD64 MSYS。Windows on Arm 的 ARM64 发行包也支持 x64 Bash 经原生 ARM64 中间程序再次启动 x64 Bash |
 | relay 的原生根、显式嵌套入口及挂起创建 | 受测 PSEC 和两种固定令牌均通过；仅创建入口被修改，保留退出码与挂起状态 |
 | 运行中新出现的 EXE/DLL | EXE 按直接导入识别，符合映射条件的 DLL 在首次映射时处理 |
 | ConPTY | 支持从已有 Windows Terminal 标签页正常启动。compat 通过系统 API 创建内层，外层继续由原终端管理。PSEC 和两种固定非 AppContainer 受限令牌通过交互回归。PSEC 双层 ConPTY 探针覆盖尺寸跟随、光标继承及退出后保留外层内容 |
@@ -51,6 +51,12 @@ relay 覆盖经 AMD64 原生 `NtCreateUserProcess` 入口创建的后代，含�
 
 测试策略保留安装目录只读和 canary 拒绝边界。项目不创建普通非隔离回退路径，也不通过改写安装目录 ACL 来解决 IPC 授权问题。识别范围与沙箱策略是不同职责；命中 MSYS 不会自动取得额外文件写权限。
 
+## Windows on Arm 与终端实测
+
+按宿主架构选择发行包。[一次 Arm PSEC 回测](https://github.com/hzqmwne/msys-sandbox-compat/actions/runs/49280193173)完成 3,072 轮 fork，并在 shim 下成功构建和运行 MSYS2 的 m4 包。m4 裸跑对照因访问冲突退出。同轮其他组仍有失败。目录和网络对照见[策略指南](policy.md)。
+
+固定窗口尺寸时，快速交错输入 Tab、Ctrl+D、UTF-8 字符和编辑键，曾出现首次中断未生效或下一行残留部分字符。裸跑 Bash 也能复现。报告窗口缩放相关问题时，请分别记录输入顺序和窗口尺寸。
+
 ## 普通 AppContainer
 
 在 Windows 11 x64 `26300.9974` 的交互式用户会话中，MSYS2 和 Git for Windows 的 MSYS 3.6.12 均通过[普通 AppContainer 冒烟测试](testing.md#普通-appcontainer-冒烟测试)。测试使用无额外 capability 的 profile 和继承的管道标准流，验证 Bash 启动、fork 管道、exec、允许文件写入、子进程令牌和拒绝文件访问。
@@ -89,4 +95,4 @@ Windows 按文件流维护映像节的共享状态。重新打开同一个文件
 
 运行时可将 `wincap` 保存在进程私有、fork 时由子进程自行初始化的存储中。2026 年 11 月 9 日的 Cygwin 邮件补丁曾提出这一改法。MSYS2 的另一份提案检查指针是否落在本进程的映像内，仍保留共享字段。截至 2026 年 11 月 19 日，该 PR 尚未合并。[Cygwin 邮件补丁](https://www.mail-archive.com/cygwin-patches@cygwin.com/msg13326.html) · [MSYS2 PR #403](https://github.com/msys2/msys2-runtime/pull/403)
 
-Winsock 事件表和编号分配需要在同一 AppContainer 的对应 MSYS 对象目录内共享，并和保护其槽位的互斥对象使用同一命名空间。Git for Windows 的上游提案把这些数据移到命名共享内存。独立文件和关闭整个映像节共享均只用于本机对照。套接字继承、事件通知和跨 AppContainer 隔离仍待验证。[Git for Windows PR #148](https://github.com/git-for-windows/msys2-runtime/pull/148)
+Winsock 事件表和编号分配需要在同一 AppContainer 的对应 MSYS 对象目录内共享，并和保护其槽位的互斥对象使用同一命名空间。Git for Windows 已合并的修复把这些数据移到命名共享内存。独立文件和关闭整个映像节共享均只用于本机对照。套接字继承、事件通知和跨 AppContainer 隔离仍待验证。[Git for Windows PR #148](https://github.com/git-for-windows/msys2-runtime/pull/148)

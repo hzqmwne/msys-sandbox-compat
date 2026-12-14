@@ -6,6 +6,7 @@ English | [简体中文](zh-CN/README.md)
 |---|---|
 | [Getting started](getting-started.md) | Build, run, and configure the shim |
 | [Compatibility](compatibility.md) | Tested configurations and known limits |
+| [PSEC policy guide](policy.md) | Shared MXC fields, workspaces, networking, and troubleshooting |
 | [MXC ProcessContainer](mxc-compatibility.md) | Tested command, comparison with upstream work, and remaining gaps |
 | [Design](design.md) | Image layout, process propagation, object access, and ConPTY |
 | [Testing](testing.md) | Regression suites, fixtures, and baselines |
