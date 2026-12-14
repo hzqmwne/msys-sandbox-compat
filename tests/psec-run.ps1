@@ -41,6 +41,73 @@ if ($fileLog.ExitCode -ne 37 -or $fileLog.Output -cne $baseline.Output -or $file
 }
 Write-Output 'PSEC-LOG-PASS: default stream transparency, stderr diagnostics, and append-only file diagnostics'
 
+$extraPolicy = Join-Path $state 'extra.json'
+$extraArg = "--policy=$extraPolicy"
+$extra = @{
+    extension=@{ignoredValue='do-not-print'}
+    "line`nbreak"=$true
+    filesystem=@{readonlyPaths=@($env:SystemRoot,$fixtures,$allowed); unknown=$denied}
+    processContainer=@{filesystem=@{unexpected=$true}}
+    network=@{
+        ingress=@{extra=$true}
+        egress=@{allow=@(@{unrecognized=$true},@{ports=@(@{typo=443})},@{to=@(@{typo='invalid'})})}
+    }
+}
+Write-TestJson $extraPolicy $extra 9
+$fields = @('policy.extension','policy.line\nbreak','policy.filesystem.unknown',
+    'policy.processContainer.filesystem.unexpected','policy.network.ingress.extra',
+    'policy.network.egress.allow[0].unrecognized','policy.network.egress.allow[1].ports[0].typo',
+    'policy.network.egress.allow[2].to[0].typo')
+foreach ($withLog in $false,$true) {
+    $options = @($extraArg)
+    if ($withLog) { $options += $logOptions }
+    $result = Invoke-TestProcess (New-TestProcessInfo $launcher ($options + $command) $state)
+    $lines = @($result.Error.TrimEnd() -split '\r?\n')
+    if ($result.ExitCode -ne 37 -or $result.Output -cne $baseline.Output -or $lines.Count -ne $fields.Count) {
+        throw "Unexpected policy warning results: $($result | Out-String)"
+    }
+    foreach ($field in $fields) {
+        if ($lines -cnotcontains "[PSEC warning] ignoring unknown field $field") {
+            throw "Missing policy warning for $field"
+        }
+    }
+}
+
+# The existing incompatibility with host loopback distinguishes a retained
+# endpoint rule from a skipped unknown-only item before PSEC initialization.
+$extra.network.ingress = @{hostLoopback='allow'}
+$validate = @($extraArg,'--log-level=error') + $command
+Write-TestJson $extraPolicy $extra 9
+$result = Invoke-TestProcess (New-TestProcessInfo $launcher $validate $state)
+if ($result.ExitCode -ne 37 -and !($result.ExitCode -eq 1 -and
+    $result.Error -match 'requested PSEC contract is unavailable|PSEC network ingress unavailable')) {
+    throw "Unknown-only entries must not become wildcard rules: $($result | Out-String)"
+}
+$extra.network.egress.allow += @{ports=@(@{protocol='tcp';port=443;extension=1});extension=2}
+Write-TestJson $extraPolicy $extra 9
+$result = Invoke-TestProcess (New-TestProcessInfo $launcher $validate $state)
+if ($result.ExitCode -ne 1 -or $result.Output -or
+    $result.Error -notmatch 'allow\[3\]\.extension' -or
+    $result.Error -notmatch 'allow\[3\]\.ports\[0\]\.extension' -or
+    $result.Error -notmatch 'cannot be combined with egress rules') {
+    throw "A mixed endpoint rule must retain known fields: $($result | Out-String)"
+}
+$extra.network.egress.allow = @(@{})
+Write-TestJson $extraPolicy $extra 9
+$result = Invoke-TestProcess (New-TestProcessInfo $launcher $validate $state)
+if ($result.ExitCode -ne 1 -or $result.Error -notmatch 'cannot be combined with egress rules') {
+    throw 'An explicitly empty endpoint rule must retain its original meaning'
+}
+$extra.network.egress.allow = @(@{ports=@(@{port=65536;extension='ignored'})})
+Write-TestJson $extraPolicy $extra 9
+$result = Invoke-TestProcess (New-TestProcessInfo $launcher $validate $state)
+if ($result.ExitCode -ne 1 -or $result.Output -or
+    $result.Error -notmatch 'allow\[0\]\.ports\[0\]\.extension' -or
+    $result.Error -notmatch 'network port must be an integer') {
+    throw "Known port validation must remain strict: $($result | Out-String)"
+}
+Write-Output 'PSEC-FIELDS-PASS: unknown fields warned on stderr, known fields validated'
+
 $captureArgs = @($policyArg,"--psec-trace=$(Split-Path -Leaf $etl)") + $command
 $captured = Invoke-TestProcess (New-TestProcessInfo $launcher $captureArgs $state)
 if ($captured.ExitCode -eq 1 -and !$captured.Output -and !(Test-Path -LiteralPath $etl) -and

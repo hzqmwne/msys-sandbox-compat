@@ -6,6 +6,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <charconv>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
 #include <initializer_list>
@@ -23,12 +24,23 @@ inline void require(bool condition, const std::string &error) {
         throw std::runtime_error(error);
 }
 
-inline void fields(const Json &object, const std::string &path,
+// An explicitly empty object keeps its existing meaning. A nonempty rule
+// with no recognized fields must never turn into a wildcard.
+inline bool fields(const Json &object, const std::string &path,
                    std::initializer_list<std::string_view> allowed) {
     require(object.is_object(), path + " must be an object");
-    for (auto field = object.begin(); field != object.end(); ++field)
-        require(std::find(allowed.begin(), allowed.end(), field.key()) != allowed.end(),
-                "unsupported policy field " + path + "." + field.key());
+    bool recognized = object.empty();
+    for (auto field = object.begin(); field != object.end(); ++field) {
+        if (std::find(allowed.begin(), allowed.end(), field.key()) != allowed.end()) {
+            recognized = true;
+            continue;
+        }
+        // Policy warnings always go to stderr. Escape control characters in keys.
+        const auto name = Json(field.key()).dump(-1, ' ', true);
+        std::fprintf(stderr, "[PSEC warning] ignoring unknown field %s.%s\n",
+                     path.c_str(), name.substr(1, name.size() - 2).c_str());
+    }
+    return recognized;
 }
 
 inline Json object_at(const Json &object, const char *key) {
@@ -50,11 +62,14 @@ inline Action action(const Json &object, const char *key, const char *path) {
     return value == "allow" ? wire::FilterAction_allow : wire::FilterAction_deny;
 }
 
-inline auto destinations(flatbuffers::FlatBufferBuilder &buffer, const Json &items) {
+inline auto destinations(flatbuffers::FlatBufferBuilder &buffer, const Json &items,
+                         const std::string &path) {
     require(items.is_array() && !items.empty(), "network rule to must be a non-empty array");
     std::vector<flatbuffers::Offset<wire::DestinationRule>> result;
-    for (const auto &item : items) {
-        fields(item, "network.egress.*.to[]", {"cidr"});
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto &item = items[i];
+        if (!fields(item, path + ".to[" + std::to_string(i) + "]", {"cidr"}))
+            continue;
         const auto cidr = item.at("cidr").get<std::string>();
         const auto slash = cidr.find('/');
         require(slash != std::string::npos && cidr.find('\0') == std::string::npos,
@@ -73,14 +88,18 @@ inline auto destinations(flatbuffers::FlatBufferBuilder &buffer, const Json &ite
                                                 static_cast<uint8_t>(prefix));
         result.push_back(wire::CreateDestinationRule(buffer, subnet));
     }
-    return buffer.CreateVector(result);
+    using Offset = decltype(buffer.CreateVector(result));
+    return result.empty() ? Offset{} : buffer.CreateVector(result);
 }
 
-inline auto ports(flatbuffers::FlatBufferBuilder &buffer, const Json &items) {
+inline auto ports(flatbuffers::FlatBufferBuilder &buffer, const Json &items,
+                  const std::string &path) {
     require(items.is_array() && !items.empty(), "network rule ports must be a non-empty array");
     std::vector<flatbuffers::Offset<wire::PortRule>> result;
-    for (const auto &item : items) {
-        fields(item, "network.egress.*.ports[]", {"protocol", "port"});
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto &item = items[i];
+        if (!fields(item, path + ".ports[" + std::to_string(i) + "]", {"protocol", "port"}))
+            continue;
         const auto name = item.value("protocol", std::string("any"));
         require(name == "tcp" || name == "udp" || name == "any",
                 "network port protocol must be tcp, udp, or any");
@@ -95,7 +114,8 @@ inline auto ports(flatbuffers::FlatBufferBuilder &buffer, const Json &items) {
         }
         result.push_back(wire::CreatePortRule(buffer, protocol, static_cast<uint16_t>(port)));
     }
-    return buffer.CreateVector(result);
+    using Offset = decltype(buffer.CreateVector(result));
+    return result.empty() ? Offset{} : buffer.CreateVector(result);
 }
 
 inline auto rules(flatbuffers::FlatBufferBuilder &buffer, const Json &egress, const char *key) {
@@ -105,11 +125,21 @@ inline auto rules(flatbuffers::FlatBufferBuilder &buffer, const Json &egress, co
     const auto &items = egress.at(key);
     require(items.is_array(), std::string("network.egress.") + key + " must be an array");
     std::vector<flatbuffers::Offset<wire::EndpointRule>> result;
-    for (const auto &item : items) {
-        fields(item, "network.egress.*[]", {"to", "ports"});
-        result.push_back(wire::CreateEndpointRule(
-            buffer, item.contains("to") ? destinations(buffer, item.at("to")) : decltype(destinations(buffer, item)){},
-            item.contains("ports") ? ports(buffer, item.at("ports")) : decltype(ports(buffer, item)){}));
+    for (size_t i = 0; i < items.size(); ++i) {
+        const auto &item = items[i];
+        const auto path = std::string("policy.network.egress.") + key + "[" + std::to_string(i) + "]";
+        if (!fields(item, path, {"to", "ports"}))
+            continue;
+        decltype(destinations(buffer, item, path)) targets;
+        decltype(ports(buffer, item, path)) services;
+        if (item.contains("to"))
+            targets = destinations(buffer, item.at("to"), path);
+        if (item.contains("ports"))
+            services = ports(buffer, item.at("ports"), path);
+        // A supplied filter with no usable entries cannot be treated as absent.
+        if ((item.contains("to") && targets.IsNull()) || (item.contains("ports") && services.IsNull()))
+            continue;
+        result.push_back(wire::CreateEndpointRule(buffer, targets, services));
     }
     return result.empty() ? flatbuffers::Offset<Rules>{} : buffer.CreateVector(result);
 }
@@ -123,21 +153,21 @@ struct Policy {
         const auto config = Json::parse(input);
         fields(config, "policy", {"filesystem", "processContainer", "network"});
         const auto fs = object_at(config, "filesystem");
-        fields(fs, "filesystem", {"readwritePaths", "readonlyPaths", "deniedPaths"});
+        fields(fs, "policy.filesystem", {"readwritePaths", "readonlyPaths", "deniedPaths"});
         readwrite = paths(fs, "readwritePaths");
         readonly = paths(fs, "readonlyPaths");
         deny = paths(fs, "deniedPaths");
         const auto container = object_at(config, "processContainer");
-        fields(container, "processContainer", {"filesystem"});
+        fields(container, "policy.processContainer", {"filesystem"});
         const auto container_fs = object_at(container, "filesystem");
-        fields(container_fs, "processContainer.filesystem", {"enumeratePaths"});
+        fields(container_fs, "policy.processContainer.filesystem", {"enumeratePaths"});
         enumerate = paths(container_fs, "enumeratePaths");
         const auto network = object_at(config, "network");
-        fields(network, "network", {"egress", "ingress"});
+        fields(network, "policy.network", {"egress", "ingress"});
         egress = object_at(network, "egress");
         const auto ingress = object_at(network, "ingress");
-        fields(egress, "network.egress", {"default", "allow", "deny"});
-        fields(ingress, "network.ingress", {"default", "hostLoopback"});
+        fields(egress, "policy.network.egress", {"default", "allow", "deny"});
+        fields(ingress, "policy.network.ingress", {"default", "hostLoopback"});
         outbound = action(egress, "default", "network.egress.default");
         inbound = action(ingress, "default", "network.ingress.default");
         loopback = action(ingress, "hostLoopback", "network.ingress.hostLoopback");
