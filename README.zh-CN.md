@@ -2,9 +2,9 @@
 
 [English](README.md) | 简体中文
 
-[Git for Windows 已加入 Windows AppContainer 支持](https://github.com/git-for-windows/msys2-runtime/pull/148)，相关修复已包含在 [2.98.0 候选版本](https://github.com/git-for-windows/git/releases/tag/v2.98.0-rc1.windows.1)中。[MSYS2 的相关改进](https://github.com/msys2/msys2-runtime/pull/403)仍在评审中。如果上游运行时已满足你的需求，建议优先使用上游的原生支持。
+[Git for Windows 已加入 Windows AppContainer 支持](https://github.com/git-for-windows/msys2-runtime/pull/148)，适用于 [MXC ProcessContainer](https://github.com/microsoft/mxc/issues/1061) 等沙箱。相关修复已包含在 [2.98.0 候选版本](https://github.com/git-for-windows/git/releases/tag/v2.98.0-rc1.windows.1)中。[MSYS2 的相关改进](https://github.com/msys2/msys2-runtime/pull/403)仍在评审中。如果上游运行时已满足你的需求，建议优先使用上游的原生支持。
 
-MSYS Sandbox Compat 为旧版运行时和仍在等待上游修复的安装环境提供兼容层，也记录了在 Windows x64 和 Arm64 沙箱中运行 MSYS 程序的实验与实现经验。
+MSYS Sandbox Compat 为旧版运行时和仍在等待上游修复的安装环境提供兼容层，也记录了在 Windows x64 和 Arm64 沙箱中运行 MSYS 程序的实验与实现经验，涵盖 AppContainer、受限令牌（Restricted Token）环境、MXC ProcessContainer 和原生 PSEC。
 
 ## 使用
 

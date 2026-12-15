@@ -2,9 +2,9 @@
 
 English | [简体中文](README.zh-CN.md)
 
-[Git for Windows added native AppContainer support](https://github.com/git-for-windows/msys2-runtime/pull/148) in the [2.98.0 release candidates](https://github.com/git-for-windows/git/releases/tag/v2.98.0-rc1.windows.1). [Related work in MSYS2](https://github.com/msys2/msys2-runtime/pull/403) is under review. We recommend using the upstream runtime whenever its native support meets your needs.
+[Git for Windows added native AppContainer support](https://github.com/git-for-windows/msys2-runtime/pull/148) for sandboxes such as [MXC ProcessContainer](https://github.com/microsoft/mxc/issues/1061) in the [2.98.0 release candidates](https://github.com/git-for-windows/git/releases/tag/v2.98.0-rc1.windows.1). [Related work in MSYS2](https://github.com/msys2/msys2-runtime/pull/403) is under review. We recommend using the upstream runtime whenever its native support meets your needs.
 
-MSYS Sandbox Compat provides a shim for older runtimes and installations awaiting upstream fixes. The project also documents experiments and implementation details for running MSYS programs in Windows sandboxes on x64 and Arm64.
+MSYS Sandbox Compat provides a shim for older runtimes and installations awaiting upstream fixes. The project also documents experiments and implementation details for running MSYS programs in Windows sandboxes on x64 and Arm64, including AppContainer, restricted-token environments, MXC ProcessContainer, and native PSEC.
 
 ## Use it
 
