@@ -38,7 +38,22 @@ jobs:
         with:
           name: rc2-tools
           path: build/tools
-      - shell: pwsh
+      - uses: actions/checkout@v7
+        with:
+          ref: 76c9c0cb1b5d8ff9cdd1e5d88d8e74e06aa8661a
+          path: baseline
+          persist-credentials: false
+          sparse-checkout: tests/ci
+      - name: RC1 on the same runner
+        shell: pwsh
+        run: |
+          $gitRoot = ./baseline/tests/ci/install-git-for-windows.ps1 -Root "$env:RUNNER_TEMP/portable-rc1"
+          Get-FileHash "$gitRoot/usr/bin/msys-2.0.dll" | ForEach-Object Hash
+          ./tests/ci/rc2-arm.ps1 -GitRoot $gitRoot -Work C:/shim-workloads-git298
+      - name: RC2 on the same runner
+        if: always()
+        shell: pwsh
         run: |
           $gitRoot = ./tests/ci/install-git-for-windows.ps1 -Root "$env:RUNNER_TEMP/portable-rc2"
+          Get-FileHash "$gitRoot/usr/bin/msys-2.0.dll" | ForEach-Object Hash
           ./tests/ci/rc2-arm.ps1 -GitRoot $gitRoot -Work C:/shim-workloads-git298
