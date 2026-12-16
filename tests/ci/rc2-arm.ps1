@@ -30,7 +30,6 @@ mkdir -p relative; echo relative=$?
 mkdir "$PWD/direct"; echo direct=$?
 perl ./pair.pl; echo pair=$?
 perl ./probe.pl; echo probe=$?
-MSYS2_ARG_CONV_EXCL=/c/ strace -o trace.txt /usr/bin/mkdir.exe -p "$PWD/traced"; echo trace=$?
 echo RC2-END
 '@
 $failed=0
@@ -60,7 +59,20 @@ foreach($case in 'host','base','readonly','enumerate','loop','shm','both'){
     "=== $case exit=$($result.ExitCode) absolute=$(Test-Path "$state/absolute") relative=$(Test-Path "$state/relative") direct=$(Test-Path "$state/direct") ==="
     $result.Output
     $result.Error
-    if($result.Output -notmatch 'RC2-END' -or $result.Output -notmatch 'root list=' -or $result.Output -notmatch 'perl_chdir='){ $failed++ }
+    if($result.ExitCode -ne 0 -or $result.Output -notmatch 'RC2-END' -or
+        $result.Output -notmatch 'root list=' -or $result.Output -notmatch 'perl_chdir=' -or
+        $result.Output -notmatch 'close=0,0 unlink=0,0' -or $result.Output -notmatch 'pair=(0|13)\s'){
+        $failed++
+        continue
+    }
+    # Optional tracing can fail on Arm independently of the direct commands.
+    if ($case -notin 'readonly','enumerate') { continue }
+    $arguments[-1] = './trace.sh'
+    [IO.File]::WriteAllText("$state/trace.sh",'export PATH=/usr/bin:/bin; MSYS2_ARG_CONV_EXCL=/c/ strace -o trace.txt /usr/bin/mkdir.exe -p "$PWD/traced"')
+    $info.Arguments = ConvertTo-WindowsCommandLine $arguments
+    $trace = Invoke-TestProcess $info 15000 -CaptureTimeout
+    "optional trace: exit=$($trace.ExitCode) timeout=$($trace.TimedOut)"
+    $trace.Error
     if(Test-Path "$state/trace.txt"){
         Select-String -Path "$state/trace.txt" -Pattern 'cwdstuff::set|chdir:|mkdir:|C0000022|seterrno' | Select-Object -First 24 | ForEach-Object Line
     }
