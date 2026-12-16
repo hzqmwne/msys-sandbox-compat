@@ -16,7 +16,8 @@ jobs:
         run: |
           cmake -S . -B build -A ARM64 -DMSYS_SANDBOX_COMPAT_TOOLS_ONLY=ON || exit /b 1
           cmake --build build --config Release --target psec-run || exit /b 1
-          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 || exit /b 1
+          for /f "usebackq tokens=*" %%v in (`"%ProgramFiles(x86)%\Microsoft Visual Studio\Installer\vswhere.exe" -latest -products * -requires Microsoft.VisualStudio.Component.VC.Tools.x86.x64 -property installationPath`) do set "VSROOT=%%v"
+          call "%VSROOT%\Common7\Tools\VsDevCmd.bat" -arch=x64 || exit /b 1
           cl /nologo /MT /LD tests\ci\rc2-probe.c /Febuild\tools\probe.dll ntdll.lib
       - uses: actions/upload-artifact@v7
         with:
