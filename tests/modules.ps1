@@ -52,6 +52,8 @@ Invoke-Case 'propagation-off' @('--propagation=off','--',$client,'1fbf') `
     @('hooks=1fbf','classification=msys agent=prepared')
 Invoke-Case 'module-auto-and-on' @('--modules=dll-placement:auto','--propagation=on','--',$client,'1fff') `
     @('hooks=1fff','classification=skipped agent=prepared')
+Invoke-Case 'native-named-auto-conpty' @('--conpty','--modules=named-objects:auto','--',$bridge,
+    '--relay','0',$client) @('relay=1 hooks=1 named=0','hooks=1fff')
 Invoke-Case 'native-named-auto' @('--modules=named-objects:auto','--',$bridge,'--relay','0',$client) `
     @('relay=1 hooks=1 named=0','hooks=1fff')
 Invoke-Case 'native-named-off' @('--modules=named-objects:off','--',$bridge,'--relay','0',$client,'11e0') `

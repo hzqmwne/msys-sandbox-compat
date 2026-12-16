@@ -63,7 +63,7 @@ shim 可用普通令牌或在既有受限上下文中调用。`--` 后的原生�
 
 ### 兼容模块对照
 
-使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。默认 `auto` 按模块的适用条件决定是否启用。在 x64 主机上，`loader-heap` 和 `serial-loader` 默认关闭。`--modules=dll-placement:off,exe-placement:off` 关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。每个已准备的进程按原始选项重新选择。省略等同于 `auto`。`on` 跳过默认主机、运行时或创建 ABI 筛选，也可用于 relay 已进入的受支持原生进程。传播范围和具体操作的前提不变。`off` 禁止该模块执行操作，其他模块仍可使用共享 hook。
+使用 `--modules=NAME:MODE[,NAME:MODE...]` 设置模块模式。`auto` 按模块的适用条件决定是否启用。在 x64 主机上，`auto` 不启用 `loader-heap` 和 `serial-loader`。`--modules=dll-placement:off,exe-placement:off` 关闭映像定址，演示脚本对应 `-Modules dll-placement:off,exe-placement:off`。每个已准备的进程按原始选项重新选择。省略的模块采用各自的默认模式，目前均为 `auto`。显式指定 `auto` 会覆盖该模块的默认模式，ConPTY 内层会话也会保留这一选择。`on` 跳过默认主机、运行时或创建 ABI 筛选，也可用于 relay 已进入的受支持原生进程。传播范围和具体操作的前提不变。`off` 禁止该模块执行操作，其他模块仍可使用共享 hook。
 
 | 模块名 | 行为 |
 | --- | --- |

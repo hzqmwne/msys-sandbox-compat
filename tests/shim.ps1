@@ -34,6 +34,7 @@ foreach ($size in '0x24','80x32768','4294967297x24','80x24extra') {
 }
 $moduleArguments = @(
     @('--modules=named-objects', 'expects NAME:MODE'),
+    @('--modules=named-objects:default', 'mode must be auto, on or off'),
     @('--modules=named-objects:invalid', 'mode must be auto, on or off'),
     @('--modules=named-objects:auto,named-objects:off', 'conflicting modes for module'),
     @('--modules=named-objects:on,', 'expects NAME:MODE')

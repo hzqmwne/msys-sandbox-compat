@@ -63,7 +63,7 @@ Launcher diagnostics default to `off` for both executables. Set `--log-level=err
 
 ### Compatibility modules
 
-Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. The `auto` mode follows the applicability of each module. On x64 hosts, `loader-heap` and `serial-loader` default to off. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Each prepared process applies the original choices again. Omitting a module selects `auto`. Use `on` to try it outside its default host, runtime or creation ABI, including in supported native processes reached by relay. This preserves propagation limits and each operation's prerequisites. Use `off` to disable the module, even when another module shares its hook.
+Set module modes with `--modules=NAME:MODE[,NAME:MODE...]`. The `auto` mode follows the applicability of each module. On x64 hosts, `auto` leaves `loader-heap` and `serial-loader` disabled. For example, `--modules=dll-placement:off,exe-placement:off` disables image placement. The demo equivalent is `-Modules dll-placement:off,exe-placement:off`. Each prepared process applies the original choices again. Omitting a module uses its own default. All modules currently default to `auto`. An explicit `auto` overrides the module default and is preserved across ConPTY sessions. Use `on` to try it outside its default host, runtime or creation ABI, including in supported native processes reached by relay. This preserves propagation limits and each operation's prerequisites. Use `off` to disable the module, even when another module shares its hook.
 
 | Module | Behavior |
 | --- | --- |

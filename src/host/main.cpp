@@ -1,7 +1,9 @@
 #include "host.h"
 #include "console_stdio.h"
 #include "msys_sandbox_compat/agent.h"
+#include <array>
 #include <climits>
+#include <optional>
 #include <cstdio>
 #include <stdexcept>
 #include "pseudoconsole.h"
@@ -65,29 +67,45 @@ LogLevel parse_log_level(std::wstring_view value) {
     throw UsageError("invalid --log-level value");
 }
 
+enum class ModuleMode { automatic, on, off };
+
 constexpr struct {
     const wchar_t *name;
     Module module;
+    ModuleMode default_mode;
     const char *description;
 } module_options[] = {
-    {L"heap-window", Module::heap_window, "Reserve the MSYS address window during creation."},
-    {L"loader-heap", Module::loader_heap, "Hold the address window during loading (auto: MSYS/Cygwin on Arm hosts)."},
-    {L"exe-placement", Module::exe_placement, "Keep MSYS executable mappings compatible with fork."},
-    {L"dll-placement", Module::dll_placement, "Prefer compatible MSYS DLL image addresses."},
-    {L"named-objects", Module::named_objects, "Adapt the MSYS named-object namespace and access."},
-    {L"process-dacl", Module::process_dacl, "Adapt process and thread object access."},
-    {L"token-dacl", Module::token_dacl, "Adapt the default object DACL."},
-    {L"serial-loader", Module::serial_loader, "Request serial loading (auto: ARM64EC creation paths on Arm hosts)."},
+    {L"heap-window", Module::heap_window, ModuleMode::automatic,
+     "Reserve the MSYS address window during creation."},
+    {L"loader-heap", Module::loader_heap, ModuleMode::automatic,
+     "Hold the address window during loading (auto: MSYS/Cygwin on Arm hosts)."},
+    {L"exe-placement", Module::exe_placement, ModuleMode::automatic,
+     "Keep MSYS executable mappings compatible with fork."},
+    {L"dll-placement", Module::dll_placement, ModuleMode::automatic,
+     "Prefer compatible MSYS DLL image addresses."},
+    {L"named-objects", Module::named_objects, ModuleMode::automatic,
+     "Adapt the MSYS named-object namespace and access."},
+    {L"process-dacl", Module::process_dacl, ModuleMode::automatic,
+     "Adapt process and thread object access."},
+    {L"token-dacl", Module::token_dacl, ModuleMode::automatic,
+     "Adapt the default object DACL."},
+    {L"serial-loader", Module::serial_loader, ModuleMode::automatic,
+     "Request serial loading (auto: ARM64EC creation paths on Arm hosts)."},
 };
 
-uint32_t module_option(std::wstring_view name) {
-    for (const auto &option : module_options)
-        if (name == option.name)
-            return bit(option.module);
-    return 0;
+using ModuleOverrides = std::array<std::optional<ModuleMode>, std::size(module_options)>;
+
+ModuleMode parse_module_mode(std::wstring_view mode) {
+    if (mode == L"auto")
+        return ModuleMode::automatic;
+    if (mode == L"on")
+        return ModuleMode::on;
+    if (mode == L"off")
+        return ModuleMode::off;
+    throw UsageError("--modules mode must be auto, on or off");
 }
 
-void parse_modules(std::wstring_view list, ModulePolicy &policy, uint32_t &specified) {
+void parse_modules(std::wstring_view list, ModuleOverrides &overrides) {
     for (;;) {
         const auto comma = list.find(L',');
         const auto entry = list.substr(0, comma);
@@ -95,19 +113,15 @@ void parse_modules(std::wstring_view list, ModulePolicy &policy, uint32_t &speci
         if (colon == 0 || colon == std::wstring_view::npos)
             throw UsageError("--modules expects NAME:MODE");
         const auto name = entry.substr(0, colon);
-        const auto mode = entry.substr(colon + 1);
-        const auto module = module_option(name);
-        if (!module)
+        size_t i = 0;
+        while (i < overrides.size() && name != module_options[i].name)
+            ++i;
+        if (i == overrides.size())
             throw UsageError("unknown compatibility module: " + fs::path(name).u8string());
-        if (mode != L"auto" && mode != L"on" && mode != L"off")
-            throw UsageError("--modules mode must be auto, on or off");
-        const auto on = mode == L"on" ? module : 0;
-        const auto off = mode == L"off" ? module : 0;
-        if ((specified & module) && ((policy.on & module) != on || (policy.off & module) != off))
+        const auto mode = parse_module_mode(entry.substr(colon + 1));
+        if (overrides[i] && *overrides[i] != mode)
             throw UsageError("conflicting modes for module: " + fs::path(name).u8string());
-        specified |= module;
-        policy.on |= on;
-        policy.off |= off;
+        overrides[i] = mode;
         if (comma == std::wstring_view::npos)
             return;
         list.remove_prefix(comma + 1);
@@ -141,8 +155,7 @@ int wmain(int argc, wchar_t **argv) try {
     bool propagate = true;
     bool enable_native_relay = false;
     bool disable_native_relay = false;
-    ModulePolicy module_policy;
-    uint32_t specified_modules = 0;
+    ModuleOverrides module_overrides{};
     std::wstring input_script;
     COORD terminal_size{100, 30};
     StandardHandles stdio{GetStdHandle(STD_INPUT_HANDLE), GetStdHandle(STD_OUTPUT_HANDLE),
@@ -192,7 +205,7 @@ int wmain(int argc, wchar_t **argv) try {
             ++first;
         } else if (key == L"--modules" && equals != std::wstring_view::npos) {
             explicit_options = true;
-            parse_modules(value, module_policy, specified_modules);
+            parse_modules(value, module_overrides);
             ++first;
         } else if (key == L"--conpty-size" && equals != std::wstring_view::npos) {
             if (session_owner || !parse_terminal_size(value, terminal_size))
@@ -291,7 +304,14 @@ int wmain(int argc, wchar_t **argv) try {
     auto state = std::make_unique<AgentState>();
     state->propagate = propagate;
     state->native_relay = native_relay;
-    state->module_policy = module_policy;
+    for (size_t i = 0; i < module_overrides.size(); ++i) {
+        const auto &option = module_options[i];
+        const auto mode = module_overrides[i].value_or(option.default_mode);
+        if (mode == ModuleMode::on)
+            state->module_policy.on |= bit(option.module);
+        else if (mode == ModuleMode::off)
+            state->module_policy.off |= bit(option.module);
+    }
     USHORT process_machine = IMAGE_FILE_MACHINE_UNKNOWN;
     USHORT native_machine = IMAGE_FILE_MACHINE_UNKNOWN;
     if (IsWow64Process2(GetCurrentProcess(), &process_machine, &native_machine) &&
@@ -351,14 +371,15 @@ int wmain(int argc, wchar_t **argv) try {
         session_command += propagate ? L" --propagation=on" : L" --propagation=off";
         session_command += native_relay ? L" --native-relay=on" : L" --native-relay=off";
         std::wstring module_modes;
-        for (const auto &option : module_options) {
-            const auto module = bit(option.module);
-            if (!((module_policy.on | module_policy.off) & module))
+        for (size_t i = 0; i < module_overrides.size(); ++i) {
+            const auto mode = module_overrides[i];
+            if (!mode)
                 continue;
             if (!module_modes.empty())
                 module_modes += L',';
-            module_modes += option.name;
-            module_modes += (module_policy.on & module) ? L":on" : L":off";
+            module_modes += module_options[i].name;
+            module_modes += *mode == ModuleMode::on ? L":on" :
+                            *mode == ModuleMode::off ? L":off" : L":auto";
         }
         if (!module_modes.empty())
             session_command += L" --modules=" + module_modes;
