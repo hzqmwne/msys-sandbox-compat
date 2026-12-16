@@ -1,0 +1,43 @@
+name: RC2 Arm directory probe
+on:
+  push:
+    branches: [codex/arm-rc2-chdir-diagnostic]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - shell: cmd
+        run: |
+          cmake -S . -B build -A ARM64 -DMSYS_SANDBOX_COMPAT_TOOLS_ONLY=ON || exit /b 1
+          cmake --build build --config Release --target psec-run || exit /b 1
+          call "%ProgramFiles%\Microsoft Visual Studio\2022\Enterprise\Common7\Tools\VsDevCmd.bat" -arch=x64 || exit /b 1
+          cl /nologo /MT /LD tests\ci\rc2-probe.c /Febuild\tools\probe.dll ntdll.lib
+      - uses: actions/upload-artifact@v7
+        with:
+          name: rc2-tools
+          path: |
+            build/tools/psec-run.exe
+            build/tools/probe.dll
+          retention-days: 1
+  diagnose:
+    needs: build
+    runs-on: windows-11-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v8
+        with:
+          name: rc2-tools
+          path: build/tools
+      - shell: pwsh
+        run: |
+          $gitRoot = ./tests/ci/install-git-for-windows.ps1 -Root "$env:RUNNER_TEMP/portable-rc2"
+          ./tests/ci/rc2-arm.ps1 -GitRoot $gitRoot -Work C:/shim-workloads-git298
